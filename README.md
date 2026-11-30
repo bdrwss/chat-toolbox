@@ -4,6 +4,28 @@ Chat toolbox for DeepSeek Harness — one plugin that bundles two independently 
 
 Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
 
+## Installation
+
+Built for the DSH 0.2.2-rc.5 line. The `client.js` browser bundle is committed, so installing from Git needs no local build.
+
+**From Git (recommended for sharing).** In DSH open **Plugins → Add plugin** and enter:
+
+```
+git+https://github.com/bdrwss/chat-toolbox.git
+```
+
+Append `#<commit-sha>` to pin an exact revision. Enable the plugin, then open a new session.
+
+**From a local checkout (development).**
+
+```powershell
+git clone https://github.com/bdrwss/chat-toolbox.git
+cd chat-toolbox
+npm install
+```
+
+Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing `src/client/**`.
+
 ## Tools
 
 | Tool | Default | Summary |
