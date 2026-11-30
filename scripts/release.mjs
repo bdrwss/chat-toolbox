@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+/**
+ * One-command release: rebuild, verify, bump the version, commit, tag, push.
+ *
+ *   npm run release patch            # 2.1.1 -> 2.1.2
+ *   npm run release minor            # -> 2.2.0
+ *   npm run release major            # -> 3.0.0
+ *   npm run release 2.5.0            # explicit version
+ *
+ * Flags: --dry-run  print the plan and change nothing
+ *        --no-push  commit and tag locally, do not push
+ *        --skip-tests  skip `npm test`
+ *        --skip-changelog-check  allow a missing `## <version>` CHANGELOG section
+ *
+ * Pushing the tag starts .github/workflows/release.yml, which re-runs the checks,
+ * packs the tarball and publishes the GitHub Release.
+ */
+import { execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
+const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+const git = 'git'
+
+const argv = process.argv.slice(2)
+const flags = new Set(argv.filter(a => a.startsWith('--')))
+const positional = argv.filter(a => !a.startsWith('--'))
+const target = positional[0]
+
+const dryRun = flags.has('--dry-run')
+const push = !flags.has('--no-push')
+const skipTests = flags.has('--skip-tests')
+const skipChangelogCheck = flags.has('--skip-changelog-check')
+
+function fail(message) {
+  console.error(`\n✗ ${message}`)
+  process.exit(1)
+}
+
+function run(command, args, { capture = false } = {}) {
+  console.log(`\n$ ${command} ${args.join(' ')}`)
+  try {
+    const output = execFileSync(command, args, {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+      shell: process.platform === 'win32',
+    })
+    return capture ? output.trim() : ''
+  } catch (error) {
+    if (capture) throw error
+    fail(`${command} ${args.join(' ')} failed`)
+  }
+}
+
+function gitOutput(args) {
+  return execFileSync(git, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32' }).trim()
+}
+
+function nextVersion(current, spec) {
+  if (spec === undefined) fail('missing version argument: patch | minor | major | <x.y.z>')
+  if (/^\d+\.\d+\.\d+$/.test(spec)) {
+    if (spec === current) fail(`version ${spec} equals the current version`)
+    return spec
+  }
+  const [major, minor, patch] = current.split('.').map(Number)
+  if (spec === 'patch') return `${major}.${minor}.${patch + 1}`
+  if (spec === 'minor') return `${major}.${minor + 1}.0`
+  if (spec === 'major') return `${major + 1}.0.0`
+  fail(`unsupported version argument "${spec}": use patch | minor | major | <x.y.z>`)
+}
+
+const manifestPath = path.join(root, 'package.json')
+const manifestText = readFileSync(manifestPath, 'utf8')
+const manifest = JSON.parse(manifestText)
+const current = manifest.version
+const next = nextVersion(current, target)
+const tag = `v${next}`
+const message = `chore(release): ${tag}`
+
+if (gitOutput(['status', '--porcelain']) !== '') {
+  fail('working tree is not clean: commit or stash your changes first')
+}
+
+const branch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD'])
+if (branch !== 'main') fail(`expected branch main, found "${branch}"`)
+
+console.log(`\nrelease ${current} -> ${next}  (tag ${tag})${dryRun ? '  [dry run]' : ''}`)
+
+run(npm, ['run', 'build'])
+const drift = execFileSync(git, ['status', '--porcelain', '--', 'client.js'], {
+  cwd: root,
+  encoding: 'utf8',
+  shell: process.platform === 'win32',
+}).trim()
+if (drift !== '') fail('client.js is out of date with src/client.js: commit the rebuilt bundle first')
+
+run(npm, ['run', 'check'])
+if (!skipTests) run(npm, ['test'])
+
+const changelog = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
+if (!skipChangelogCheck && !new RegExp(`^## ${next.replaceAll('.', '\\.')}\\b`, 'm').test(changelog)) {
+  fail([
+    `CHANGELOG.md has no "## ${next}" section.`,
+    `Add it (with today's date), commit it, then run this command again:`,
+    '',
+    `  ## ${next} (${new Date().toISOString().slice(0, 10)})`,
+    '',
+    'Or pass --skip-changelog-check to release without an entry.',
+  ].join('\n'))
+}
+
+if (dryRun) {
+  console.log('\n[dry run] would: bump package.json, commit, tag, and ' + (push ? 'push main + tag' : 'stop before pushing'))
+  process.exit(0)
+}
+
+const bumped = manifestText.replace(`"version": "${current}"`, `"version": "${next}"`)
+if (!bumped.includes(`"version": "${next}"`)) fail('failed to rewrite the version field in package.json')
+writeFileSync(manifestPath, bumped, 'utf8')
+
+run(git, ['add', 'package.json'])
+run(git, ['commit', '-m', message])
+run(git, ['tag', '-a', tag, '-m', `chat-toolbox ${tag}`])
+
+if (push) {
+  run(git, ['push', 'origin', 'main'])
+  run(git, ['push', 'origin', tag])
+  console.log(`\n✓ released ${tag}; the Release workflow builds the tarball and publishes the release`)
+} else {
+  console.log(`\n✓ committed and tagged ${tag} locally; push main and the tag to publish`)
+}

@@ -1,5 +1,8 @@
 # @local/chat-toolbox
 
+[![CI](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml/badge.svg)](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
+
 Chat toolbox for DeepSeek Harness — one plugin that bundles two independently useful layers: **message recall** (with file restore and undo) and an optional **VS Code-style sidebar activity bar**.
 
 Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
@@ -129,3 +132,13 @@ npm.cmd test
 On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`.
 
 **Before committing**, after changing anything under `src/client/**` (or any module it imports), run `npm.cmd run build` first: the committed `client.js` is the browser bundle and must match the sources, and `tests/artifact.test.js` fails when it is stale.
+
+### Release
+
+Add a `## X.Y.Z` section to `CHANGELOG.md` and commit it, then:
+
+```powershell
+npm.cmd run release patch    # or minor / major / an explicit x.y.z
+```
+
+The script rebuilds, fails when the committed `client.js` drifted from `src/client.js`, runs `check` and the tests, bumps `package.json`, commits `chore(release): vX.Y.Z`, creates the annotated tag, and pushes `main` plus the tag. Pushing the tag starts the Release workflow, which re-runs the checks, packs the tarball, and publishes the GitHub Release. Flags: `--dry-run`, `--no-push`, `--skip-tests`, `--skip-changelog-check`.
