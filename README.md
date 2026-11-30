@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml/badge.svg)](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
 Chat toolbox for DeepSeek Harness — one plugin that bundles two independently useful layers: **message recall** (with file restore and undo) and an optional **VS Code-style sidebar activity bar**.
 
@@ -30,6 +31,17 @@ npm install
 Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing `src/client/**`.
 
 **From a release tarball.** Download `local-chat-toolbox-X.Y.Z.tgz` from [Releases](https://github.com/bdrwss/chat-toolbox/releases), then paste its URL or local path into **Plugins → Add plugin**.
+
+## Using the plugin
+
+- **Enable it** in the plugin list after installing and open a new session. If the recall buttons or the activity bar do not appear, restart DSH once — the client bundle is loaded at startup.
+- **Recall a message**: the recall icon sits next to **Copy** on every user message; the session header offers **Recall last message**; pending steering messages get a compact bar above the composer. Recalling restores the files that message changed and archives the original session.
+- **Undo** a recall from the overlay toast, until you send a new message.
+- **Settings**: **Settings → Chat toolbox** controls both tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`).
+- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. Turning `persist` off deletes that file.
+- **Upgrade**: install the newer version the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
+- **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
+- **Check the installed version**: the plugin's row in **Plugins** shows it, and `package.json` in the installed package directory is authoritative. What each version changed is in [CHANGELOG.md](CHANGELOG.md); when each release shipped, and the artifact it carried, is in [docs/RELEASES.md](docs/RELEASES.md).
 
 ## Tools
 
@@ -108,6 +120,7 @@ scripts/
   release.mjs               One-command release: build, verify, test, bump, tag, push
 tests/                      node:test suites (artifact, host service, client UI, workflow, snapshots)
 .github/workflows/          ci.yml (checks + bundle drift) and release.yml (pack + GitHub Release)
+docs/                       Plugin detail documents (DETAIL.md / DETAIL.zh.md), preview image, release history
 AGENTS.md                   Maintainer and agent rules, release procedure
 CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 ```
