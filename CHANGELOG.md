@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.2 (2026-11-30)
+
+Tooling and documentation; no runtime behavior changed.
+
+### Added
+
+- `npm run release` — one command that rebuilds the bundle, fails on build drift, runs `check` and the tests, verifies the CHANGELOG section, bumps `package.json`, commits `chore(release): vX.Y.Z`, creates the annotated tag, and pushes `main` plus the tag. Flags: `--dry-run`, `--no-push`, `--skip-tests`, `--skip-changelog-check`.
+- `AGENTS.md` with the maintainer and agent rules plus the release procedure, and `CONTRIBUTING.md` with the contributor setup, conventions, and PR checklist.
+- CI and Release status badges in the README.
+
+### Changed
+
+- README **Layout** now lists `client.js`, `cordis.patch.yml`, `scripts/`, `tests/`, `.github/workflows/`, and both guides.
+
+### Fixed
+
+- The release script no longer routes `git` through `cmd.exe` on Windows, which had split `-m "chore(release): vX.Y.Z"` into pathspecs and aborted the commit.
+- `package-lock.json` and `yarn.lock` are ignored, so an `npm install` no longer leaves the tree dirty for the release script.
+
 ## 2.1.1 (2026-11-30)
 
 Documentation and release tooling only; no runtime behavior changed.
