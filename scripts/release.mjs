@@ -46,7 +46,9 @@ function run(command, args, { capture = false } = {}) {
       cwd: root,
       encoding: 'utf8',
       stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-      shell: process.platform === 'win32',
+      // Windows needs a shell only for the .cmd shim; running git through cmd.exe
+      // would strip the quotes around commit messages and tag annotations.
+      shell: process.platform === 'win32' && command === npm,
     })
     return capture ? output.trim() : ''
   } catch (error) {
@@ -56,7 +58,7 @@ function run(command, args, { capture = false } = {}) {
 }
 
 function gitOutput(args) {
-  return execFileSync(git, args, { cwd: root, encoding: 'utf8', shell: process.platform === 'win32' }).trim()
+  return execFileSync(git, args, { cwd: root, encoding: 'utf8' }).trim()
 }
 
 function nextVersion(current, spec) {
@@ -93,7 +95,6 @@ run(npm, ['run', 'build'])
 const drift = execFileSync(git, ['status', '--porcelain', '--', 'client.js'], {
   cwd: root,
   encoding: 'utf8',
-  shell: process.platform === 'win32',
 }).trim()
 if (drift !== '') fail('client.js is out of date with src/client.js: commit the rebuilt bundle first')
 
