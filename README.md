@@ -78,6 +78,8 @@ Invalid stored values fall back to their defaults individually.
 ```
 index.js                    Host service (recall / archive / undo / uiOptions RPC)
 remote.js                   Typert Remote descriptors shared by Host and client
+client.js                   esbuild bundle of src/client.js (committed; never edit by hand)
+cordis.patch.yml            Loader patch that inserts the chat-toolbox plugin row
 src/
   recall-plan.js            Pure session-log truncation planner
   file-snapshots.js         Per-message file snapshot store with persistence + rename migration
@@ -101,6 +103,13 @@ src/
       header-recall.js      HeaderQuickRecallButton
       toast-overlay.js      RecallToastOverlay
   vendor/                   Vendored Typert Remote info helper
+scripts/
+  build.mjs                 esbuild bundle build
+  release.mjs               One-command release: build, verify, test, bump, tag, push
+tests/                      node:test suites (artifact, host service, client UI, workflow, snapshots)
+.github/workflows/          ci.yml (checks + bundle drift) and release.yml (pack + GitHub Release)
+AGENTS.md                   Maintainer and agent rules, release procedure
+CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 ```
 
 ## Limitations
@@ -121,6 +130,8 @@ The package was renamed from `@local/message-recall-pro` to `@local/chat-toolbox
 - **Config**: plugin config is keyed by the loader entry id, so a renamed entry starts from defaults. Re-apply any non-default retention values you had set.
 
 ## Development
+
+Contributor setup, commit conventions, and the PR checklist are in [CONTRIBUTING.md](CONTRIBUTING.md); maintainer and agent rules, including the release procedure, are in [AGENTS.md](AGENTS.md).
 
 ```powershell
 pnpm.cmd install
