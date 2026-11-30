@@ -102,4 +102,6 @@ npm.cmd run check
 npm.cmd test
 ```
 
-On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`. Commit the rebuilt `client.js`; `tests/artifact.test.js` fails if it is out of date.
+On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`.
+
+**Before committing**, after changing anything under `src/client/**` (or any module it imports), run `npm.cmd run build` first: the committed `client.js` is the browser bundle and must match the sources, and `tests/artifact.test.js` fails when it is stale.
