@@ -34,6 +34,10 @@ Then choose **Plugins → Add plugin** and select that directory. A local direct
 
 ## Using the plugin
 
+![Where the two tools appear: sidebar activity bar, recall on a sent message, recall last message in the header, undo toast](docs/usage.png)
+
+Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage.svg)): ① sidebar activity bar ② recall on a sent message ③ recall last message in the session header ④ undo toast.
+
 - **Enable it** in the plugin list after installing and open a new session. If the recall buttons or the activity bar do not appear, restart DSH once — the client bundle is loaded at startup.
 - **Recall a message**: the recall icon sits next to **Copy** on every user message; the session header offers **Recall last message**; pending steering messages get a compact bar above the composer. Recalling restores the files that message changed and archives the original session.
 - **Undo** a recall from the overlay toast, until you send a new message.
