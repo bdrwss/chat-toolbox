@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Chat toolbox",
+    "description": "Chat toolbox bundles a few conversation tools into one plugin. ① Message recall — recall from each message action row, the pending-steering strip above the composer, or the Recall last message button in the session header. Pending messages are removed in place; sent messages seamlessly replace the session with a clean history cut before that message (preserving sidebar position and pin state), restore file changes made by tools, backfill the composer without overwriting an existing draft, and offer Undo in a polished bottom toast with an auto-dismiss progress strip. ② Sidebar activity bar (on by default, configurable in Settings) — a VS Code-style 46px icon column for the expanded left sidebar that survives collapsing. File edits or shell commands already executed outside file tools are not automatically rolled back; disabling the plugin only hides these affordances and restores the default sidebar layout without touching existing sessions.",
+    "detail": "docs/DETAIL.md"
+  }
+}

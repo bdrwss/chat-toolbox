@@ -1,0 +1,674 @@
+import { Service } from '@deepseek-ai/cordis'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import TYPERT_REMOTE from './remote.js'
+import {
+  computeRecallPlan,
+  extractMessageContentSummary,
+  findLatestAgentPreset,
+  findLatestModelSelection,
+  findLatestRecallTarget,
+  findLatestTitleEvent,
+  findUserMessageById,
+  isRecallableUserMessage,
+} from './src/recall-plan.js'
+import { FileSnapshotStore } from './src/file-snapshots.js'
+import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
+import z from '@deepseek-ai/schemastery'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+/**
+ * Retention settings edited on the plugin's settings page, plus the optional
+ * sidebar activity bar toggle. Fields are volatile so the page can change them
+ * without reloading the plugin; the host re-reads them before every snapshot,
+ * recall, cleanup pass, and `uiOptions` query.
+ */
+export const ConfigSchema = z.object({
+  sidebarActivityBar: z.boolean().default(true).volatile(),
+  maxMessages: z.number().step(1).min(L.maxMessages.min).max(L.maxMessages.max).default(D.maxMessages).volatile(),
+  maxRedo: z.number().step(1).min(L.maxRedo.min).max(L.maxRedo.max).default(D.maxRedo).volatile(),
+  maxAgeDays: z.number().step(1).min(L.maxAgeDays.min).max(L.maxAgeDays.max).default(D.maxAgeDays).volatile(),
+  pruneOnLimit: z.boolean().default(D.pruneOnLimit).volatile(),
+  pruneOnStartup: z.boolean().default(D.pruneOnStartup).volatile(),
+  pruneIntervalMinutes: z.number().step(1).min(L.pruneIntervalMinutes.min).max(L.pruneIntervalMinutes.max).default(D.pruneIntervalMinutes).volatile(),
+  persist: z.boolean().default(D.persist).volatile(),
+})
+
+/** Persisted snapshot state so recall/undo survive plugin reloads and DSH restarts. */
+const SNAPSHOT_STATE_DIR = join(homedir(), '.dsh', 'chat-toolbox')
+const SNAPSHOT_STATE_PATH = join(SNAPSHOT_STATE_DIR, 'file-snapshots.json')
+/** State written before the plugin was renamed, read once so existing restore data survives. */
+const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
+
+const PACKAGE = '@local/chat-toolbox'
+
+function failure(code, message, details = {}) {
+  return new RemoteError(`chatToolbox/${code}`, message, details)
+}
+
+/** Apply the standard @Remote decorator from plain JavaScript at service construction. */
+export function markRemote(instance, name) {
+  Remote(name)(instance[name], {
+    private: false,
+    static: false,
+    name,
+    addInitializer(initializer) { initializer.call(instance) },
+  })
+}
+
+export function createHostManifest() {
+  return {
+    package: PACKAGE,
+    face: 'host',
+    schemas: [],
+    model: {
+      services: [{
+        key: 'chatToolbox',
+        exportName: 'default',
+        tags: [],
+        description: 'Chat toolbox host service: recall pending or sent user messages and expose the live UI feature toggles.',
+        members: [{
+          kind: 'method',
+          name: 'recall',
+          signature: '@Remote recall(request: RecallRequest, signal: AbortSignal): Promise<RecallResult>',
+          summary: 'Recall a pending inbox message in place or build a truncated replacement session.',
+        }, {
+          kind: 'method',
+          name: 'finalizeArchive',
+          signature: '@Remote finalizeArchive(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
+          summary: 'Archive the original session after the client switches to the replacement session.',
+        }, {
+          kind: 'method',
+          name: 'undoRecall',
+          signature: '@Remote undoRecall(request: UndoRecallRequest, signal: AbortSignal): Promise<UndoRecallResult>',
+          summary: 'Unarchive the original session and restore its pinned state when undoing a recall.',
+        }, {
+          kind: 'method',
+          name: 'archiveChild',
+          signature: '@Remote archiveChild(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
+          summary: 'Archive the temporary replacement session after navigating back to the restored original.',
+        }, {
+          kind: 'method',
+          name: 'uiOptions',
+          signature: '@Remote uiOptions(signal: AbortSignal): Promise<UiOptionsResult>',
+          summary: 'Read the live UI feature toggles derived from the plugin configuration.',
+        }],
+        types: [
+          { name: 'RecallRequest', declaration: '{ sessionId: string; targetSeq?: number; itemId?: string; latest?: boolean }' },
+          { name: 'RecallResult', declaration: '{ mode: "pending" | "replaced"; originalSessionId: string; newSessionId?: string; strategy: "pending" | "fresh-blank" | "fork"; boundarySeq?: number | null; recalledText: string; attachmentCount: number; recalledAttachments?: Array<{ type: "image" | "file"; mediaType?: string; data?: string; name?: string; error?: boolean }>; hadToolCalls: boolean; removedMessageCount: number; wasPinned?: boolean; workspaceId?: string }' },
+          { name: 'ArchiveSessionRequest', declaration: '{ sessionId: string }' },
+          { name: 'ArchiveSessionResult', declaration: '{ archived: boolean }' },
+          { name: 'UndoRecallRequest', declaration: '{ originalSessionId: string; newSessionId: string; restorePinned?: boolean }' },
+          { name: 'UndoRecallResult', declaration: '{ restored: boolean }' },
+          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean }' },
+        ],
+      }],
+      events: [],
+      objects: [],
+    },
+    invocations: TYPERT_REMOTE.descriptors,
+  }
+}
+
+function modelSelectionsEqual(left, right) {
+  if (!left && !right) return true
+  if (!left || !right) return false
+  return left.provider === right.provider
+    && left.model === right.model
+    && (left.reasoningEffort ?? undefined) === (right.reasoningEffort ?? undefined)
+}
+
+function findPendingUserMessage(agent, itemId) {
+  if (!agent?.inbox) return null
+  const nextStep = Array.isArray(agent.inbox.nextStep) ? agent.inbox.nextStep : []
+  const nextTurn = Array.isArray(agent.inbox.nextTurn) ? agent.inbox.nextTurn : []
+  if (itemId !== undefined) {
+    const inStep = nextStep.find(msg => String(msg?.id ?? '') === itemId)
+    if (inStep) return { target: 'next-step', message: inStep }
+    const inTurn = nextTurn.find(msg => String(msg?.id ?? '') === itemId)
+    if (inTurn) return { target: 'next-turn', message: inTurn }
+    return null
+  }
+  for (let i = nextStep.length - 1; i >= 0; i -= 1) {
+    if (nextStep[i]?.source?.kind === 'user') {
+      return { target: 'next-step', message: nextStep[i] }
+    }
+  }
+  for (let i = nextTurn.length - 1; i >= 0; i -= 1) {
+    if (nextTurn[i]?.source?.kind === 'user') {
+      return { target: 'next-turn', message: nextTurn[i] }
+    }
+  }
+  return null
+}
+
+function bytesToBase64(bytes) {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+}
+
+/**
+ * Load every image/file attachment of a recalled message, in original content order, as
+ * base64 payloads the client can turn back into composer draft attachments.
+ * An attachment that cannot be read is reported as `{ type, name, error: true }` so the
+ * client keeps count/order information and can warn instead of silently dropping it.
+ */
+export async function loadRecalledAttachments(store, content, signal) {
+  const blocks = Array.isArray(content) ? content : []
+  const out = []
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue
+    if (block.type !== 'image' && block.type !== 'file') continue
+    signal?.throwIfAborted()
+    const ref = block.attachment
+    const name = typeof ref?.name === 'string' && ref.name !== '' ? ref.name : undefined
+    try {
+      if (!store || !ref) throw new Error('attachment store unavailable')
+      if (block.type === 'image') {
+        const stored = await store.readImage(ref, signal)
+        out.push({
+          type: 'image',
+          mediaType: stored?.ref?.mediaType ?? ref.mediaType,
+          data: bytesToBase64(stored.data),
+          ...(name === undefined ? {} : { name }),
+        })
+      } else {
+        const chunks = []
+        for await (const chunk of store.readFileStream(ref, signal)) chunks.push(Buffer.from(chunk))
+        out.push({
+          type: 'file',
+          data: Buffer.concat(chunks).toString('base64'),
+          name: name ?? 'file',
+        })
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      out.push({ type: block.type, ...(name === undefined ? {} : { name }), error: true })
+    }
+  }
+  return out
+}
+
+function isQueueItemNotFoundError(error) {
+  return Boolean(error && typeof error === 'object' && error.code === 'session/queue-item-not-found')
+}
+
+export default class ChatToolboxService extends TypertRemoteService {
+  static inject = [
+    'typert',
+    'sessions',
+    'sessionController',
+    'sessionQuery',
+    'agents',
+    'agentDefaultModel',
+    'workspaceRegistry',
+    'remoteAccess',
+  ]
+
+  static Config = ConfigSchema
+
+  constructor(ctx, config) {
+    super(ctx, 'chatToolbox')
+    this.inFlight = new Set()
+    // Raw or Loader-resolved config; invalid fields fall back to defaults field by field.
+    this.config = config ?? {}
+    const { settings, issues } = normalizeRetention(this.config)
+    for (const issue of issues) ctx.logger?.warn?.('chat-toolbox: setting %s', issue)
+    this.appliedSettings = JSON.stringify(settings)
+    this.snapshots = new FileSnapshotStore(undefined, {
+      statePath: SNAPSHOT_STATE_PATH,
+      legacyStatePath: LEGACY_SNAPSHOT_STATE_PATH,
+      ...settings,
+    })
+    this.cleanupTimer = undefined
+    this.cleanupInterval = 0
+    markRemote(this, 'recall')
+    markRemote(this, 'finalizeArchive')
+    markRemote(this, 'undoRecall')
+    markRemote(this, 'archiveChild')
+    markRemote(this, 'uiOptions')
+  }
+
+  [Service.init]() {
+    this.ctx.effect(
+      () => this.ctx.typert.register(createHostManifest()),
+      'chat-toolbox: strict Remote metadata',
+    )
+
+    this.scheduleCleanup()
+    this.ctx.effect(() => () => { this.stopCleanupTimer() }, 'chat-toolbox: periodic cleanup timer')
+
+    // Attribute file changes to the user message whose turn is running.
+    this.ctx.on('agent/inbox/claimed', (payload) => {
+      const message = payload?.message
+      if (message?.source?.kind !== 'user') return
+      this.refreshSettings()
+      this.snapshots.setActiveMessage(String(payload.agent?.id ?? ''), String(message.id ?? ''))
+    })
+
+    // Snapshot a file's original content right before a tool writes, edits, or deletes it.
+    const guard = async (target, actor, next) => {
+      await this.captureBeforeChange(target, actor)
+      return next()
+    }
+    this.ctx.on('fs/write-intent', guard)
+    this.ctx.on('fs/edit-intent', guard)
+    this.ctx.on('fs/delete-intent', guard)
+  }
+
+  /** Re-read the live settings and apply them to the store when they changed. */
+  refreshSettings() {
+    const { settings, issues } = normalizeRetention(this.config)
+    const serialized = JSON.stringify(settings)
+    if (serialized === this.appliedSettings) return settings
+    for (const issue of issues) this.ctx.logger?.warn?.('chat-toolbox: setting %s', issue)
+    this.appliedSettings = serialized
+    this.snapshots.configure(settings)
+    this.scheduleCleanup()
+    return settings
+  }
+
+  stopCleanupTimer() {
+    if (this.cleanupTimer !== undefined) clearInterval(this.cleanupTimer)
+    this.cleanupTimer = undefined
+    this.cleanupInterval = 0
+  }
+
+  /** (Re)start the periodic cleanup timer to match `pruneIntervalMinutes` (0 = off). */
+  scheduleCleanup() {
+    const minutes = this.snapshots.settings.pruneIntervalMinutes
+    if (minutes === this.cleanupInterval && (minutes === 0) === (this.cleanupTimer === undefined)) return
+    this.stopCleanupTimer()
+    if (minutes <= 0) return
+    this.cleanupInterval = minutes
+    this.cleanupTimer = setInterval(() => {
+      this.refreshSettings()
+      this.snapshots.cleanup().catch(error => {
+        this.ctx.logger?.warn?.('chat-toolbox: periodic cleanup failed: %s', error?.message ?? error)
+      })
+    }, minutes * 60000)
+    this.cleanupTimer.unref?.()
+  }
+
+  sessionIdForActor(actor) {
+    const initiator = this.ctx.agents?.currentInitiator?.()
+    const id = initiator?.id ?? actor?.agent?.id ?? actor?.sessionId ?? actor?.session?.id
+    return typeof id === 'string' ? id : undefined
+  }
+
+  async captureBeforeChange(target, actor) {
+    try {
+      const sessionId = this.sessionIdForActor(actor)
+      const fs = this.ctx.get('fs')
+      const path = fs?.processPath ? fs.processPath(target) : target?.displayPath
+      if (sessionId === undefined) return
+      await this.snapshots.capture(sessionId, path)
+    } catch (error) {
+      this.ctx.logger?.warn?.('chat-toolbox: snapshot before change failed: %s', error?.message ?? error)
+    }
+  }
+
+  /** Restore files changed by the recalled message and every later recalled message. */
+  async restoreFilesForRecall(events, targetSeq) {
+    this.refreshSettings()
+    const ids = []
+    for (let i = targetSeq; i < events.length; i += 1) {
+      const event = events[i]
+      if (isRecallableUserMessage(event) && event.data?.id !== undefined) ids.push(String(event.data.id))
+    }
+    const result = await this.snapshots.restore(ids)
+    for (const failed of result.failed) {
+      this.ctx.logger?.warn?.('chat-toolbox: restoring %s failed: %s', failed.path, failed.message)
+    }
+    return result
+  }
+
+  /** Host attachment store, resolved lazily so the plugin still loads without one. */
+  attachmentStore() {
+    try {
+      // Read through the registry only: touching `ctx.attachments` without inject trips cordis' guard.
+      return this.ctx.get('attachments')
+    } catch {
+      return undefined
+    }
+  }
+
+  assertSessionAccess(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+      throw failure('bad-request', 'A valid sessionId is required')
+    }
+    const access = this.ctx.remoteAccess
+    if (access && typeof access.allows === 'function' && !access.allows({ kind: 'session', id: sessionId })) {
+      throw failure('forbidden', 'You do not have permission to recall messages in this session', { sessionId })
+    }
+  }
+
+  findWorkspaceForSession(sessionId) {
+    const workspaces = this.ctx.workspaceRegistry.list()
+    return workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
+  }
+
+  async recall(request, signal) {
+    signal?.throwIfAborted()
+    const { sessionId, targetSeq, itemId, latest } = request
+    this.assertSessionAccess(sessionId)
+
+    if (targetSeq === undefined && itemId === undefined && latest !== true) {
+      throw failure('bad-request', 'Specify targetSeq, itemId, or latest: true')
+    }
+    if (this.inFlight.has(sessionId)) {
+      throw failure('busy', 'A message recall is already in progress for this session', { sessionId })
+    }
+
+    this.inFlight.add(sessionId)
+    try {
+      return await this.runRecall(request, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (error instanceof RemoteError) throw error
+      this.ctx.logger?.warn?.('chat-toolbox: recall failed for %s: %s', sessionId, error?.message ?? error)
+      throw failure('failed', error instanceof Error ? error.message : 'Failed to recall message', { sessionId })
+    } finally {
+      this.inFlight.delete(sessionId)
+    }
+  }
+
+  async runRecall(request, signal) {
+    const { sessionId, targetSeq, itemId, latest } = request
+    let observation
+    try {
+      observation = await this.ctx.sessionQuery.observeSession(sessionId)
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+        throw failure('not-found', `Session "${sessionId}" was not found`, { sessionId })
+      }
+      throw error
+    }
+
+    try {
+      signal?.throwIfAborted()
+      const liveSession = this.ctx.sessions.get(sessionId)
+      if (observation.header?.origin === 'subagent' || liveSession?.header?.origin === 'subagent') {
+        throw failure('subagent-unsupported', 'Subagent sessions do not support message recall', { sessionId })
+      }
+
+      // Path 1: Pending inbox recall (in-place removal without leaving the session).
+      const wantsPending = itemId !== undefined || (latest === true && targetSeq === undefined)
+      if (wantsPending) {
+        const liveAgent = this.ctx.agents.get(sessionId)
+        const pending = findPendingUserMessage(liveAgent, itemId)
+        if (pending !== null) {
+          const summary = extractMessageContentSummary(pending.message.content)
+          try {
+            await this.ctx.sessionController.updateQueue({
+              sessionId,
+              itemId: pending.message.id,
+              action: { kind: 'remove' },
+            })
+            return {
+              mode: 'pending',
+              originalSessionId: sessionId,
+              strategy: 'pending',
+              recalledText: summary.text,
+              attachmentCount: summary.attachmentCount,
+              recalledAttachments: await loadRecalledAttachments(this.attachmentStore(), pending.message.content, signal),
+              hadToolCalls: false,
+              removedMessageCount: 1,
+            }
+          } catch (error) {
+            if (!isQueueItemNotFoundError(error)) throw error
+            // Item was claimed between click and RPC; fall through to durable recall below.
+          }
+        } else if (itemId !== undefined) {
+          // Live agent absent or item already claimed: check durable log for the claimed message id.
+          const claimed = findUserMessageById(observation.events, itemId)
+          if (claimed === null) {
+            throw failure('target-not-found', 'The pending message is no longer available to recall', { sessionId, itemId })
+          }
+          return await this.runDurableRecall(sessionId, observation, claimed.seq, signal)
+        }
+      }
+
+      // Path 2: Durable committed user/steering message recall.
+      let resolvedTargetSeq = targetSeq
+      if (resolvedTargetSeq === undefined && itemId !== undefined) {
+        // Re-observe fresh events in case the pending item was just claimed.
+        const fresh = await this.ctx.sessionQuery.observeSession(sessionId)
+        try {
+          const claimed = findUserMessageById(fresh.events, itemId)
+          if (claimed === null) {
+            throw failure('target-not-found', 'The pending message is no longer available to recall', { sessionId, itemId })
+          }
+          return await this.runDurableRecall(sessionId, fresh, claimed.seq, signal)
+        } finally {
+          fresh[Symbol.dispose]?.()
+        }
+      }
+      if (resolvedTargetSeq === undefined && latest === true) {
+        const latestTarget = findLatestRecallTarget(observation.events)
+        if (latestTarget === null) {
+          throw failure('target-not-found', 'There is no recallable user message in this session', { sessionId })
+        }
+        resolvedTargetSeq = latestTarget.seq
+      }
+      if (resolvedTargetSeq === undefined) {
+        throw failure('bad-request', 'No target message was specified')
+      }
+
+      return await this.runDurableRecall(sessionId, observation, resolvedTargetSeq, signal)
+    } finally {
+      observation[Symbol.dispose]?.()
+    }
+  }
+
+  async runDurableRecall(sessionId, observation, targetSeq, signal) {
+    signal?.throwIfAborted()
+    const plan = computeRecallPlan(observation.events, targetSeq)
+    if (!plan.ok) {
+      throw failure('invalid-target', plan.reason, { sessionId, targetSeq })
+    }
+
+    const liveSession = this.ctx.sessions.get(sessionId)
+    const liveAgent = this.ctx.agents.get(sessionId)
+    const workspace = this.findWorkspaceForSession(sessionId)
+    const wasPinned = this.ctx.workspaceRegistry.pinnedSessionIds.includes(sessionId)
+    const titleService = this.ctx.get('sessionTitle')
+    const liveTitle = liveSession && titleService ? titleService.get(liveSession) : undefined
+    const eventTitle = findLatestTitleEvent(observation.events)
+    const originalTitle = liveTitle
+      ? { title: liveTitle.title, source: liveTitle.source ?? null }
+      : eventTitle
+        ? { title: eventTitle.title, source: eventTitle.source ?? null }
+        : null
+
+    const presetService = this.ctx.get('agentPresets')
+    const agentPreset = (liveSession && presetService?.presetForSession?.(liveSession))
+      ?? findLatestAgentPreset(observation.events)
+      ?? observation.header?.agentPreset
+      ?? undefined
+
+    const modelSelection = liveAgent?.model?.current?.()
+      ?? findLatestModelSelection(observation.events)
+      ?? this.ctx.agentDefaultModel?.currentSelection?.()
+      ?? undefined
+
+    // Immediately stop an in-flight turn on the original session so it stops streaming and invoking tools.
+    if (liveAgent && liveAgent.status === 'running') {
+      try {
+        liveAgent.cancel({ kind: 'user' }, { keepInbox: false })
+      } catch (error) {
+        this.ctx.logger?.warn?.('chat-toolbox: cancel running turn on %s failed: %s', sessionId, error?.message ?? error)
+      }
+    }
+
+    signal?.throwIfAborted()
+
+    // Roll back file changes made by the recalled message and every later recalled message.
+    const fileRestore = await this.restoreFilesForRecall(observation.events, targetSeq)
+
+    let newSessionId
+    if (plan.strategy === 'fresh-blank') {
+      const createRequest = {
+        ...(workspace !== undefined
+          ? { workspaceId: workspace.id }
+          : observation.header?.cwd !== undefined
+            ? { cwd: observation.header.cwd }
+            : {}),
+        ...(agentPreset === undefined ? {} : { agentPreset }),
+      }
+      const created = await this.ctx.sessionController.create(createRequest)
+      newSessionId = created.sessionId
+    } else {
+      const forked = await this.ctx.sessionController.fork({
+        sessionId,
+        atSeq: plan.boundarySeq,
+      })
+      newSessionId = forked.sessionId
+    }
+
+    // Sanitize and synchronize the replacement agent (clear inherited inbox, preserve model and title).
+    const childAgent = this.ctx.agents.get(newSessionId)
+    if (childAgent) {
+      try {
+        const hasPendingInbox = (childAgent.inbox?.nextStep?.length ?? 0) > 0
+          || (childAgent.inbox?.nextTurn?.length ?? 0) > 0
+        if (hasPendingInbox) childAgent.inbox.clear()
+      } catch (error) {
+        this.ctx.logger?.warn?.('chat-toolbox: clearing child inbox for %s failed: %s', newSessionId, error?.message ?? error)
+      }
+
+      if (modelSelection?.provider && modelSelection?.model) {
+        try {
+          const childCurrentModel = childAgent.model?.current?.()
+          if (!modelSelectionsEqual(childCurrentModel, modelSelection)) {
+            childAgent.model?.select?.(modelSelection)
+          }
+        } catch (error) {
+          this.ctx.logger?.warn?.('chat-toolbox: preserving model selection on %s failed: %s', newSessionId, error?.message ?? error)
+        }
+      }
+
+      if (titleService && originalTitle?.title) {
+        try {
+          const childTitle = titleService.get(childAgent.session)
+          const isExplicitUserTitle = originalTitle.source?.kind === 'user'
+          if (plan.strategy === 'fork') {
+            // Inherit title when the forked prefix had no title yet, or when the user manually renamed the session later.
+            if (!childTitle || (isExplicitUserTitle && childTitle.title !== originalTitle.title)) {
+              titleService.rename(childAgent.session, originalTitle.title)
+            }
+          } else if (isExplicitUserTitle) {
+            // For fresh-blank, only preserve an explicit user rename so auto-titling still works for the revised first prompt.
+            titleService.rename(childAgent.session, originalTitle.title)
+          }
+        } catch (error) {
+          this.ctx.logger?.warn?.('chat-toolbox: preserving title on %s failed: %s', newSessionId, error?.message ?? error)
+        }
+      }
+    }
+
+    // Preserve sidebar position right beside the original session and carry over pin status.
+    if (workspace) {
+      try {
+        await workspace.insertSessionBefore(newSessionId, sessionId)
+      } catch (error) {
+        this.ctx.logger?.warn?.('chat-toolbox: preserving sidebar order for %s failed: %s', newSessionId, error?.message ?? error)
+      }
+    }
+
+    if (wasPinned) {
+      try {
+        await this.ctx.workspaceRegistry.pinSession(newSessionId)
+      } catch (error) {
+        this.ctx.logger?.warn?.('chat-toolbox: preserving pin state on %s failed: %s', newSessionId, error?.message ?? error)
+      }
+    }
+
+    await this.snapshots.setRedo(newSessionId, fileRestore.redo)
+
+    // Do NOT archive sessionId here: the client switches to newSessionId first and then calls finalizeArchive(),
+    // preventing clearArchivedCurrent() from flashing an empty screen.
+    return {
+      mode: 'replaced',
+      originalSessionId: sessionId,
+      newSessionId,
+      strategy: plan.strategy,
+      boundarySeq: plan.boundarySeq,
+      recalledText: plan.text,
+      attachmentCount: plan.attachmentCount,
+      recalledAttachments: await loadRecalledAttachments(this.attachmentStore(), plan.content, signal),
+      hadToolCalls: plan.hadToolCalls,
+      removedMessageCount: plan.removedMessageCount,
+      wasPinned,
+      ...(workspace === undefined ? {} : { workspaceId: workspace.id }),
+    }
+  }
+
+  async finalizeArchive(request, signal) {
+    signal?.throwIfAborted()
+    this.assertSessionAccess(request.sessionId)
+    try {
+      await this.ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true })
+      return { archived: true }
+    } catch (error) {
+      if (error instanceof RemoteError) throw error
+      this.ctx.logger?.warn?.('chat-toolbox: finalizeArchive failed for %s: %s', request.sessionId, error?.message ?? error)
+      throw failure('archive-failed', error instanceof Error ? error.message : 'Failed to archive original session', {
+        sessionId: request.sessionId,
+      })
+    }
+  }
+
+  async undoRecall(request, signal) {
+    signal?.throwIfAborted()
+    this.assertSessionAccess(request.originalSessionId)
+    this.assertSessionAccess(request.newSessionId)
+    try {
+      await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
+      const redo = await this.snapshots.takeRedo(request.newSessionId)
+      if (redo) {
+        for (const failed of await this.snapshots.reapply(redo)) {
+          this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', failed.path, failed.message)
+        }
+      }
+      if (request.restorePinned === true) {
+        try {
+          await this.ctx.workspaceRegistry.pinSession(request.originalSessionId)
+        } catch (error) {
+          this.ctx.logger?.warn?.('chat-toolbox: restoring pin on %s failed: %s', request.originalSessionId, error?.message ?? error)
+        }
+      }
+      return { restored: true }
+    } catch (error) {
+      if (error instanceof RemoteError) throw error
+      this.ctx.logger?.warn?.('chat-toolbox: undoRecall failed for %s: %s', request.originalSessionId, error?.message ?? error)
+      throw failure('undo-failed', error instanceof Error ? error.message : 'Failed to restore original session', {
+        sessionId: request.originalSessionId,
+      })
+    }
+  }
+
+  async archiveChild(request, signal) {
+    signal?.throwIfAborted()
+    this.assertSessionAccess(request.sessionId)
+    try {
+      await this.ctx.workspaceRegistry.archiveSession(request.sessionId, { stopActivity: true })
+      return { archived: true }
+    } catch (error) {
+      if (error instanceof RemoteError) throw error
+      this.ctx.logger?.warn?.('chat-toolbox: archiveChild failed for %s: %s', request.sessionId, error?.message ?? error)
+      throw failure('archive-failed', error instanceof Error ? error.message : 'Failed to archive temporary session', {
+        sessionId: request.sessionId,
+      })
+    }
+  }
+
+  /** Live UI toggles for the client; re-read on every query so settings changes apply at once. */
+  async uiOptions(signal) {
+    signal?.throwIfAborted()
+    const raw = this.config?.sidebarActivityBar
+    const enabled = typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
+      ? raw.get() !== false
+      : raw !== false
+    return { sidebarActivityBar: enabled }
+  }
+}

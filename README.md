@@ -1,0 +1,105 @@
+# @local/chat-toolbox
+
+Chat toolbox for DeepSeek Harness — one plugin that bundles two independently useful layers: **message recall** (with file restore and undo) and an optional **VS Code-style sidebar activity bar**.
+
+Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
+
+## Tools
+
+| Tool | Default | Summary |
+| --- | --- | --- |
+| **Message recall** | on | One-click recall of pending or sent user messages from the message action row, the pending-steering strip, or the session header, with file restore, composer backfill, and undo. |
+| **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
+
+## Message recall
+
+- **Per-message recall**: Adds a native-styled recall button next to Copy on every user message and admitted steering message.
+- **Pending steering dock**: Shows a compact recall bar above the composer whenever human steering messages are waiting in `inbox['next-step']`, allowing instant in-place removal without leaving the session.
+- **Session header quick action**: Adds a **Recall last message** button to the right-aligned session header utilities.
+- **Seamless replacement**: Recalling a sent message cancels any active turn, truncates the session right before the target message (or creates a clean blank session when recalling the first message), preserves sidebar order, pin state, and model selection, switches seamlessly, and archives the original session.
+- **Safe composer backfill**: Automatically places the recalled message text back into the composer for quick editing. If the composer already contains an unsent draft, the draft is preserved and the toast offers a **Replace draft** button.
+- **File restore on recall**: Before an agent's file tool writes, edits, or deletes a file, the plugin snapshots the file's original content and attributes it to the running user message. Recalling restores every file changed by it and all later recalled messages; Undo puts the files back to their pre-recall state. Only changes made through DeepSeek Harness file tools are tracked — shell commands are not.
+- **One-click undo**: A cross-session toast in `shell.overlay` lets you restore the archived original session until you send a new message. The toast ships with a tone icon, an auto-dismiss progress strip that pauses on hover, and smooth enter transitions.
+
+## Sidebar activity bar
+
+- Replaces the expanded left sidebar with a 46px icon column and a collapsible panel, and keeps working when the sidebar collapses to its rail.
+- Ships DOM guards for the host chrome it restyles: sidebar-collapse snap animation, wheel hand-off inside an overflowing pin list, accessible names mirrored into native `title` tooltips, and foot-action tooltips repositioned above their button.
+- Optional: turn it off on the plugin's settings page (`sidebarActivityBar`) and the default sidebar layout returns without touching recall features.
+
+## Settings
+
+Open **Settings → Chat toolbox** (also linked from a row in General settings) to control both tools and how much restore data is kept. Values are stored in the DSH profile through the plugin config.
+
+| Setting | Default | Range | Description |
+| --- | --- | --- | --- |
+| `sidebarActivityBar` | on | on/off | Show the VS Code-style sidebar activity bar. |
+| `maxMessages` | 100 | 1–10000 | Number of most recent messages that keep file snapshots. |
+| `maxRedo` | 20 | 1–1000 | Number of most recent recalls that keep undo data. |
+| `maxAgeDays` | 0 | 0–3650 | Remove snapshots and undo data older than this many days; `0` disables age-based cleanup. The running message is never removed. |
+| `pruneOnLimit` | on | — | Clean up whenever a new message starts and on every recall. When off, cleanup waits for startup or periodic passes. |
+| `pruneOnStartup` | on | — | Clean up once when the plugin loads (DSH start or plugin reload). |
+| `pruneIntervalMinutes` | 0 | 0–10080 | Periodic cleanup interval; `0` disables. |
+| `persist` | on | — | Save restore data to disk. Turning it off deletes the state file and keeps data in memory only. |
+
+Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`.
+
+Invalid stored values fall back to their defaults individually.
+
+## Layout
+
+```
+index.js                    Host service (recall / archive / undo / uiOptions RPC)
+remote.js                   Typert Remote descriptors shared by Host and client
+src/
+  recall-plan.js            Pure session-log truncation planner
+  file-snapshots.js         Per-message file snapshot store with persistence + rename migration
+  retention-settings.js     Shared settings normalization
+  client-workflow.js        Client orchestration (switch, backfill, undo)
+  settings-page.js          Tool toggles + retention settings page
+  client.js                 Client entry: slot registration & apply()
+  client/
+    strings.js              zh/en UI dictionaries
+    icons.js                Inline SVG icon components
+    tooltip.js              Portaled tooltip + icon-button wrapper
+    utils.js                Clock, content extraction, DOM helpers
+    guards.js               DOM guards for the activity bar
+    stylesheet.js           Combined stylesheet mounting
+    styles/
+      message-recall.js     Recall UI styles (toast, dock, actions)
+      activity-bar.js       Sidebar activity bar styles
+    components/
+      message-node.js       RecallableUserNodeView
+      pending-dock.js       PendingSteeringDock
+      header-recall.js      HeaderQuickRecallButton
+      toast-overlay.js      RecallToastOverlay
+  vendor/                   Vendored Typert Remote info helper
+```
+
+## Limitations
+
+- DeepSeek Harness session logs are append-only, so recalling a sent message creates a truncated replacement session and archives the original session.
+- Subagent sessions and read-only shared sessions do not expose recall actions.
+- Per-message recall shadows the keyed `conversation.chat.node` (`user` / `steering`) renderer while delegating message body rendering to the `conversation.chat.user.content` factory. Because `SlotCore` prevents duplicate declaration of `conversation.chat.user.before`, optional source headers registered into that slot are omitted while this plugin is active.
+- The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; under 768px (drawer mode) the bar appears with the overlay drawer.
+- The client learns about `sidebarActivityBar` toggles by polling the `uiOptions` RPC every 15 seconds, so toggling the setting applies within one poll cycle.
+- Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
+
+## Upgrading from `message-recall-pro`
+
+The package was renamed from `@local/message-recall-pro` to `@local/chat-toolbox`; the loader entry id is now `chat-toolbox` and the settings section moved with it.
+
+- **Profile dependency**: replace the `link:` dependency and the `dsh.profile.bundles` entry with `@local/chat-toolbox`, then reinstall so `node_modules/@local/chat-toolbox` resolves to this checkout.
+- **Restore data**: state now lives in `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. When that file is absent, the plugin reads the old `%USERPROFILE%\.dsh\message-recall-pro\file-snapshots.json` once and saves it under the new path. The old directory is left untouched and can be deleted afterwards.
+- **Config**: plugin config is keyed by the loader entry id, so a renamed entry starts from defaults. Re-apply any non-default retention values you had set.
+
+## Development
+
+```powershell
+pnpm.cmd install
+npm.cmd run build   # rebuild client.js from src/client.js
+npm.cmd run check
+npm.cmd test
+```
+
+On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`. Commit the rebuilt `client.js`; `tests/artifact.test.js` fails if it is out of date.

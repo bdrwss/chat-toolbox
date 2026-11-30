@@ -1,0 +1,442 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  createRecallController,
+  waitForSessionInList,
+} from '../src/client-workflow.js'
+
+function createObservable(initial) {
+  let value = initial
+  const listeners = new Set()
+  return {
+    getSnapshot: () => value,
+    set(next) {
+      value = next
+      for (const fn of [...listeners]) fn()
+    },
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+  }
+}
+
+function createHarness(options = {}) {
+  const log = []
+  const sessionsList = createObservable({
+    ids: ['s-1'],
+    byId: { 's-1': { id: 's-1' } },
+  })
+  const workspacesList = createObservable({
+    items: [{ workspaceId: 'ws-1', sessionIds: ['s-1'] }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  })
+
+  const facades = new Map()
+  const bindings = new Map()
+
+  const ensureSessionSurface = (sessionId, initialDraft = '', initialAttachmentIds = []) => {
+    if (facades.has(sessionId)) return facades.get(sessionId)
+    let draft = initialDraft
+    const attachmentIds = [...initialAttachmentIds]
+    const sessionSnap = createObservable({ running: false, pendingSubmissions: [] })
+    const eventSource = createObservable({ change: { kind: 'idle', entries: [] } })
+    const facade = {
+      state: { getSnapshot: () => ({ draft, attachmentIds }) },
+      setDraft(text) {
+        log.push({ op: 'setDraft', sessionId, text })
+        draft = text
+      },
+      focus() {
+        log.push({ op: 'focus', sessionId })
+      },
+    }
+    const actx = { sessionId }
+    facades.set(sessionId, facade)
+    bindings.set(sessionId, {
+      sessionId,
+      ctx: actx,
+      session: sessionSnap,
+      eventSource,
+    })
+    return facade
+  }
+
+  ensureSessionSurface('s-1', options.initialDraft ?? '', options.initialAttachmentIds ?? [])
+
+  const sessions = {
+    list: sessionsList,
+    refresh: async () => {
+      log.push({ op: 'sessions.refresh' })
+      options.onRefresh?.()
+    },
+    scope: id => bindings.get(id)?.ctx,
+    binding: id => bindings.get(id),
+  }
+
+  const workspaces = { list: workspacesList }
+
+  const uiWorkspace = {
+    openSession(sessionId) {
+      log.push({ op: 'openSession', sessionId })
+      ensureSessionSurface(sessionId, '')
+    },
+  }
+
+  const conversation = {
+    input: {
+      for(actx) {
+        return facades.get(actx.sessionId)
+      },
+      requestDraftInitialization(binding, opts) {
+        log.push({ op: 'requestDraftInitialization', sessionId: binding.sessionId, opts })
+        return 'applied'
+      },
+    },
+  }
+
+  const remote = {
+    recall: options.recall ?? (async () => ({
+      ok: true,
+      value: {
+        mode: 'replaced',
+        originalSessionId: 's-1',
+        newSessionId: 's-2',
+        strategy: 'fork',
+        recalledText: 'Recalled text',
+        attachmentCount: 0,
+        hadToolCalls: true,
+        removedMessageCount: 2,
+        wasPinned: true,
+      },
+    })),
+    finalizeArchive: options.finalizeArchive ?? (async (req) => {
+      log.push({ op: 'finalizeArchive', sessionId: req.sessionId })
+      workspacesList.set({
+        ...workspacesList.getSnapshot(),
+        archivedSessionIds: [...workspacesList.getSnapshot().archivedSessionIds, req.sessionId],
+      })
+      return { ok: true, value: { archived: true } }
+    }),
+    undoRecall: options.undoRecall ?? (async (req) => {
+      log.push({ op: 'undoRecall', req })
+      workspacesList.set({
+        ...workspacesList.getSnapshot(),
+        archivedSessionIds: workspacesList.getSnapshot().archivedSessionIds.filter(id => id !== req.originalSessionId),
+      })
+      return { ok: true, value: { restored: true } }
+    }),
+    archiveChild: options.archiveChild ?? (async (req) => {
+      log.push({ op: 'archiveChild', sessionId: req.sessionId })
+      return { ok: true, value: { archived: true } }
+    }),
+  }
+
+  const controller = createRecallController({
+    remote,
+    sessions,
+    workspaces,
+    uiWorkspace,
+    conversation,
+  })
+
+  return { log, sessionsList, workspacesList, facades, bindings, sessions, controller }
+}
+
+test('waitForSessionInList resolves immediately when present and awaits delayed arrival', async () => {
+  const list = createObservable({ ids: ['s-1'], byId: { 's-1': { id: 's-1' } } })
+  const sessions = { list }
+
+  assert.equal(await waitForSessionInList(sessions, 's-1'), true)
+
+  const waiting = waitForSessionInList(sessions, 's-late', { timeoutMs: 500, nudgeMs: 20 })
+  setTimeout(() => {
+    list.set({ ids: ['s-1', 's-late'], byId: { 's-1': { id: 's-1' }, 's-late': { id: 's-late' } } })
+  }, 15)
+  assert.equal(await waiting, true)
+})
+
+test('durable recall opens replacement session BEFORE archiving original and backfills empty composer', async () => {
+  const harness = createHarness({
+    recall: async () => {
+      // Simulate session catalog arrival shortly after Host creates s-2.
+      setTimeout(() => {
+        harness.sessionsList.set({
+          ids: ['s-1', 's-2'],
+          byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+        })
+      }, 10)
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          recalledText: 'Fix bug in auth',
+          attachmentCount: 1,
+          hadToolCalls: true,
+          removedMessageCount: 2,
+          wasPinned: true,
+        },
+      }
+    },
+  })
+
+  const ok = await harness.controller.recallMessage('s-1', 8)
+  assert.equal(ok, true)
+
+  const openIndex = harness.log.findIndex(e => e.op === 'openSession' && e.sessionId === 's-2')
+  const draftIndex = harness.log.findIndex(e => e.op === 'setDraft' && e.sessionId === 's-2' && e.text === 'Fix bug in auth')
+  const archiveIndex = harness.log.findIndex(e => e.op === 'finalizeArchive' && e.sessionId === 's-1')
+
+  assert.ok(openIndex >= 0, 'should open replacement session')
+  assert.ok(draftIndex > openIndex, 'should backfill draft after opening')
+  assert.ok(archiveIndex > openIndex, 'should archive original strictly AFTER switching to new session')
+
+  const snap = harness.controller.store.getSnapshot()
+  assert.equal(snap.toast.kind, 'replaced-recalled')
+  assert.equal(snap.toast.tone, 'warning')
+  assert.equal(snap.toast.draftStatus, 'filled')
+  assert.equal(snap.toast.hadToolCalls, true)
+  assert.equal(snap.toast.attachmentCount, 1)
+  assert.equal(snap.toast.canUndo, true)
+  assert.equal(snap.toast.durationMs, 2000)
+  assert.deepEqual(snap.pendingUndo, {
+    originalSessionId: 's-1',
+    newSessionId: 's-2',
+    restorePinned: true,
+  })
+
+  harness.controller.dispose()
+})
+
+test('preserves non-empty existing draft and lets user replace it explicitly from toast', async () => {
+  const harness = createHarness({
+    initialDraft: 'My unfinished notes',
+    recall: async () => {
+      harness.sessionsList.set({
+        ids: ['s-1', 's-2'],
+        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+      })
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          recalledText: 'Old sent prompt',
+          attachmentCount: 0,
+          hadToolCalls: false,
+          removedMessageCount: 1,
+          wasPinned: false,
+        },
+      }
+    },
+  })
+
+  await harness.controller.recallMessage('s-1', 4)
+  assert.equal(harness.facades.get('s-2').state.getSnapshot().draft, 'My unfinished notes')
+
+  const snapBefore = harness.controller.store.getSnapshot()
+  assert.equal(snapBefore.toast.draftStatus, 'preserved')
+  assert.equal(snapBefore.toast.pendingDraftText, 'Old sent prompt')
+
+  harness.controller.replaceDraftFromToast()
+  assert.equal(harness.facades.get('s-2').state.getSnapshot().draft, 'Old sent prompt')
+  assert.equal(harness.controller.store.getSnapshot().toast.draftStatus, 'filled')
+
+  harness.controller.dispose()
+})
+
+test('sending a new message in replacement session expires the undo offer automatically', async () => {
+  const harness = createHarness({
+    recall: async () => {
+      harness.sessionsList.set({
+        ids: ['s-1', 's-2'],
+        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+      })
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          recalledText: 'Prompt',
+          attachmentCount: 0,
+          hadToolCalls: false,
+          removedMessageCount: 1,
+        },
+      }
+    },
+  })
+
+  await harness.controller.recallMessage('s-1', 2)
+  assert.equal(harness.controller.store.getSnapshot().toast.canUndo, true)
+
+  // Simulate user submitting a new message in s-2.
+  harness.bindings.get('s-2').session.set({
+    running: true,
+    pendingSubmissions: [{ requestId: 'req-1' }],
+  })
+
+  const after = harness.controller.store.getSnapshot()
+  assert.equal(after.pendingUndo, null)
+  assert.equal(after.toast.canUndo, false)
+
+  harness.controller.dispose()
+})
+
+test('undoRecall restores original session, navigates back, and archives temporary child', async () => {
+  const harness = createHarness({
+    recall: async () => {
+      harness.sessionsList.set({
+        ids: ['s-1', 's-2'],
+        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+      })
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          recalledText: 'Prompt',
+          attachmentCount: 0,
+          hadToolCalls: false,
+          removedMessageCount: 1,
+          wasPinned: true,
+        },
+      }
+    },
+  })
+
+  await harness.controller.recallMessage('s-1', 2)
+  const undone = await harness.controller.undoRecall()
+  assert.equal(undone, true)
+
+  const undoIdx = harness.log.findIndex(e => e.op === 'undoRecall')
+  const openOrigIdx = harness.log.findIndex(e => e.op === 'openSession' && e.sessionId === 's-1')
+  const archiveChildIdx = harness.log.findIndex(e => e.op === 'archiveChild' && e.sessionId === 's-2')
+
+  assert.ok(undoIdx >= 0)
+  assert.ok(openOrigIdx > undoIdx)
+  assert.ok(archiveChildIdx > openOrigIdx)
+  assert.equal(harness.controller.store.getSnapshot().toast.kind, 'restored')
+
+  harness.controller.dispose()
+})
+
+test('pending recall updates composer in place without switching or archiving', async () => {
+  const harness = createHarness({
+    recall: async () => ({
+      ok: true,
+      value: {
+        mode: 'pending',
+        originalSessionId: 's-1',
+        strategy: 'pending',
+        recalledText: 'Pending steering note',
+        attachmentCount: 0,
+        hadToolCalls: false,
+        removedMessageCount: 1,
+      },
+    }),
+  })
+
+  const ok = await harness.controller.recallPending('s-1', 'item-1')
+  assert.equal(ok, true)
+  assert.equal(harness.facades.get('s-1').state.getSnapshot().draft, 'Pending steering note')
+  assert.equal(harness.log.some(e => e.op === 'openSession'), false)
+  assert.equal(harness.log.some(e => e.op === 'finalizeArchive'), false)
+  assert.equal(harness.controller.store.getSnapshot().toast.kind, 'pending-recalled')
+
+  harness.controller.dispose()
+})
+
+test('fork history hydration <= boundarySeq does not expire Undo, while new user message > boundarySeq does', async () => {
+  const harness = createHarness({
+    recall: async () => {
+      harness.sessionsList.set({
+        ids: ['s-1', 's-2'],
+        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+      })
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          boundarySeq: 5,
+          recalledText: 'Prompt 2',
+          attachmentCount: 0,
+          hadToolCalls: false,
+          removedMessageCount: 1,
+        },
+      }
+    },
+  })
+
+  await harness.controller.recallMessage('s-1', 8)
+  assert.equal(harness.controller.store.getSnapshot().toast.canUndo, true)
+
+  // Async hydration replays historical Turn 1 message at seq 2 (<= boundarySeq 5).
+  harness.bindings.get('s-2').eventSource.set({
+    change: {
+      kind: 'append',
+      entries: [{ event: { seq: 2, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' } } } }],
+    },
+  })
+  assert.equal(harness.controller.store.getSnapshot().toast.canUndo, true)
+
+  // New user message at seq 7 (> boundarySeq 5) expires Undo.
+  harness.bindings.get('s-2').eventSource.set({
+    change: {
+      kind: 'append',
+      entries: [{ event: { seq: 7, type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' } } } }],
+    },
+  })
+  assert.equal(harness.controller.store.getSnapshot().toast.canUndo, false)
+  assert.equal(harness.controller.store.getSnapshot().pendingUndo, null)
+
+  harness.controller.dispose()
+})
+
+test('attachment-only existing draft is preserved instead of silently overwritten and notes untransferred attachments', async () => {
+  const harness = createHarness({
+    initialDraft: '',
+    initialAttachmentIds: ['att-1', 'att-2'],
+    recall: async () => {
+      harness.sessionsList.set({
+        ids: ['s-1', 's-2'],
+        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+      })
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          boundarySeq: 3,
+          recalledText: 'Old prompt',
+          attachmentCount: 0,
+          hadToolCalls: false,
+          removedMessageCount: 1,
+        },
+      }
+    },
+  })
+
+  await harness.controller.recallMessage('s-1', 5)
+  assert.equal(harness.facades.get('s-2').state.getSnapshot().draft, '')
+  const snap = harness.controller.store.getSnapshot()
+  assert.equal(snap.toast.draftStatus, 'preserved')
+  assert.equal(snap.toast.pendingDraftText, 'Old prompt')
+  assert.equal(snap.toast.lostDraftAttachmentCount, 2)
+
+  harness.controller.dispose()
+})
