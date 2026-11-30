@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.1 (2026-11-30)
+
+Documentation and release tooling only; no runtime behavior changed.
+
+### Added
+
+- **Installation** section in the README covering the Git install (`git+https://github.com/bdrwss/chat-toolbox.git`), the local-checkout install for development, and the release tarball.
+- GitHub Actions CI on Ubuntu with Node 22 and pnpm: `check`, tests, and a build-drift check that fails when the committed `client.js` no longer matches `src/client.js`.
+- A release workflow triggered by `v*` tags that verifies the tag against `package.json`, reruns the checks, packs the tarball, and attaches it to a GitHub Release.
+
 ## 2.1.0 (2026-11-30)
 
 Renamed the plugin from `@local/message-recall-pro` to `@local/chat-toolbox`. The name now matches what the plugin is: a toolbox that bundles message recall with a sidebar navigation layer, instead of a single-feature name stretched over two unrelated tools.

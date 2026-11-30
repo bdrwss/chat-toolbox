@@ -1,6 +1,6 @@
 {
   "name": "@local/chat-toolbox",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "description": "Chat toolbox for DeepSeek Harness: one-click recall of pending or sent user messages with file restore, plus an optional VS Code-style sidebar activity bar.",
   "keywords": [

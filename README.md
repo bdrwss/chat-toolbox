@@ -26,6 +26,8 @@ npm install
 
 Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing `src/client/**`.
 
+**From a release tarball.** Download `local-chat-toolbox-X.Y.Z.tgz` from [Releases](https://github.com/bdrwss/chat-toolbox/releases), then paste its URL or local path into **Plugins → Add plugin**.
+
 ## Tools
 
 | Tool | Default | Summary |
