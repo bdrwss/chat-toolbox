@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.2.0 (2026-12-03)
+
+### Added
+
+- **Slash menu Chinese descriptions** (`slashMenuZh`, on by default): a display-only tool that shows skill and command descriptions in the `/` popup in Chinese while keeping names, aliases, icons, and proper nouns verbatim. It swaps only the description span text in the trigger menu — SKILL.md files, the host catalog, and RPC payloads are untouched, so skill/command behavior is unchanged. Ships a built-in dictionary for the bundled skill catalog; unmatched entries keep English.
+- User description overrides at `%USERPROFILE%\.dsh\chat-toolbox\slash-zh.json` (flat `name` / `skill:name` / `command:name` → Chinese text), read by the Host with an mtime cache and delivered through the `uiOptions` Remote endpoint; a missing or malformed file falls back to the built-in dictionary.
+- Settings toggle **斜杠菜单中文说明 / Slash menu Chinese descriptions** beside the activity-bar toggle.
+- **Scan / Translate dictionary buttons** (设置 → 会话工具箱 → 斜杠词典): Scan lists every slash-menu row (host/plugin commands + skills) via a new `scanSlash` RPC and counts untranslated entries; Translate machine-translates the pending rows to Simplified Chinese through the optional `translator` service (`translateSlash`, anonymous Bing by default) and persists them into `slash-zh.json` via `saveSlashOverrides`, updating the live menu at once.
+- `tests/slash-zh.test.js` covering span classification, translation, dictionary merging, and the DOM guard; extended host-service and settings-page tests.
+
+### Changed
+
+- `uiOptions` now returns `{ sidebarActivityBar, slashMenuZh, slashZhOverrides }`; the client tracker re-applies on any options change.
+- The slash-menu toggle is now an immediate, reliable switch: one always-mounted guard reads a shared live toggle, the settings page applies it on a successful save (no waiting for the poll), disabling restores original descriptions at once, and a transient `uiOptions` failure no longer resets a saved-off tool back on.
+- Restart persistence: `scanSlash` now also returns the persisted dictionary, and the client restores it on load over that same port-independent RPC (localStorage is deliberately NOT used — the DSH GUI origin/port changes every launch, which would discard any origin-scoped cache). Scan reconciles over `scanSlash` and retries once in the post-restart reconnect window; an empty `uiOptions` overrides read no longer erases the restored dictionary.
+- Built-in Host commands (goal/plan/feedback/compact/permission/export) are excluded from machine translation and from scan/translate pending sets, so their curated host-localized copy is never overwritten.
+- Iconography now matches the "toolbox" name: the settings section icon (`ToolboxSectionIcon`) and the plugin logo (`icon.svg`) use a toolbox glyph (handle + body + seam + latch) instead of the old recall arrow.
+- Structural hardening: the slash feature is split into a cohesive `src/client/slash/` module group (dict / rows / live / guard / settings) behind the `slash-zh.js` facade; a manifest↔Remote drift-guard test asserts every RPC method has a manifest member and result type; single-token descriptions are disambiguated via the dictionary; `translateSlash` reports an explicit `skipped` count instead of silently truncating; scan session selection prefers a running session, then the most recently updated non-blank top-level session.
+
+### Fixed
+
+- The slash refresh hook is now a **set**, not a single slot. With one slot, a second mounted guard (DSH remounts client UI, as the activity bar does) overwrote the first, and its disposal cleared the slot — leaving the first guard mounted but unable to re-apply on a toggle change until the next DOM mutation. Covered by a two-guard regression test.
+- The Scan/Translate settings section moved out of `settings-page.js` into `src/client/slash/settings.js` (`SlashDictionarySection`), so the settings page stays a retention shell and the slash feature owns its own settings surface (`settings-page.js` 490 → ~370 lines).
+
 ## 2.1.2 (2026-11-30)
 
 Tooling and documentation; no runtime behavior changed.

@@ -15,16 +15,18 @@ import { FileSnapshotStore } from './src/file-snapshots.js'
 import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 
 /**
  * Retention settings edited on the plugin's settings page, plus the optional
- * sidebar activity bar toggle. Fields are volatile so the page can change them
- * without reloading the plugin; the host re-reads them before every snapshot,
- * recall, cleanup pass, and `uiOptions` query.
+ * sidebar activity bar and slash-menu Chinese-description toggles. Fields are
+ * volatile so the page can change them without reloading the plugin; the host
+ * re-reads them before every snapshot, recall, cleanup pass, and `uiOptions` query.
  */
 export const ConfigSchema = z.object({
   sidebarActivityBar: z.boolean().default(true).volatile(),
+  slashMenuZh: z.boolean().default(true).volatile(),
   maxMessages: z.number().step(1).min(L.maxMessages.min).max(L.maxMessages.max).default(D.maxMessages).volatile(),
   maxRedo: z.number().step(1).min(L.maxRedo.min).max(L.maxRedo.max).default(D.maxRedo).volatile(),
   maxAgeDays: z.number().step(1).min(L.maxAgeDays.min).max(L.maxAgeDays.max).default(D.maxAgeDays).volatile(),
@@ -37,6 +39,8 @@ export const ConfigSchema = z.object({
 /** Persisted snapshot state so recall/undo survive plugin reloads and DSH restarts. */
 const SNAPSHOT_STATE_DIR = join(homedir(), '.dsh', 'chat-toolbox')
 const SNAPSHOT_STATE_PATH = join(SNAPSHOT_STATE_DIR, 'file-snapshots.json')
+/** Optional user-supplied slash-menu description overrides (name -> Chinese text). */
+const SLASH_ZH_OVERRIDES_PATH = join(SNAPSHOT_STATE_DIR, 'slash-zh.json')
 /** State written before the plugin was renamed, read once so existing restore data survives. */
 const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
 
@@ -92,6 +96,21 @@ export function createHostManifest() {
           name: 'uiOptions',
           signature: '@Remote uiOptions(signal: AbortSignal): Promise<UiOptionsResult>',
           summary: 'Read the live UI feature toggles derived from the plugin configuration.',
+        }, {
+          kind: 'method',
+          name: 'scanSlash',
+          signature: '@Remote scanSlash(request: ScanSlashRequest, signal: AbortSignal): Promise<ScanSlashResult>',
+          summary: 'List every slash-menu row (commands + skills) for a session with its source description.',
+        }, {
+          kind: 'method',
+          name: 'translateSlash',
+          signature: '@Remote translateSlash(request: TranslateSlashRequest, signal: AbortSignal): Promise<TranslateSlashResult>',
+          summary: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
+        }, {
+          kind: 'method',
+          name: 'saveSlashOverrides',
+          signature: '@Remote saveSlashOverrides(request: SaveSlashOverridesRequest, signal: AbortSignal): Promise<SaveSlashOverridesResult>',
+          summary: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
         }],
         types: [
           { name: 'RecallRequest', declaration: '{ sessionId: string; targetSeq?: number; itemId?: string; latest?: boolean }' },
@@ -100,7 +119,15 @@ export function createHostManifest() {
           { name: 'ArchiveSessionResult', declaration: '{ archived: boolean }' },
           { name: 'UndoRecallRequest', declaration: '{ originalSessionId: string; newSessionId: string; restorePinned?: boolean }' },
           { name: 'UndoRecallResult', declaration: '{ restored: boolean }' },
-          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean }' },
+          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string> }' },
+          { name: 'ScanSlashRequest', declaration: '{ sessionId?: string }' },
+          { name: 'SlashRow', declaration: '{ source: "command" | "skill"; name: string; description: string }' },
+          { name: 'ScanSlashResult', declaration: '{ rows: SlashRow[]; overrides: Record<string, string> }' },
+          { name: 'TranslateSlashRequest', declaration: '{ items: SlashRow[] }' },
+          { name: 'SlashTranslation', declaration: '{ source: "command" | "skill"; name: string; zh: string }' },
+          { name: 'TranslateSlashResult', declaration: '{ translations: SlashTranslation[]; skipped: number }' },
+          { name: 'SaveSlashOverridesRequest', declaration: '{ entries: Record<string, string> }' },
+          { name: 'SaveSlashOverridesResult', declaration: '{ overrides: Record<string, string> }' },
         ],
       }],
       events: [],
@@ -221,11 +248,18 @@ export default class ChatToolboxService extends TypertRemoteService {
     })
     this.cleanupTimer = undefined
     this.cleanupInterval = 0
+    // Slash-menu description overrides: a user-editable JSON file, cached by mtime.
+    // The path is an instance field so tests can point it at a temporary file.
+    this.slashZhOverridesPath = SLASH_ZH_OVERRIDES_PATH
+    this.slashZhCache = null
     markRemote(this, 'recall')
     markRemote(this, 'finalizeArchive')
     markRemote(this, 'undoRecall')
     markRemote(this, 'archiveChild')
     markRemote(this, 'uiOptions')
+    markRemote(this, 'scanSlash')
+    markRemote(this, 'translateSlash')
+    markRemote(this, 'saveSlashOverrides')
   }
 
   [Service.init]() {
@@ -662,13 +696,121 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Read the user's slash-menu description overrides, cached by file mtime. A
+   * missing, unreadable, or malformed file yields `{}` so the client falls back to
+   * the built-in dictionary; this never throws into the `uiOptions` query.
+   * @returns {Record<string, string>}
+   */
+  readSlashZhOverrides() {
+    try {
+      const stat = statSync(this.slashZhOverridesPath)
+      if (!stat.isFile()) return {}
+      if (this.slashZhCache && this.slashZhCache.mtimeMs === stat.mtimeMs) return this.slashZhCache.value
+      const parsed = JSON.parse(readFileSync(this.slashZhOverridesPath, 'utf8'))
+      const value = {}
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof key === 'string' && key !== '' && typeof val === 'string' && val !== '') value[key] = val
+        }
+      }
+      this.slashZhCache = { mtimeMs: stat.mtimeMs, value }
+      return value
+    } catch {
+      return {}
+    }
+  }
+
   /** Live UI toggles for the client; re-read on every query so settings changes apply at once. */
   async uiOptions(signal) {
     signal?.throwIfAborted()
-    const raw = this.config?.sidebarActivityBar
-    const enabled = typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
+    const readToggle = (raw) => (typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
       ? raw.get() !== false
-      : raw !== false
-    return { sidebarActivityBar: enabled }
+      : raw !== false)
+    return {
+      sidebarActivityBar: readToggle(this.config?.sidebarActivityBar),
+      slashMenuZh: readToggle(this.config?.slashMenuZh),
+      slashZhOverrides: this.readSlashZhOverrides(),
+    }
+  }
+
+  /**
+   * Enumerate every slash-menu row for a session: host/plugin commands plus the
+   * skill catalog, each with its source description. This is the data behind the
+   * menu, so a scan covers rows even while the menu is closed.
+   */
+  async scanSlash(request, signal) {
+    signal?.throwIfAborted()
+    const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : undefined
+    const rows = []
+    try {
+      const agent = sessionId === undefined ? undefined : this.ctx.agents?.get?.(sessionId)
+      const commands = this.ctx.get('commands')
+      if (agent !== undefined && typeof commands?.list === 'function') {
+        for (const descriptor of commands.list(agent)) {
+          rows.push({ source: 'command', name: descriptor.name, description: descriptor.description ?? '' })
+        }
+      }
+      const skills = this.ctx.get('skills')
+      if (typeof skills?.list === 'function') {
+        const summaries = await skills.list({ sessionId, signal })
+        for (const summary of summaries ?? []) {
+          rows.push({ source: 'skill', name: summary.name, description: summary.description ?? '' })
+        }
+      }
+      // Carry the persisted dictionary so the client can reconcile translations over
+      // the same proven RPC, independent of the uiOptions poll and of the GUI origin.
+      return { rows, overrides: this.readSlashZhOverrides() }
+    } catch (error) {
+      if (error instanceof RemoteError) throw error
+      throw failure('scan-failed', error instanceof Error ? error.message : 'Failed to scan the slash catalog')
+    }
+  }
+
+  /**
+   * Machine-translate untranslated descriptions to Simplified Chinese through the
+   * optional translator service (anonymous Bing by default; no API key or tokens).
+   * Rejects with translator-unavailable when the service is not mounted.
+   */
+  async translateSlash(request, signal) {
+    signal?.throwIfAborted()
+    const translator = this.ctx.get('translator')
+    if (!translator || typeof translator.resolve !== 'function' || typeof translator.translate !== 'function') {
+      throw failure('translator-unavailable', 'The translator service is not available; enable the translation plugin to use Translate.')
+    }
+    const all = Array.isArray(request?.items) ? request.items : []
+    const items = all.slice(0, 60)
+    const skipped = Math.max(0, all.length - items.length)
+    const translations = []
+    for (const item of items) {
+      signal?.throwIfAborted()
+      const text = typeof item?.description === 'string' ? item.description : ''
+      if (text === '' || typeof item?.name !== 'string') continue
+      const spec = translator.resolve({ text, targetLanguage: 'zh-CN' })
+      const zh = await translator.translate(spec, signal)
+      translations.push({ source: item.source === 'skill' ? 'skill' : 'command', name: item.name, zh: String(zh ?? '') })
+    }
+    // Explicit truncation count so the client can tell the user rather than silently drop.
+    return { translations, skipped }
+  }
+
+  /** Merge overrides into the user slash-zh.json dictionary, persist, and return the merged map. */
+  async saveSlashOverrides(request, signal) {
+    signal?.throwIfAborted()
+    const merged = { ...this.readSlashZhOverrides() }
+    const entries = request?.entries
+    if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
+      for (const [key, value] of Object.entries(entries)) {
+        if (typeof key === 'string' && key !== '' && typeof value === 'string' && value !== '') merged[key] = value
+      }
+    }
+    try {
+      mkdirSync(dirname(this.slashZhOverridesPath), { recursive: true })
+      writeFileSync(this.slashZhOverridesPath, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
+      this.slashZhCache = null
+      return { overrides: merged }
+    } catch (error) {
+      throw failure('save-failed', error instanceof Error ? error.message : 'Failed to write the slash dictionary')
+    }
   }
 }

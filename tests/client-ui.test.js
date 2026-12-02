@@ -876,7 +876,7 @@ test('mountFootActionTooltipPlacement registers pointer/focus listeners and disp
   }
 })
 
-test('settings page exposes the activity-bar toggle and saves both tools', async () => {
+test('settings page exposes the tool toggles and saves them in one pass', async () => {
   const calls = []
   const store = createStore({ value: {}, status: 'ready', writable: true })
   const form = {
@@ -900,8 +900,12 @@ test('settings page exposes the activity-bar toggle and saves both tools', async
   assert.equal(bar.props.type, 'checkbox')
   assert.equal(bar.props.checked, true, 'the activity bar is on by default')
 
+  const slash = tree.root.find(el => el.props.id === 'dsh-mr-slashMenuZh')
+  assert.equal(slash.props.type, 'checkbox')
+  assert.equal(slash.props.checked, true, 'the slash-menu tool is on by default')
+
   await act(async () => { bar.props.onChange({ target: { checked: false } }) })
-  const save = tree.root.findAllByType('button')[0]
+  const save = tree.root.findAllByType('button').find(b => b.props.children === settingsZh.save)
   assert.equal(save.props.disabled, false)
   await act(async () => { save.props.onClick() })
 
@@ -910,7 +914,45 @@ test('settings page exposes the activity-bar toggle and saves both tools', async
     calls[0].find(op => op.path[0] === 'sidebarActivityBar'),
     { op: 'set', path: ['sidebarActivityBar'], value: false },
   )
+  assert.deepEqual(
+    calls[0].find(op => op.path[0] === 'slashMenuZh'),
+    { op: 'set', path: ['slashMenuZh'], value: true },
+  )
   assert.ok(calls[0].some(op => op.path[0] === 'maxMessages'), 'retention fields save in the same pass')
+
+  tree.unmount()
+})
+
+test('settings scan counts untranslated rows and translate saves them to the dictionary', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  const savedEntries = []
+  const slashTools = {
+    sessionId: () => 's-1',
+    scan: async () => ({ ok: true, value: { rows: [
+      { source: 'command', name: 'bots', description: 'Open the Bots panel' },
+      { source: 'skill', name: 'office', description: 'Create or edit Office files' },
+    ] } }),
+    translate: async items => ({ ok: true, value: { translations: items.map(i => ({ source: i.source, name: i.name, zh: `译:${i.name}` })) } }),
+    save: async entries => { savedEntries.push(entries); return { ok: true, value: { overrides: entries } } },
+  }
+
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh), slashTools }))
+  })
+  const buttonByLabel = label => tree.root.findAllByType('button').find(b => b.props.children === label)
+
+  const scan = buttonByLabel(settingsZh.slashScan)
+  assert.ok(scan, 'scan button present')
+  assert.equal(buttonByLabel(settingsZh.slashTranslate).props.disabled, true, 'translate disabled before scan')
+  await act(async () => { scan.props.onClick() })
+  assert.ok(tree.root.findAllByType('div').some(d => String(d.props.children).includes('扫描到 2 行，其中 1 行未翻译')))
+
+  const translate = buttonByLabel(settingsZh.slashTranslate)
+  assert.equal(translate.props.disabled, false, 'translate enabled after scan finds pending rows')
+  await act(async () => { translate.props.onClick() })
+  assert.deepEqual(savedEntries, [{ 'command:bots': '译:bots' }])
 
   tree.unmount()
 })

@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
-Chat toolbox for DeepSeek Harness — one plugin that bundles two independently useful layers: **message recall** (with file restore and undo) and an optional **VS Code-style sidebar activity bar**.
+Chat toolbox for DeepSeek Harness — one plugin that bundles three independently useful layers: **message recall** (with file restore and undo), an optional **VS Code-style sidebar activity bar**, and optional **slash-menu Chinese descriptions**.
 
 Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
 
@@ -53,6 +53,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 | --- | --- | --- |
 | **Message recall** | on | One-click recall of pending or sent user messages from the message action row, the pending-steering strip, or the session header, with file restore, composer backfill, and undo. |
 | **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
+| **Slash menu Chinese descriptions** | on | Shows skill and command descriptions in the `/` popup in Chinese; names, aliases, and proper nouns stay verbatim. Display-only — skill/command behavior is unchanged. |
 
 ## Message recall
 
@@ -70,6 +71,16 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - Ships DOM guards for the host chrome it restyles: sidebar-collapse snap animation, wheel hand-off inside an overflowing pin list, accessible names mirrored into native `title` tooltips, and foot-action tooltips repositioned above their button.
 - Optional: turn it off on the plugin's settings page (`sidebarActivityBar`) and the default sidebar layout returns without touching recall features.
 
+## Slash menu Chinese descriptions
+
+- When you type `/`, the popup lists slash commands and skills. Built-in commands already carry a localized face; the English rows are skill descriptions (from each `SKILL.md` frontmatter) and plugin command descriptions. This tool shows those descriptions in Chinese.
+- **Display-only**: it swaps just the description text in the menu. Names, aliases, icons, group headings, and keyboard hints stay verbatim, and proper nouns (e.g. `shadcn/ui`, `Tailwind CSS`, `EigenFlux`) are kept as-is in the translations. `SKILL.md` files, the host catalog, and RPC payloads are never touched, so skill/command behavior is identical with the tool on or off.
+- **Built-in dictionary** covers the bundled skill catalog. Unmatched entries keep their English text.
+- **User overrides**: add translations to `%USERPROFILE%\.dsh\chat-toolbox\slash-zh.json` as a flat map — key is the skill/command name, or `skill:<name>` / `command:<name>`; value is the Chinese description. The Host reads it with an mtime cache; a missing or malformed file falls back to the built-in dictionary. Changes apply within one settings poll cycle.
+- **Scan / Translate buttons** (Settings → Chat toolbox → Slash dictionary): *Scan* enumerates every slash-menu row (commands + skills) from the Host catalog and counts untranslated entries; *Translate* machine-translates the pending rows to Chinese via the optional translator service and saves them into the override dictionary, refreshing the menu immediately. Translate requires the translation plugin to be enabled; anonymous endpoints need no key but are best-effort.
+- Optional: turn it off on the plugin's settings page (`slashMenuZh`); the original English descriptions return.
+- Like the activity bar, this is a best-effort DOM display layer keyed to the trigger menu's stable `data-trigger-menu` attribute and option ids; if a future DSH build changes that structure it degrades to a no-op rather than affecting the host.
+
 ## Settings
 
 Open **Settings → Chat toolbox** (also linked from a row in General settings) to control both tools and how much restore data is kept. Values are stored in the DSH profile through the plugin config.
@@ -77,6 +88,7 @@ Open **Settings → Chat toolbox** (also linked from a row in General settings) 
 | Setting | Default | Range | Description |
 | --- | --- | --- | --- |
 | `sidebarActivityBar` | on | on/off | Show the VS Code-style sidebar activity bar. |
+| `slashMenuZh` | on | on/off | Show skill and command descriptions in the `/` popup in Chinese (names stay verbatim). |
 | `maxMessages` | 100 | 1–10000 | Number of most recent messages that keep file snapshots. |
 | `maxRedo` | 20 | 1–1000 | Number of most recent recalls that keep undo data. |
 | `maxAgeDays` | 0 | 0–3650 | Remove snapshots and undo data older than this many days; `0` disables age-based cleanup. The running message is never removed. |
@@ -109,6 +121,8 @@ src/
     tooltip.js              Portaled tooltip + icon-button wrapper
     utils.js                Clock, content extraction, DOM helpers
     guards.js               DOM guards for the activity bar
+    slash-zh.js             Slash-menu Chinese descriptions facade (re-exports slash/)
+    slash/                  Cohesive slash module group: dict / rows / live / guard / settings
     stylesheet.js           Combined stylesheet mounting
     styles/
       message-recall.js     Recall UI styles (toast, dock, actions)
@@ -137,6 +151,7 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; under 768px (drawer mode) the bar appears with the overlay drawer.
 - The client learns about `sidebarActivityBar` toggles by polling the `uiOptions` RPC every 15 seconds, so toggling the setting applies within one poll cycle.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
+- Slash-menu Chinese descriptions is a display-layer DOM swap (like the activity bar), best-effort across DSH upgrades; it only translates entries present in the built-in dictionary or the user override file, and never changes what the model or host sees.
 
 ## Upgrading from `message-recall-pro`
 

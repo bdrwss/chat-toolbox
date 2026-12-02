@@ -72,6 +72,8 @@ const undoResultSchema = () => (undoResultSchemaValue ??= z.object({
 /** Client UI options: feature toggles the Host derives from its live config. */
 const uiOptionsResultSchema = () => (uiOptionsResultSchemaValue ??= z.object({
   sidebarActivityBar: z.boolean(),
+  slashMenuZh: z.boolean(),
+  slashZhOverrides: z.record(z.string(), z.string()),
 }))
 
 const recallRequestJsonSchema = additionalProperties => ({
@@ -162,8 +164,101 @@ const uiOptionsResultJsonSchema = {
   type: 'object',
   properties: {
     sidebarActivityBar: { type: 'boolean' },
+    slashMenuZh: { type: 'boolean' },
+    slashZhOverrides: { type: 'object', additionalProperties: { type: 'string' } },
   },
-  required: ['sidebarActivityBar'],
+  required: ['sidebarActivityBar', 'slashMenuZh', 'slashZhOverrides'],
+  additionalProperties: true,
+}
+
+/** One slash-menu row: its source group, name, and source description. */
+const slashRowFields = () => ({
+  source: z.enum(['command', 'skill']),
+  name: z.string(),
+  description: z.string(),
+})
+const slashRowJsonSchema = {
+  type: 'object',
+  properties: {
+    source: { type: 'string', enum: ['command', 'skill'] },
+    name: { type: 'string' },
+    description: { type: 'string' },
+  },
+  required: ['source', 'name', 'description'],
+  additionalProperties: true,
+}
+
+let scanSlashRequestSchemaValue
+let scanSlashResultSchemaValue
+let translateSlashRequestSchemaValue
+let translateSlashResultSchemaValue
+let saveSlashOverridesRequestSchemaValue
+let saveSlashOverridesResultSchemaValue
+
+const scanSlashRequestSchema = () => (scanSlashRequestSchemaValue ??= z.object({ sessionId: z.string().optional() }))
+const scanSlashResultSchema = () => (scanSlashResultSchemaValue ??= z.object({
+  rows: z.array(z.object(slashRowFields())),
+  overrides: z.record(z.string(), z.string()),
+}))
+const translateSlashRequestSchema = () => (translateSlashRequestSchemaValue ??= z.object({ items: z.array(z.object(slashRowFields())) }))
+const translateSlashResultSchema = () => (translateSlashResultSchemaValue ??= z.object({
+  translations: z.array(z.object({ source: z.enum(['command', 'skill']), name: z.string(), zh: z.string() })),
+  skipped: z.number().int().min(0),
+}))
+const saveSlashOverridesRequestSchema = () => (saveSlashOverridesRequestSchemaValue ??= z.object({ entries: z.record(z.string(), z.string()) }))
+const saveSlashOverridesResultSchema = () => (saveSlashOverridesResultSchemaValue ??= z.object({ overrides: z.record(z.string(), z.string()) }))
+
+const scanSlashRequestJsonSchema = {
+  type: 'object',
+  properties: { sessionId: { type: 'string' } },
+  additionalProperties: true,
+}
+const scanSlashResultJsonSchema = {
+  type: 'object',
+  properties: {
+    rows: { type: 'array', items: slashRowJsonSchema },
+    overrides: { type: 'object', additionalProperties: { type: 'string' } },
+  },
+  required: ['rows', 'overrides'],
+  additionalProperties: true,
+}
+const translateSlashRequestJsonSchema = {
+  type: 'object',
+  properties: { items: { type: 'array', items: slashRowJsonSchema } },
+  required: ['items'],
+  additionalProperties: true,
+}
+const translateSlashResultJsonSchema = {
+  type: 'object',
+  properties: {
+    translations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: ['command', 'skill'] },
+          name: { type: 'string' },
+          zh: { type: 'string' },
+        },
+        required: ['source', 'name', 'zh'],
+        additionalProperties: true,
+      },
+    },
+    skipped: { type: 'integer', minimum: 0 },
+  },
+  required: ['translations', 'skipped'],
+  additionalProperties: true,
+}
+const saveSlashOverridesRequestJsonSchema = {
+  type: 'object',
+  properties: { entries: { type: 'object', additionalProperties: { type: 'string' } } },
+  required: ['entries'],
+  additionalProperties: true,
+}
+const saveSlashOverridesResultJsonSchema = {
+  type: 'object',
+  properties: { overrides: { type: 'object', additionalProperties: { type: 'string' } } },
+  required: ['overrides'],
   additionalProperties: true,
 }
 
@@ -317,10 +412,94 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: `${PACKAGE}#UiOptionsResult`,
         create: uiOptionsResultSchema,
-        description: 'Feature toggles controlling optional client UI, such as the sidebar activity bar.',
+        description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides.',
         jsonSchema: uiOptionsResultJsonSchema,
       },
       sourceLocation: { file: 'index.js', line: 145, column: 3 },
+    },
+    'chatToolbox/scanSlash': {
+      service: 'chatToolbox',
+      description: 'List every slash-menu row (commands + skills) for a session with its source description.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          description: 'Optional session whose command catalog and skill catalog to scan.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ScanSlashRequest`,
+            create: scanSlashRequestSchema,
+            jsonSchema: scanSlashRequestJsonSchema,
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ScanSlashResult`,
+        create: scanSlashResultSchema,
+        description: 'All slash-menu rows with source group, name, and source description.',
+        jsonSchema: scanSlashResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 150, column: 3 },
+    },
+    'chatToolbox/translateSlash': {
+      service: 'chatToolbox',
+      description: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          description: 'The untranslated rows to translate.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#TranslateSlashRequest`,
+            create: translateSlashRequestSchema,
+            jsonSchema: translateSlashRequestJsonSchema,
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#TranslateSlashResult`,
+        create: translateSlashResultSchema,
+        description: 'Chinese translations keyed by source group and name.',
+        jsonSchema: translateSlashResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 155, column: 3 },
+    },
+    'chatToolbox/saveSlashOverrides': {
+      service: 'chatToolbox',
+      description: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          description: 'Dictionary entries (name or source:name to Chinese text) to merge and persist.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#SaveSlashOverridesRequest`,
+            create: saveSlashOverridesRequestSchema,
+            jsonSchema: saveSlashOverridesRequestJsonSchema,
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#SaveSlashOverridesResult`,
+        create: saveSlashOverridesResultSchema,
+        description: 'The merged override dictionary after persisting.',
+        jsonSchema: saveSlashOverridesResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 160, column: 3 },
     },
   },
 }, z)

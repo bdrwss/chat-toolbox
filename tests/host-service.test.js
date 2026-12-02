@@ -1,5 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { utimesSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ChatToolboxService, { createHostManifest, markRemote } from '../index.js'
@@ -207,34 +211,59 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   markRemote(instance, 'undoRecall')
   markRemote(instance, 'archiveChild')
   markRemote(instance, 'uiOptions')
+  markRemote(instance, 'scanSlash')
+  markRemote(instance, 'translateSlash')
+  markRemote(instance, 'saveSlashOverrides')
 
   const descriptor = ChatToolboxService.prototype['@deepseek-ai/dsh-typert-protocol/remote-methods']
   assert.equal(descriptor.version, 1)
   assert.deepEqual(
     descriptor.methods.map(m => m.method).sort(),
-    ['archiveChild', 'finalizeArchive', 'recall', 'uiOptions', 'undoRecall'],
+    ['archiveChild', 'finalizeArchive', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateSlash', 'uiOptions', 'undoRecall'],
   )
 
   const manifest = createHostManifest()
   assert.equal(manifest.package, '@local/chat-toolbox')
   assert.equal(manifest.face, 'host')
-  assert.equal(manifest.invocations.length, 5)
+  assert.equal(manifest.invocations.length, 8)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
       'chatToolbox/archiveChild',
       'chatToolbox/finalizeArchive',
       'chatToolbox/recall',
+      'chatToolbox/saveSlashOverrides',
+      'chatToolbox/scanSlash',
+      'chatToolbox/translateSlash',
       'chatToolbox/uiOptions',
       'chatToolbox/undoRecall',
     ],
   )
   const recallInput = TYPERT_REMOTE.methods['chatToolbox/recall'].input({ strict: true }).create()
   assert.ok(recallInput.parse({ request: { sessionId: 's-1', targetSeq: 2 } }))
+
+  const uiOptionsResult = TYPERT_REMOTE.methods['chatToolbox/uiOptions'].result.create()
+  assert.ok(uiOptionsResult.parse({
+    sidebarActivityBar: true,
+    slashMenuZh: false,
+    slashZhOverrides: { 'skill:office': '中文说明' },
+  }))
+
+  // Drift guard: every Remote method must have a manifest member and its result
+  // typeSymbol declared in manifest types, so schema/manifest/client cannot diverge.
+  const members = manifest.model.services[0].members.map(m => m.name)
+  const typeNames = manifest.model.services[0].types.map(t => t.name)
+  for (const [endpoint, method] of Object.entries(TYPERT_REMOTE.methods)) {
+    const name = endpoint.split('/')[1]
+    assert.ok(members.includes(name), `manifest missing member ${name}`)
+    const symbol = method.result.typeSymbol.split('#')[1]
+    assert.ok(typeNames.includes(symbol), `manifest missing type ${symbol}`)
+  }
 })
 
 test('uiOptions reports the live sidebarActivityBar toggle', async () => {
   const host = await createMockHost()
+  host.service.slashZhOverridesPath = join(tmpdir(), 'dsh-chat-toolbox-test-missing', 'slash-zh.json')
   try {
     assert.equal((await host.service.uiOptions()).sidebarActivityBar, true)
 
@@ -250,10 +279,99 @@ test('uiOptions reports the live sidebarActivityBar toggle', async () => {
   }
 })
 
+test('uiOptions reports slashMenuZh and reads description overrides from a user file', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-slash-zh-'))
+  const file = join(dir, 'slash-zh.json')
+  host.service.slashZhOverridesPath = file
+  try {
+    const initial = await host.service.uiOptions()
+    assert.equal(initial.slashMenuZh, true, 'the slash-menu tool is on by default')
+    assert.deepEqual(initial.slashZhOverrides, {}, 'a missing override file yields {}')
+
+    host.service.config = { slashMenuZh: { get: () => false } }
+    assert.equal((await host.service.uiOptions()).slashMenuZh, false)
+    host.service.config = { slashMenuZh: false }
+    assert.equal((await host.service.uiOptions()).slashMenuZh, false)
+    host.service.config = {}
+
+    await writeFile(file, JSON.stringify({ 'skill:office': '自定义说明', 'command:x': 'X 说明', bad: 42, '': 'empty key' }))
+    assert.deepEqual((await host.service.uiOptions()).slashZhOverrides, {
+      'skill:office': '自定义说明',
+      'command:x': 'X 说明',
+    }, 'only non-empty string entries survive')
+
+    await writeFile(file, JSON.stringify({ 'skill:office': '新说明' }))
+    utimesSync(file, new Date(), new Date(Date.now() + 1000))
+    assert.deepEqual((await host.service.uiOptions()).slashZhOverrides, { 'skill:office': '新说明' }, 'mtime changes refresh the cache')
+
+    await writeFile(file, '{not json')
+    utimesSync(file, new Date(), new Date(Date.now() + 2000))
+    assert.deepEqual((await host.service.uiOptions()).slashZhOverrides, {}, 'a malformed file falls back to {}')
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('scanSlash lists command and skill rows for a session', async () => {
+  const host = await createMockHost()
+  host.agentsMap.set('s-1', { id: 's-1' })
+  host.ctx.provide('commands')
+  host.ctx.commands = { list: () => [{ name: 'compact', description: 'Summarize' }, { name: 'bots', description: 'Open the Bots panel' }] }
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => [{ name: 'office', description: 'Create or edit Office files' }] }
+  host.service.slashZhOverridesPath = join(tmpdir(), 'dsh-chat-toolbox-test-missing', 'slash-zh.json')
+  try {
+    const res = await host.service.scanSlash({ sessionId: 's-1' })
+    assert.deepEqual(res.rows, [
+      { source: 'command', name: 'compact', description: 'Summarize' },
+      { source: 'command', name: 'bots', description: 'Open the Bots panel' },
+      { source: 'skill', name: 'office', description: 'Create or edit Office files' },
+    ])
+    assert.deepEqual(res.overrides, {}, 'scan carries the persisted dictionary for client reconcile')
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('translateSlash uses the translator service and rejects when unavailable', async () => {
+  const host = await createMockHost()
+  try {
+    await assert.rejects(
+      () => host.service.translateSlash({ items: [{ source: 'command', name: 'bots', description: 'Open the Bots panel' }] }),
+      /not available/,
+    )
+    host.ctx.provide('translator')
+    host.ctx.translator = { resolve: spec => spec, translate: async spec => `中文:${spec.text}` }
+    const res = await host.service.translateSlash({ items: [{ source: 'command', name: 'bots', description: 'Open the Bots panel' }] })
+    assert.deepEqual(res.translations, [{ source: 'command', name: 'bots', zh: '中文:Open the Bots panel' }])
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('saveSlashOverrides merges and persists the dictionary', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-slash-save-'))
+  const file = join(dir, 'slash-zh.json')
+  host.service.slashZhOverridesPath = file
+  try {
+    const res = await host.service.saveSlashOverrides({ entries: { 'command:bots': '打开 Bots 面板', bad: 42 } })
+    assert.deepEqual(res.overrides, { 'command:bots': '打开 Bots 面板' })
+    assert.deepEqual((await host.service.uiOptions()).slashZhOverrides, { 'command:bots': '打开 Bots 面板' })
+    const again = await host.service.saveSlashOverrides({ entries: { 'skill:office': '办公' } })
+    assert.deepEqual(again.overrides, { 'command:bots': '打开 Bots 面板', 'skill:office': '办公' })
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 5), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 8), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

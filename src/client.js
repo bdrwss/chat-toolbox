@@ -15,9 +15,20 @@ import {
   mountFootActionTooltipPlacement,
 } from './client/guards.js'
 import { mountStylesheet } from './client/stylesheet.js'
+import {
+  SLASH_ZH_DEFAULTS,
+  classifySpans,
+  translateDescription,
+  mergeSlashDict,
+  mountSlashZhGuard,
+  getSlashLive,
+  setSlashLive,
+  isBuiltinCommand,
+} from './client/slash-zh.js'
 
 const NS = 'chat-toolbox'
 const UI_OPTIONS_POLL_MS = 15000
+const UI_OPTIONS_RETRY_MS = 1000
 const ACTIVITY_BAR_STYLE_ATTR = 'data-dsh-chat-toolbox-activity-bar'
 
 export { zh, en }
@@ -29,31 +40,51 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
+export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 
 /**
- * Track the Host's live UI toggles by polling the `uiOptions` Remote endpoint.
+ * Track the Host's live UI options by polling the `uiOptions` Remote endpoint.
  * The client has no config subscription, so a light poll keeps the optional
- * sidebar activity bar in sync with the settings page within seconds. The bar
- * is ON until the Host says otherwise, so there is no flash on startup.
+ * sidebar activity bar and slash-menu Chinese descriptions in sync with the
+ * settings page within seconds. Both tools are ON until the Host says otherwise,
+ * so there is no flash on startup. `applyOptions` runs whenever the serialized
+ * options change (toggle flips or description-override edits).
  */
-function createUiOptionsTracker(remote, applyBar) {
+function createUiOptionsTracker(remote, applyOptions) {
   let disposed = false
-  let current = null
+  let currentKey = null
+  let lastValue = null
+  let settled = false
   let timer = null
   const poll = async () => {
     if (disposed) return
-    let enabled = current ?? true
+    // On a transient RPC failure keep the last known good state rather than
+    // resetting to the on-by-default guess, which would flip a saved-off tool back on.
+    let value = lastValue ?? { sidebarActivityBar: true, slashMenuZh: true, slashZhOverrides: {} }
     try {
       const response = await remote.uiOptions({}, undefined)
-      if (response?.ok === true) enabled = response.value?.sidebarActivityBar !== false
+      if (response?.ok === true) {
+        const overrides = response.value?.slashZhOverrides
+        value = {
+          sidebarActivityBar: response.value?.sidebarActivityBar !== false,
+          slashMenuZh: response.value?.slashMenuZh !== false,
+          slashZhOverrides: overrides && typeof overrides === 'object' ? overrides : {},
+        }
+        lastValue = value
+        settled = true
+      }
     } catch {
       // Keep the last known state on transient RPC failures.
     }
-    if (enabled !== current) {
-      current = enabled
-      applyBar(enabled)
+    const key = JSON.stringify(value)
+    if (key !== currentKey) {
+      currentKey = key
+      applyOptions(value)
     }
-    if (!disposed) timer = setTimeout(poll, UI_OPTIONS_POLL_MS)
+    // Right after a restart the first poll can land in the reconnect / Host-ready
+    // window and fail; retry quickly until the first success so saved overrides are
+    // applied within ~1s instead of waiting a full 15s cycle.
+    if (!disposed) timer = setTimeout(poll, settled ? UI_OPTIONS_POLL_MS : UI_OPTIONS_RETRY_MS)
   }
   void poll()
   return () => {
@@ -93,11 +124,44 @@ export async function apply(ctx) {
         document.head.appendChild(style)
         barDisposers.push(() => { style.remove() })
       }
+
+      // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
+      // live toggle. The Host poll reconciles the toggle; the settings page also sets
+      // it on a successful save so flipping the switch reacts immediately. Disabling
+      // restores the original descriptions at once.
+      child.effect(() => mountSlashZhGuard(), 'chat-toolbox: slash-menu zh guard')
+
+      // Restore the persisted dictionary over the scanSlash RPC (port-independent, and
+      // the same call the Scan button uses) so a restart shows saved translations at
+      // once. localStorage is NOT used: the DSH GUI origin/port changes every launch,
+      // which would silently discard any origin-scoped cache.
+      child.effect(() => {
+        let cancelled = false
+        void (async () => {
+          try {
+            const response = await child.remote.chatToolbox.scanSlash({}, undefined)
+            if (!cancelled && response?.ok === true) {
+              setSlashLive(getSlashLive().enabled, mergeSlashDict(response.value?.overrides ?? {}))
+            }
+          } catch { /* Host not ready yet; the options poll and Scan reconcile later */ }
+        })()
+        return () => { cancelled = true }
+      }, 'chat-toolbox: slash dictionary restore')
+
+      const applyOptions = (value) => {
+        applyActivityBar(value.sidebarActivityBar !== false)
+        // Toggle always follows the Host; an empty overrides read-back keeps the
+        // dictionary already restored from scanSlash rather than erasing it.
+        const overrides = Object.keys(value.slashZhOverrides).length > 0
+          ? mergeSlashDict(value.slashZhOverrides)
+          : getSlashLive().dict
+        setSlashLive(value.slashMenuZh !== false, overrides)
+      }
       child.effect(() => createUiOptionsTracker(
         {
           uiOptions: (request, signal) => child.remote.chatToolbox.uiOptions(request, signal),
         },
-        applyActivityBar,
+        applyOptions,
       ), 'chat-toolbox: ui options tracker')
       child.effect(() => () => {
         for (const dispose of barDisposers.splice(0)) {

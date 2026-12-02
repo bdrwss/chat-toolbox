@@ -18,6 +18,9 @@ coverage/
 # Local test artifacts
 recall-e2e/
 
+# Graphify knowledge graph output (local artifact)
+graphify-out/
+
 # Secrets and environment files
 .env
 .env.*

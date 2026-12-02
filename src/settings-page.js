@@ -9,22 +9,32 @@ import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'r
 import {
   BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, readLive, RETENTION_DEFAULTS, RETENTION_LIMITS,
 } from './retention-settings.js'
+import { getSlashLive, setSlashLive } from './client/slash/live.js'
+import {
+  SlashDictionarySection,
+  makeSlashTools,
+  slashSettingsEn,
+  slashSettingsZh,
+} from './client/slash/settings.js'
 
 const NS = 'chat-toolbox'
 const h = React.createElement
 export const SETTINGS_SECTION_ID = 'chat-toolbox'
 
 /** Tool toggles that live beside the retention settings in the same config form. */
-export const TOOL_KEYS = Object.freeze(['sidebarActivityBar'])
+export const TOOL_KEYS = Object.freeze(['sidebarActivityBar', 'slashMenuZh'])
 
 export const settingsZh = {
   settingsRow: '会话工具箱',
-  settingsRowDescription: '消息撤回的数据保留与侧边栏活动栏等工具设置',
+  settingsRowDescription: '消息撤回的数据保留、侧边栏活动栏与斜杠菜单中文说明等工具设置',
   settingsNav: '会话工具箱',
-  settingsDescription: '会话工具箱把几项小功能装在一起：撤回消息时，插件用消息快照还原文件改动，用撤销撤回数据把文件放回撤回前的状态；侧边栏活动栏把展开的左侧栏改成图标导航栏。这里控制活动栏是否启用，以及撤回数据保留多少、何时清理。',
+  settingsDescription: '会话工具箱把几项小功能装在一起：撤回消息时，插件用消息快照还原文件改动，用撤销撤回数据把文件放回撤回前的状态；侧边栏活动栏把展开的左侧栏改成图标导航栏；斜杠菜单中文说明把 / 弹窗里技能与命令的说明文字显示为中文，名称保持原文。这里控制这些工具是否启用，以及撤回数据保留多少、何时清理。',
   sectionTools: '工具',
   sidebarActivityBar: '侧边栏活动栏',
   sidebarActivityBarHint: '把展开的左侧栏改成 46px 图标导航栏，收起后仍然可见可用。',
+  slashMenuZh: '斜杠菜单中文说明',
+  slashMenuZhHint: '输入 / 时，把弹窗中技能与命令的说明文字显示为中文；名称与专有名词保持原文。未收录的条目保留英文，可在 %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json 中增补翻译（键为 技能名 或 skill:技能名 / command:命令名，值为中文说明）。',
+  ...slashSettingsZh,
   sectionLimits: '保留上限',
   sectionCleanup: '清理时机',
   sectionStorage: '存储',
@@ -59,12 +69,15 @@ export const settingsZh = {
 
 export const settingsEn = {
   settingsRow: 'Chat toolbox',
-  settingsRowDescription: 'Tools and data retention for message recall and the sidebar activity bar',
+  settingsRowDescription: 'Tools and data retention for message recall, the sidebar activity bar, and slash-menu Chinese descriptions',
   settingsNav: 'Chat toolbox',
-  settingsDescription: 'The chat toolbox bundles a few small tools. Recalling a message restores its file changes from message snapshots and keeps undo-recall data so undo can put files back; the sidebar activity bar turns the expanded left sidebar into an icon column. These settings control whether the activity bar is enabled and how much recall data is kept and when it is cleaned up.',
+  settingsDescription: 'The chat toolbox bundles a few small tools. Recalling a message restores its file changes from message snapshots and keeps undo-recall data so undo can put files back; the sidebar activity bar turns the expanded left sidebar into an icon column; the slash-menu tool shows skill and command descriptions in the / popup in Chinese while keeping names verbatim. These settings control whether the tools are enabled and how much recall data is kept and when it is cleaned up.',
   sectionTools: 'Tools',
   sidebarActivityBar: 'Sidebar activity bar',
   sidebarActivityBarHint: 'Turns the expanded left sidebar into a 46px icon column that stays visible and usable when the sidebar collapses.',
+  slashMenuZh: 'Slash menu Chinese descriptions',
+  slashMenuZhHint: 'Shows skill and command descriptions in the / popup in Chinese; names and proper nouns stay verbatim. Unlisted entries keep English; add translations in %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json (key: skill name, or skill:name / command:name; value: the Chinese description).',
+  ...slashSettingsEn,
   sectionLimits: 'Limits',
   sectionCleanup: 'Cleanup timing',
   sectionStorage: 'Storage',
@@ -141,10 +154,13 @@ function ChevronIcon() {
     h('path', { d: 'm6 3 5 5-5 5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
 }
 
-export function RetentionSectionIcon({ size = 16 }) {
+/** Toolbox glyph (handle + body + seam + latch) for the settings section icon. */
+export function ToolboxSectionIcon({ size = 16 }) {
   return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
-    h('path', { d: 'M5.6 3.6 2.6 6.6l3 3', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-    h('path', { d: 'M2.9 6.6h6.4a4 4 0 0 1 0 8H7', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }))
+    h('path', { d: 'M6 5V4a1.5 1.5 0 0 1 1.5-1.5h1A1.5 1.5 0 0 1 10 4v1', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+    h('rect', { x: 2.5, y: 5, width: 11, height: 8, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
+    h('path', { d: 'M2.5 8.5h11', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }),
+    h('rect', { x: 6.75, y: 7.25, width: 2.5, height: 2.5, rx: 0.5, stroke: 'currentColor', strokeWidth: 1.2 }))
 }
 
 const STYLES = `
@@ -160,6 +176,8 @@ const STYLES = `
 .dsh-mr-settings-page>p{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
 .dsh-mr-group{display:flex;flex-direction:column;gap:14px;padding-top:16px;border-top:.5px solid var(--dsw-alias-border-l2)}
 .dsh-mr-group h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
+.dsh-mr-subgroup{display:flex;flex-direction:column;gap:8px;margin-left:22px;padding-left:12px;border-left:2px solid var(--dsw-alias-border-l2)}
+.dsh-mr-subgroup-title{margin:0;font-size:13px;line-height:20px;font-weight:600}
 .dsh-mr-field{display:flex;flex-direction:column;gap:6px}
 .dsh-mr-field label{font-size:13px;line-height:20px}
 .dsh-mr-input{width:160px;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit;font-size:13px;transition:border-color 100ms ease}
@@ -224,7 +242,7 @@ function CheckField({ id, label, hint, checked, disabled, onChange }) {
     h('p', { className: 'dsh-mr-hint' }, hint))
 }
 
-export function RetentionSettingsPage({ form, t }) {
+export function RetentionSettingsPage({ form, t, slashTools }) {
   const snapshot = useConfig(form)
   const { settings: stored, issues } = normalizeRetention(snapshot.value ?? {})
   const tools = toolState(snapshot.value)
@@ -263,6 +281,8 @@ export function RetentionSettingsPage({ form, t }) {
       setDirty(false)
       setDraft(toDraft(value))
       setNotice(t('saved'))
+      // React at once in this client instead of waiting for the Host poll cycle.
+      setSlashLive(value.slashMenuZh !== false, getSlashLive().dict)
     } catch {
       setError(t('saveFailed'))
     } finally {
@@ -290,7 +310,8 @@ export function RetentionSettingsPage({ form, t }) {
     !writable ? h(Notice, { kind: 'error' }, t('readOnly')) : null,
     issues.length > 0 ? h(Notice, { kind: 'error' }, t('invalidStored')) : null,
     h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionTools')),
-      TOOL_KEYS.map(toolField)),
+      TOOL_KEYS.map(toolField),
+      h(SlashDictionarySection, { slashTools, t })),
     h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionLimits')),
       intField('maxMessages'), intField('maxRedo'), intField('maxAgeDays')),
     h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionCleanup')),
@@ -338,9 +359,9 @@ export function registerRetentionSettings(ctx, form) {
     name: 'settings.general.item', id: 'chat-toolbox', order: 26, locale: NS, inject: () => ({ form, openPage }),
   }, RetentionSettingsRow)))
   guarded('settings.section', () => ctx.slots.inject('settings.section', () => ctx.slots.register({
-    name: 'settings.section', id: SETTINGS_SECTION_ID, order: 26, label: () => t('settingsNav'), locale: NS, inject: () => ({ form }),
+    name: 'settings.section', id: SETTINGS_SECTION_ID, order: 26, label: () => t('settingsNav'), locale: NS, inject: () => ({ form, slashTools: makeSlashTools(ctx) }),
   }, RetentionSettingsPage)))
   guarded('settings.section.icon', () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id: SETTINGS_SECTION_ID, order: 26, locale: NS,
-  }, RetentionSectionIcon)))
+  }, ToolboxSectionIcon)))
 }
