@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- CI and Release workflows use `actions/checkout@v7`, `actions/setup-node@v7`, and `pnpm/action-setup@v6`, which run on Node 24. The previous `@v4` majors ran on the deprecated Node 20 and were being force-upgraded by GitHub with a deprecation warning. The project's own `node-version: 22` is unchanged.
+
 ## 2.2.0 (2026-12-03)
 
 ### Added
