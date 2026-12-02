@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.2 (2026-12-03)
+
+### Fixed
+
+- The published tarball no longer carries the internal implementation plan. `package.json` `files` listed the whole `docs` directory, so `docs/slash-menu-zh-plan.html` (a planning artifact) shipped in 2.2.0 and 2.2.1. The entry now lists each shipped doc explicitly, and `tests/artifact.test.js` fails if `docs` is expanded back into a directory or an unexpected doc appears.
+
+### Changed
+
+- Graph housekeeping (local `graphify-out/`, not shipped): the community that held the slash modules was still named "Client UI & Slash Guard" after the slash feature moved out, and the merged settings/slash community was named after its hub file. They are now "Client UI Widgets" and "Settings & Slash Dictionary".
+
 ## 2.2.1 (2026-12-03)
 
 ### Changed

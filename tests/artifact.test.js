@@ -67,6 +67,14 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
     assert.ok(manifest.dsh.client.inject.includes(dep), `missing client inject: ${dep}`)
   }
 
+  // Ship the docs this package documents, not the whole directory: an internal
+  // planning artifact must not ride along in the published tarball.
+  assert.equal(manifest.files.includes('docs'), false, 'list docs entries explicitly, not the directory')
+  for (const entry of manifest.files.filter(f => f.startsWith('docs/'))) {
+    assert.ok(['docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/RELEASES.md', 'docs/preview.svg', 'docs/usage.png', 'docs/usage.svg'].includes(entry),
+      `unexpected shipped doc: ${entry}`)
+  }
+
   for (const rel of [
     'index.js',
     'client.js',
