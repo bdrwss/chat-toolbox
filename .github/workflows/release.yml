@@ -66,19 +66,28 @@ jobs:
             exit 0
           fi
           # "Satisfied" means the version is actually installable, never merely
-          # "the registry refused to take it again". npm can reject a re-publish
-          # with E409 "Cannot publish over previously staged version" for a
-          # version that never became visible: a package publish sits in a
-          # staging queue and can silently fail after npm prints a success line.
-          # So the only accepted evidence is a readable version document that
-          # names the version. A CDN miss is retried; a genuinely missing version
-          # keeps the job red instead of hiding a failed publish.
+          # "the registry refused to take it again". npm prints a success line and
+          # exits 0 for a publish that is only queued, and that queue can fail
+          # silently; a re-publish then answers E409 "Cannot publish over
+          # previously staged version", which says nothing about visibility.
+          # The version document also turns readable before its tarball does, so
+          # accept only a packument that names the version AND a tarball it lists
+          # that actually downloads. A CDN miss is retried; a version that never
+          # becomes installable keeps the job red instead of hiding the failure.
           published() {
-            for attempt in 1 2 3 4 5; do
-              if npm view "dsh-chat-toolbox@$VERSION" version 2>/dev/null | grep -qx "$VERSION"; then
-                return 0
+            for attempt in 1 2 3 4 5 6 7 8; do
+              local doc
+              doc="$(npm view "dsh-chat-toolbox@$VERSION" --json 2>/dev/null)"
+              if [ -n "$doc" ] && printf '%s' "$doc" | grep -q "\"version\": *\"$VERSION\""; then
+                local url
+                url="$(printf '%s' "$doc" | sed -n 's/.*"tarball": *"\([^"]*\)".*/\1/p' | head -n 1)"
+                # A ranged GET, not HEAD: the CDN answers HEAD with 404 for a
+                # tarball it serves fine, which would read as "not published".
+                if [ -n "$url" ] && curl -sf -r 0-0 -o /dev/null "$url"; then
+                  return 0
+                fi
               fi
-              sleep "$((attempt * 5))"
+              sleep "$((attempt * 10))"
             done
             return 1
           }
