@@ -65,12 +65,24 @@ jobs:
             echo "::warning::NPM_TOKEN is not set; skipping npm publish"
             exit 0
           fi
-          # A re-run of a tag whose version is already on the registry must not
-          # fail the job: the publish it would repeat already happened, so the
-          # only outcome left to observe is "this version is taken". The pre-check
-          # is best effort — the registry read sits behind a CDN that may not have
-          # the version yet — so the publish itself is also inspected.
-          if npm view "dsh-chat-toolbox@$VERSION" version >/dev/null 2>&1; then
+          # "Satisfied" means the version is actually installable, never merely
+          # "the registry refused to take it again". npm can reject a re-publish
+          # with E409 "Cannot publish over previously staged version" for a
+          # version that never became visible: a package publish sits in a
+          # staging queue and can silently fail after npm prints a success line.
+          # So the only accepted evidence is a readable version document that
+          # names the version. A CDN miss is retried; a genuinely missing version
+          # keeps the job red instead of hiding a failed publish.
+          published() {
+            for attempt in 1 2 3 4 5; do
+              if npm view "dsh-chat-toolbox@$VERSION" version 2>/dev/null | grep -qx "$VERSION"; then
+                return 0
+              fi
+              sleep "$((attempt * 5))"
+            done
+            return 1
+          }
+          if published; then
             echo "dsh-chat-toolbox@$VERSION is already on the registry; skipping publish"
             exit 0
           fi
@@ -79,19 +91,18 @@ jobs:
           STATUS=$?
           set -e
           printf '%s\n' "$LOG"
-          if [ "$STATUS" -ne 0 ]; then
-            # Only a version conflict counts as satisfied. The registry words it
-            # differently per stage and the two seen so far are "Cannot publish
-            # over previously staged version" (E409) and "You cannot publish over
-            # the previously published versions" (E403). A bare E403 is an auth
-            # failure and stays red, so the conflict wording is matched, never the
-            # status code alone.
-            if printf '%s' "$LOG" | grep -qiE 'EPUBLISHCONFLICT|cannot publish over (the )?previously (staged|published) version|that version is already published'; then
-              echo "dsh-chat-toolbox@$VERSION is already published; treating the re-run as satisfied"
-              exit 0
-            fi
-            exit "$STATUS"
+          # The success path still has to be proven: npm exits 0 for a publish it
+          # has only queued, so confirm the version is readable before green.
+          if [ "$STATUS" -eq 0 ] && published; then
+            echo "published dsh-chat-toolbox@$VERSION"
+            exit 0
           fi
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::error::npm publish failed for $VERSION (exit $STATUS)"
+          else
+            echo "::error::npm publish reported success for $VERSION, but the registry does not serve it"
+          fi
+          exit 1
 
       - name: Pack installable tarball
         run: pnpm pack
