@@ -1,6 +1,6 @@
 {
   "name": "dsh-chat-toolbox",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Chat toolbox for DeepSeek Harness: one-click recall of pending or sent user messages with file restore, an optional VS Code-style sidebar activity bar, and one-click prompt enhancement that preserves command and reference chips.",
   "homepage": "https://github.com/bdrwss/chat-toolbox#readme",
   "repository": {
