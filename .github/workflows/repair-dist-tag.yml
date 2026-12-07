@@ -1,0 +1,45 @@
+name: Repair npm dist-tag
+
+# One-off repair path for a dist-tag that points at a version whose tarball is
+# not served. Runs in Actions because the publish token bypasses 2FA there,
+# while a local npm session cannot retag without an interactive OTP.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version the latest tag should point at (e.g. 4.0.6)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  retag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Retag and verify
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::NPM_TOKEN is not set"
+            exit 1
+          fi
+          TARBALL="$(npm view "dsh-chat-toolbox@$VERSION" dist.tarball)"
+          echo "candidate tarball: $TARBALL"
+          if ! curl -sf -r 0-0 -o /dev/null "$TARBALL"; then
+            echo "::error::dsh-chat-toolbox@$VERSION has no downloadable tarball; refusing to point latest at it"
+            exit 1
+          fi
+          npm dist-tag add "dsh-chat-toolbox@$VERSION" latest
+          echo "dist-tags now:"
+          npm view dsh-chat-toolbox dist-tags
