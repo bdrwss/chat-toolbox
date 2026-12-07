@@ -69,6 +69,20 @@ const CHAT_ZH_DICT_PATH = join(SNAPSHOT_STATE_DIR, 'chat-zh.json')
 const CHAT_ZH_MAX_BATCH = 20
 /** Per-fragment cap; longer values are reported as skipped instead of truncated mid-word. */
 const CHAT_ZH_MAX_CHARS = 1200
+/** Longest target language tag handed to the translator; see `normalizeChatZhTarget`. */
+const CHAT_ZH_TARGET_MAX_LENGTH = 35
+/**
+ * A fragment that starts with this marker is a client diagnostics frame, not text to
+ * translate: it is dropped from the batch and never reaches the translator.
+ */
+const CHAT_ZH_PROBE_PREFIX = '\u0001probe:'
+/**
+ * Optional `translateChat` diagnostics log. Nothing is written unless
+ * `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1` is set when the call arrives, and even then the
+ * file holds metadata only (timestamps, event names, counts, target language), never
+ * a fragment's text. The path is an instance field so tests can point it elsewhere.
+ */
+const CHAT_ZH_LOG_PATH = join(SNAPSHOT_STATE_DIR, 'translate-chat.log')
 /** State written before the plugin was renamed, read once so existing restore data survives. */
 const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
 
@@ -180,6 +194,63 @@ export function translationFailureCode(error) {
   return 'failed'
 }
 
+/**
+ * Validate a target language tag before it reaches the translator or the client.
+ * Only a plain tag of ASCII letters and digits (`zh-CN`, `ja`) of at most
+ * `CHAT_ZH_TARGET_MAX_LENGTH` characters is accepted; anything else, including a
+ * non-string, yields `null` so callers fall back to their default instead of
+ * forwarding an arbitrary string.
+ * @param {unknown} value
+ * @returns {string | null} The trimmed tag, or `null` when the value is not a valid tag.
+ */
+export function normalizeChatZhTarget(value) {
+  if (typeof value !== 'string') return null
+  const tag = value.trim()
+  if (tag === '' || tag.length > CHAT_ZH_TARGET_MAX_LENGTH) return null
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(tag) ? tag : null
+}
+
+/** Unwrap a schemastery ref (`.get()`) to its plain value; anything else passes through. */
+function readConfigValue(raw) {
+  let value = raw
+  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+    try { value = value.get() } catch { return undefined }
+  }
+  return value
+}
+
+/** Read one boolean config field as on/off, tolerating schemastery refs and plain values. */
+function readToggle(raw) {
+  return typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
+    ? raw.get() !== false
+    : raw !== false
+}
+
+/** The configured conversation translation target when it is a valid tag, else `zh-CN`. */
+function configuredChatZhTarget(config) {
+  return normalizeChatZhTarget(readConfigValue(config?.chatZhTarget)) ?? 'zh-CN'
+}
+
+/** True when the optional translator service is mounted with the two calls the Chinese layers need. */
+function hasTranslator(translator) {
+  return Boolean(translator && typeof translator.resolve === 'function' && typeof translator.translate === 'function')
+}
+
+/**
+ * Append-only diagnostics writer for `translateChat`. Without a path it is a no-op, so
+ * the default (logging off) never touches the filesystem.
+ * @param {string | undefined} path
+ */
+function createChatZhLogger(path) {
+  if (path === undefined) return () => { /* logging is opt-in */ }
+  return (payload) => {
+    try {
+      mkdirSync(dirname(path), { recursive: true })
+      appendFileSync(path, `${JSON.stringify(payload)}\n`, 'utf8')
+    } catch { /* diagnostics only */ }
+  }
+}
+
 export default class ChatToolboxService extends TypertRemoteService {
   static inject = [
     'typert',
@@ -233,6 +304,9 @@ export default class ChatToolboxService extends TypertRemoteService {
     // Conversation dictionary: same mtime-cached user file pattern, separate file.
     this.chatZhDictPath = CHAT_ZH_DICT_PATH
     this.chatZhCache = null
+    // Conversation translator diagnostics: off unless the environment opts in. An
+    // instance field so tests can redirect it away from the real state directory.
+    this.chatZhLogPath = CHAT_ZH_LOG_PATH
     markRemote(this, 'recall')
     markRemote(this, 'finalizeArchive')
     markRemote(this, 'undoRecall')
@@ -708,16 +782,20 @@ export default class ChatToolboxService extends TypertRemoteService {
   }
 
   /**
-   * Read the user's conversation dictionary, cached by file mtime. Same contract as
-   * `readSlashZhOverrides`: a missing, unreadable, or malformed file yields `{}` so
-   * the client falls back to its built-in entries, and nothing throws into `uiOptions`.
+   * Read the user's conversation dictionary, cached by file mtime and size. The size
+   * is part of the key so a rewrite that keeps the timestamp still refreshes the cache.
+   * Same contract as `readSlashZhOverrides`: a missing, unreadable, or malformed file
+   * yields `{}` so the client falls back to its built-in entries, and nothing throws
+   * into `uiOptions`.
    * @returns {Record<string, string>}
    */
   readChatZhDict() {
     try {
       const stat = statSync(this.chatZhDictPath)
       if (!stat.isFile()) return {}
-      if (this.chatZhCache && this.chatZhCache.mtimeMs === stat.mtimeMs) return this.chatZhCache.value
+      if (this.chatZhCache
+        && this.chatZhCache.mtimeMs === stat.mtimeMs
+        && this.chatZhCache.size === stat.size) return this.chatZhCache.value
       const parsed = JSON.parse(readFileSync(this.chatZhDictPath, 'utf8'))
       const value = {}
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -725,7 +803,7 @@ export default class ChatToolboxService extends TypertRemoteService {
           if (typeof key === 'string' && key !== '' && typeof val === 'string' && val !== '') value[key] = val
         }
       }
-      this.chatZhCache = { mtimeMs: stat.mtimeMs, value }
+      this.chatZhCache = { mtimeMs: stat.mtimeMs, size: stat.size, value }
       return value
     } catch {
       return {}
@@ -734,28 +812,27 @@ export default class ChatToolboxService extends TypertRemoteService {
 
   /** Read one string config field, tolerating schemastery refs and plain values. */
   readConfigString(raw, fallback, allowed) {
-    let value = raw
-    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
-      try { value = value.get() } catch { return fallback }
-    }
+    const value = readConfigValue(raw)
     if (typeof value !== 'string' || value.trim() === '') return fallback
     const trimmed = value.trim()
     return allowed === undefined || allowed.includes(trimmed) ? trimmed : fallback
   }
 
-  /** Live UI toggles for the client; re-read on every query so settings changes apply at once. */
+  /**
+   * Live UI toggles for the client; re-read on every query so settings changes apply at once.
+   * `chatZhTranslator` tells the client whether the translator service is mounted, and
+   * `chatZhTarget` is always a validated language tag (`zh-CN` when the setting is not).
+   */
   async uiOptions(signal) {
     signal?.throwIfAborted()
-    const readToggle = (raw) => (typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
-      ? raw.get() !== false
-      : raw !== false)
     return {
       sidebarActivityBar: readToggle(this.config?.sidebarActivityBar),
       slashMenuZh: readToggle(this.config?.slashMenuZh),
       slashZhOverrides: this.readSlashZhOverrides(),
       chatZh: readToggle(this.config?.chatZh),
       chatZhMode: this.readConfigString(this.config?.chatZhMode, 'bilingual', ['bilingual', 'zh']),
-      chatZhTarget: this.readConfigString(this.config?.chatZhTarget, 'zh-CN'),
+      chatZhTarget: configuredChatZhTarget(this.config),
+      chatZhTranslator: hasTranslator(this.ctx.get('translator')),
       chatZhDict: this.readChatZhDict(),
     }
   }
@@ -829,32 +906,44 @@ export default class ChatToolboxService extends TypertRemoteService {
    * `zh: null` plus an error code per failure. The batch is capped at
    * `CHAT_ZH_MAX_BATCH` fragments of at most `CHAT_ZH_MAX_CHARS` characters each;
    * anything beyond that is counted in `skipped` rather than sent.
+   *
+   * While `chatZh` is off the call answers with an empty result and touches neither
+   * the translator nor the log. `\u0001probe:` frames are a client diagnostics channel:
+   * they are dropped from the batch and never translated, while the real fragments in
+   * the same request still go through; a request carrying only probes answers
+   * `{ translations: [], skipped: 0 }` without contacting the translator. The target
+   * language is `request.target` when it is a valid tag (see `normalizeChatZhTarget`),
+   * else the configured one, else `zh-CN`.
+   *
+   * Diagnostics are opt-in: nothing is written unless `DSH_CHAT_TOOLBOX_TRANSLATE_LOG`
+   * is exactly `1` when the call arrives. Even then `this.chatZhLogPath` receives
+   * metadata only (timestamps, event names, counts, target language), never a
+   * fragment's text or a probe's payload.
    */
   async translateChat(request, signal) {
     signal?.throwIfAborted()
-    const debug = (payload) => {
-      try {
-        mkdirSync(SNAPSHOT_STATE_DIR, { recursive: true })
-        appendFileSync(join(SNAPSHOT_STATE_DIR, 'translate-chat.log'), `${JSON.stringify(payload)}\n`, 'utf8')
-      } catch { /* diagnostics only */ }
+    const entries = Array.isArray(request?.texts) ? request.texts : []
+    if (!readToggle(this.config?.chatZh)) {
+      return { translations: [], skipped: entries.filter(value => typeof value === 'string').length }
     }
+    const debug = createChatZhLogger(
+      process.env.DSH_CHAT_TOOLBOX_TRANSLATE_LOG === '1' ? this.chatZhLogPath : undefined,
+    )
     debug({ at: Date.now(), event: 'enter', raw: Array.isArray(request?.texts) ? request.texts.length : -1 })
-    const probes = Array.isArray(request?.texts)
-      ? request.texts.filter(value => typeof value === 'string' && value.startsWith('\u0001probe:'))
-      : []
-    if (probes.length > 0) {
-      for (const probe of probes) debug({ at: Date.now(), event: 'probe', payload: probe.slice(7) })
-      return { translations: [], skipped: 0 }
+    const isProbe = value => typeof value === 'string' && value.startsWith(CHAT_ZH_PROBE_PREFIX)
+    const probes = entries.filter(isProbe)
+    const raw = entries.filter(value => !isProbe(value))
+    // A probe's payload stays out of the log; only its size is recorded.
+    for (const probe of probes) {
+      debug({ at: Date.now(), event: 'probe', bytes: Buffer.byteLength(probe.slice(CHAT_ZH_PROBE_PREFIX.length), 'utf8') })
     }
+    if (probes.length > 0 && raw.length === 0) return { translations: [], skipped: 0 }
     const translator = this.ctx.get('translator')
-    if (!translator || typeof translator.resolve !== 'function' || typeof translator.translate !== 'function') {
+    if (!hasTranslator(translator)) {
       debug({ at: Date.now(), event: 'unavailable' })
       throw failure('translator-unavailable', 'The translator service is not available; enable the translation plugin to use conversation Chinese.')
     }
-    const target = typeof request?.target === 'string' && request.target.trim() !== ''
-      ? request.target.trim()
-      : this.readConfigString(this.config?.chatZhTarget, 'zh-CN')
-    const raw = Array.isArray(request?.texts) ? request.texts : []
+    const target = normalizeChatZhTarget(request?.target) ?? configuredChatZhTarget(this.config)
     const texts = []
     for (const value of raw) {
       if (typeof value !== 'string') continue
@@ -864,7 +953,7 @@ export default class ChatToolboxService extends TypertRemoteService {
       if (!texts.includes(text)) texts.push(text)
     }
     const skipped = Math.max(0, raw.length - texts.length)
-    debug({ at: Date.now(), event: 'call', count: texts.length, target, sample: texts.slice(0, 2) })
+    debug({ at: Date.now(), event: 'call', count: texts.length, target })
     const translations = []
     for (const text of texts) {
       signal?.throwIfAborted()

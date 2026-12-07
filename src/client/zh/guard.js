@@ -1,20 +1,32 @@
 /**
  * Display-layer guard for the conversation transcript: shows the English text of
- * chat *rows* (reasoning previews, tool calls, shell commands, row errors, context
- * producers) in Chinese, in place and in real time.
+ * chat *rows* (reasoning previews, tool calls, shell command descriptions, row
+ * errors, context producers, turn failures) in Chinese, in place and in real time.
  *
  * It is a guard, not a renderer: it never replaces a shipped node renderer, so the
  * tool views, icons, disclosures and streaming states stay exactly the host's. It
- * only reads text nodes inside row roots and
+ * reads only the text of a row's *header* — the title and the collapsed summary —
+ * and
  * - resolves fixed identifiers through the built-in dictionary (instant, free),
  * - machine-translates prose through the Host `translateChat` Remote (debounced,
- *   cached, rate-limited by `queue.js`),
+ *   cached, rate-limited, and backed off after failures by `queue.js`),
  * - appends one grey line per row (bilingual) or rewrites the text node (only-zh),
  *   restoring everything when switched off or unmounted.
  *
+ * The expanded body of a row is never read. DSH renders every collapsible row as
+ * a header (`data-disclosure-header`) followed by the body, and the body holds
+ * code, file contents, tool output, or the official CoT layer's reasoning.
+ *
  * Anchors are the semantic `data-*` attributes the chat rows already carry
- * (`data-variant`, `data-context-source`, `data-context-summary`); a future DSH
- * build that drops them degrades to a no-op instead of corrupting the transcript.
+ * (`data-variant`, `data-context-source`, `data-context-summary`,
+ * `data-chat-flow-kind`); a future DSH build that drops them degrades to a no-op
+ * instead of corrupting the transcript.
+ *
+ * Nothing is requested before the live state is `ready` (the Host poll or the
+ * config form has answered once), so a user who saved the feature off never has a
+ * transcript sent out during start-up. Nothing is requested either while the Host
+ * reports that no translator service is mounted; the dictionary and the cache
+ * still apply.
  */
 import { CHAT_ZH_DEFAULTS, lookupChatZh } from './dict.js'
 import { classifyChatText, splitChatSegments, stripErrorPrefix } from './classify.js'
@@ -22,11 +34,25 @@ import { createChatZhQueue } from './queue.js'
 import { createChatZhRenderer, ZH_LINE_ATTR } from './render.js'
 import { addChatZhRefreshHook, getChatZhLive } from './live.js'
 
-/** Row roots: every tool/reasoning/command row carries `data-variant`. */
-const ROW_SELECTOR = '[data-variant]'
+/**
+ * Row roots: every tool, reasoning and command row carries `data-variant` together
+ * with `data-state`. The state attribute matters: an attachment button inside a
+ * message also carries `data-variant` alone, and it is not a row.
+ */
+const ROW_SELECTOR = '[data-variant][data-state]'
 /** Context-injection rows carry no `data-variant`; their producer/summary spans do. */
 const CONTEXT_SELECTOR = '[data-context-source], [data-context-summary]'
-const CANDIDATE_SELECTOR = `${ROW_SELECTOR}, ${CONTEXT_SELECTOR}`
+/**
+ * Chat seats that hold exactly one message: a turn failure or a model retry
+ * shows a localized title next to the raw error sentence.
+ */
+const MESSAGE_SEAT_SELECTOR = '[data-chat-flow-kind="turn-error"], [data-chat-flow-kind="model-retry"]'
+const CANDIDATE_SELECTOR = `${ROW_SELECTOR}, ${CONTEXT_SELECTOR}, ${MESSAGE_SEAT_SELECTOR}`
+/**
+ * The header of a collapsible row: DSH places the title and the collapsed summary
+ * in it and renders the expanded body beside it, outside the header.
+ */
+const HEADER_SELECTOR = '[data-disclosure-header]'
 /** Expanded bodies and code are never read: the official CoT layer owns reasoning bodies. */
 const SKIP_SELECTOR = [
   'pre',
@@ -43,6 +69,8 @@ const SKIP_SELECTOR = [
   `[${ZH_LINE_ATTR}]`,
 ].join(', ')
 const SKIP_TAGS = new Set(['PRE', 'CODE', 'KBD', 'SVG', 'INPUT', 'TEXTAREA', 'SCRIPT', 'STYLE'])
+/** Attribute changes that show or hide a row's summary without touching its text. */
+const WATCHED_ATTRIBUTES = ['data-preview', 'data-open', 'data-expanded']
 
 /** Re-attach the whitespace React left around a text value. */
 function withWhitespace(original, zh) {
@@ -63,13 +91,19 @@ function joinPieces(pieces) {
   return out.join(' · ')
 }
 
+/** A settled reasoning row hides its preview unless it carries `data-preview`; a hidden text needs no translation. */
+function hidesItsSummary(element) {
+  if (typeof element?.getAttribute !== 'function' || typeof element.hasAttribute !== 'function') return false
+  return element.getAttribute('data-variant') === 'think' && !element.hasAttribute('data-preview')
+}
+
 /**
- * Mount the guard. `getState()` returns `{ enabled, mode, dict }` on every pass
- * (defaults to the shared live state), so toggling reacts at once.
+ * Mount the guard. `getState()` returns `{ ready, enabled, mode, target, translator, dict }`
+ * on every pass (defaults to the shared live state), so toggling reacts at once.
  *
  * @param {object} [options]
  * @param {(texts: string[], signal?: AbortSignal) => Promise<unknown>} [options.translate]
- * @param {() => { enabled?: boolean, mode?: string, dict?: Record<string, string> }} [options.getState]
+ * @param {() => { ready?: boolean, enabled?: boolean, mode?: string, target?: string, translator?: boolean, dict?: Record<string, string> }} [options.getState]
  * @param {Document} [options.document]
  * @param {typeof MutationObserver} [options.MutationObserver]
  * @param {number} [options.debounceMs]
@@ -88,6 +122,9 @@ export function mountChatZhGuard(options = {}) {
   let diagnosed = false
   let disposed = false
   let timer = null
+  let wasActive = false
+  let lastTarget
+  let lastCanRequest = false
 
   const queue = createChatZhQueue({
     translate: options.translate ?? (async () => ({ translations: [] })),
@@ -103,12 +140,22 @@ export function mountChatZhGuard(options = {}) {
     debounceMs: options.debounceMs,
   })
 
+  /** The part of a candidate that holds the row's own text: its header, or the whole element when it has none. */
+  const scopeOf = (element) => {
+    if (typeof element?.querySelector !== 'function') return element
+    try {
+      return element.querySelector(HEADER_SELECTOR) ?? element
+    } catch { /* selector unsupported */ }
+    return element
+  }
+
   /**
    * Resolve one text node's value: dictionary first (whole text, then `·`
-   * segments), then the translation cache, then enqueue what still needs prose
-   * translation. Returns the Chinese string, or null while nothing is known yet.
+   * segments), then the translation cache. What still needs prose translation is
+   * queued, unless `canRequest` is false. Returns the Chinese string, or null
+   * while nothing is known yet.
    */
-  const resolveText = (text, dict) => {
+  const resolveText = (text, dict, canRequest) => {
     const value = typeof text === 'string' ? text.trim() : ''
     if (value === '') return null
     const direct = lookupChatZh(value, dict)
@@ -116,8 +163,16 @@ export function mountChatZhGuard(options = {}) {
 
     const errorPrefix = stripErrorPrefix(value)
     if (errorPrefix !== null) {
-      const inner = resolveText(errorPrefix.rest, dict)
+      const inner = resolveText(errorPrefix.rest, dict, canRequest)
       return inner === null ? null : `${errorPrefix.prefixZh}${inner}`
+    }
+
+    /** The cached translation of a fragment, or null (queueing it when allowed). */
+    const cached = (fragment) => {
+      const known = queue.get(fragment)
+      if (known !== undefined) return known
+      if (canRequest) queue.enqueue(fragment)
+      return null
     }
 
     const segments = splitChatSegments(value)
@@ -127,19 +182,16 @@ export function mountChatZhGuard(options = {}) {
         const known = lookupChatZh(segment, dict)
         if (known !== null) { changed = true; return known }
         if (classifyChatText(segment, dict) !== 'translate') return segment
-        const cached = queue.get(segment)
-        if (cached !== undefined) { changed = true; return cached }
-        queue.enqueue(segment)
-        return segment
+        const zh = cached(segment)
+        if (zh === null) return segment
+        changed = true
+        return zh
       })
       return changed ? parts.join(' · ') : null
     }
 
     if (classifyChatText(value, dict) !== 'translate') return null
-    const cached = queue.get(value)
-    if (cached !== undefined) return cached
-    queue.enqueue(value)
-    return null
+    return cached(value)
   }
 
   /** Depth-first collection of live text nodes, skipping bodies, code, and our own lines. */
@@ -159,7 +211,7 @@ export function mountChatZhGuard(options = {}) {
     }
   }
 
-  /** The row element a translation line belongs to. */
+  /** The row element a translation line belongs to when no chat seat wraps it. */
   const rowRootOf = (element) => {
     if (typeof element?.closest !== 'function') return element?.parentElement ?? null
     try {
@@ -190,14 +242,32 @@ export function mountChatZhGuard(options = {}) {
   const applyAll = () => {
     if (disposed) return
     const state = getState() ?? {}
-    if (state.enabled === false) {
+    // Not ready (the saved choice is still unknown) or switched off: show exactly
+    // what the host rendered, and drop whatever was waiting for the translator.
+    if (state.enabled === false || state.ready === false) {
       renderer.hideAllLines()
       renderer.restoreAllTexts()
       nodeState.clear()
+      if (wasActive) queue.cancel()
+      wasActive = false
       return
     }
+    // Coming back from off (or from the not-ready state) is a fresh start: a
+    // fragment parked after its failures gets its retries back.
+    const resumed = !wasActive
+    wasActive = true
     const dict = state.dict ?? CHAT_ZH_DEFAULTS
     const mode = state.mode === 'zh' ? 'zh' : 'bilingual'
+    // Prose is only requested while a translator service can answer. While the
+    // Host reports none, the dictionary and already-cached translations still apply.
+    const canRequest = state.translator !== false
+    if (state.target !== lastTarget) {
+      // Another target language voids every translation learned so far.
+      lastTarget = state.target
+      queue.clear()
+    }
+    if (resumed || (canRequest && !lastCanRequest)) queue.reset()
+    lastCanRequest = canRequest
     if (mode === 'bilingual' && renderer.textCount() > 0) {
       // Leaving only-zh: put every rewritten value back before building lines.
       renderer.restoreAllTexts()
@@ -219,33 +289,40 @@ export function mountChatZhGuard(options = {}) {
 
     /** @type {Map<Element, string[]>} */
     const pieces = new Map()
+    const visited = new Set()
     for (const element of candidates) {
-      const row = rowRootOf(element)
-      if (!row) continue
-      const host = lineHostOf(element) ?? row
+      if (hidesItsSummary(element)) continue
+      const host = lineHostOf(element)
+      if (!host) continue
       const nodes = []
-      collectTextNodes(element, nodes)
+      collectTextNodes(scopeOf(element), nodes)
       for (const node of nodes) {
         const raw = node.nodeValue ?? ''
         if (raw.trim() === '') continue
+        visited.add(node)
         let record = nodeState.get(node)
         if (record === undefined) {
           record = { original: raw }
           nodeState.set(node, record)
         } else if (record.applied !== undefined && raw === record.applied) {
-          // Our own only-zh write: resolve from the remembered original.
+          // Our own only-zh write: resolve from the remembered source below.
         } else if (record.original !== raw) {
+          // The host wrote new content over what we last saw. Nothing of ours is
+          // in the node any more, so there is nothing of ours to restore either.
           record.original = raw
           record.applied = undefined
+          renderer.forgetText(node)
         }
-        const source = record.applied !== undefined && raw === record.applied ? record.original : raw
-        const zh = resolveText(source, dict)
+        const rewritten = record.applied !== undefined && raw === record.applied
+        const source = rewritten ? record.original : raw
+        const zh = resolveText(source, dict, canRequest)
         if (zh === null) {
-          if (mode === 'zh') renderer.restoreText(node)
+          // Nothing to show yet. The node keeps whatever the host last rendered
+          // there; writing an older text back would show content that is gone.
           continue
         }
         if (mode === 'zh') {
-          renderer.applyText(node, withWhitespace(source, zh))
+          renderer.applyText(node, withWhitespace(source, zh), source)
           record.applied = node.nodeValue ?? undefined
         } else {
           const list = pieces.get(host)
@@ -257,6 +334,12 @@ export function mountChatZhGuard(options = {}) {
 
     if (mode === 'zh') {
       renderer.hideAllLines()
+      // A node the pass did not visit is no longer managed (its row is gone or
+      // hides its summary): put the host's text back rather than leave a stale
+      // translation in place.
+      for (const node of renderer.rewritten()) {
+        if (!visited.has(node)) renderer.restoreText(node)
+      }
     } else {
       for (const row of renderer.rows()) {
         if (!pieces.has(row)) renderer.hideLine(row)
@@ -284,10 +367,12 @@ export function mountChatZhGuard(options = {}) {
 
   const observer = new Observer((records) => {
     for (const record of records) {
+      // A row that starts or stops showing its summary changes no text.
+      if (record?.type === 'attributes') { schedule(); return }
       if (record?.type === 'characterData') {
         const target = record.target
-        const record0 = target ? nodeState.get(target) : undefined
-        if (record0?.applied !== undefined && target.nodeValue === record0.applied) continue
+        const state = target ? nodeState.get(target) : undefined
+        if (state?.applied !== undefined && target.nodeValue === state.applied) continue
         schedule()
         return
       }
@@ -297,7 +382,9 @@ export function mountChatZhGuard(options = {}) {
       return
     }
   })
-  observer.observe(doc.body, { childList: true, subtree: true, characterData: true })
+  observer.observe(doc.body, {
+    childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WATCHED_ATTRIBUTES,
+  })
   const removeHook = addChatZhRefreshHook(applyAll)
   applyAll()
 

@@ -5,6 +5,11 @@
  * button set it on a successful save so a flip reacts at once instead of waiting
  * for the next poll.
  *
+ * The state starts `ready: false`. Until the Host poll or the config form has
+ * answered once, nobody knows whether the user saved the feature off, so the
+ * guard sends nothing to the translator: an on-by-default guess must never ship
+ * a transcript out before the saved choice is known.
+ *
  * Refresh hooks live in a Set for the same reason as the slash-menu guard: DSH can
  * remount client UI, so two guards may be alive briefly; a single hook slot would
  * let the second mount overwrite the first.
@@ -12,9 +17,16 @@
 import { CHAT_ZH_DEFAULTS } from './dict.js'
 
 const DEFAULT_STATE = {
+  /** False until the Host poll or the config form has answered once. */
+  ready: false,
   enabled: true,
   mode: 'bilingual',
   target: 'zh-CN',
+  /**
+   * `true` or `false` once the Host reported whether its translator service is
+   * mounted; `undefined` while unknown (an older Host never says).
+   */
+  translator: undefined,
   dict: { ...CHAT_ZH_DEFAULTS },
 }
 
@@ -23,23 +35,29 @@ const listeners = new Set()
 const refreshHooks = new Set()
 let configWriter = null
 
-/** Current live state: `{ enabled, mode, target, dict }`. */
+/** Current live state: `{ ready, enabled, mode, target, translator, dict }`. */
 export function getChatZhLive() {
   return state
 }
 
 /**
  * Replace (part of) the live state and notify the guard and subscribed UI.
- * @param {{ enabled?: boolean, mode?: string, target?: string, dict?: Record<string, string> }} next
+ * A field that the caller leaves out keeps its current value.
+ * @param {{
+ *   ready?: boolean, enabled?: boolean, mode?: string, target?: string,
+ *   translator?: boolean, dict?: Record<string, string>
+ * }} [next]
  */
 export function setChatZhLive(next = {}) {
   // A field that the caller leaves out keeps its current value. A partial update
   // (dictionary refresh, a target change) must never reset the display mode back to
   // `bilingual`: that is exactly how a saved "仅中文" silently turns bilingual.
   state = {
+    ready: next.ready === undefined ? state.ready : next.ready !== false,
     enabled: next.enabled === undefined ? state.enabled : next.enabled !== false,
     mode: next.mode === undefined ? state.mode : (next.mode === 'zh' ? 'zh' : 'bilingual'),
     target: typeof next.target === 'string' && next.target.trim() !== '' ? next.target.trim() : state.target,
+    translator: typeof next.translator === 'boolean' ? next.translator : state.translator,
     dict: next.dict ?? state.dict,
   }
   for (const hook of [...refreshHooks]) {
@@ -67,9 +85,14 @@ export function setChatZhConfigWriter(writer) {
   configWriter = typeof writer === 'function' ? writer : null
 }
 
-/** Persist `{ chatZh, chatZhMode }` through the plugin config form. */
+/**
+ * Persist `{ chatZh, chatZhMode }` through the plugin config form.
+ * @returns {Promise<true | false | null>} `null` when the client has no config
+ *   form to write through (the choice then lasts for this session only), `false`
+ *   when the form refused the write.
+ */
 export function writeChatZhConfig(patch) {
-  if (configWriter === null) return Promise.resolve(false)
+  if (configWriter === null) return Promise.resolve(null)
   try {
     return Promise.resolve(configWriter(patch)).catch(() => false)
   } catch {

@@ -2,9 +2,10 @@
  * Pure text classification for the conversation-area Chinese display layer.
  *
  * The guard works on text nodes, so this module decides what one node is:
- * something to leave alone (a path, a URL, a bare number, a code-ish token),
- * something the dictionary already knows, or English prose worth sending to the
- * translator. Keeping the rules pure makes them cheap to unit-test without a DOM.
+ * something to leave alone (a path, a URL, a bare number, a command, a code-ish
+ * token), something the dictionary already knows, or English prose worth sending
+ * to the translator. Keeping the rules pure makes them cheap to unit-test without
+ * a DOM.
  */
 import { lookupChatZh } from './dict.js'
 
@@ -16,6 +17,26 @@ const PATH_LIKE = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/]|\.{1,2}[\\/])/
 const FLAG_LIKE = /^(?:--?[A-Za-z]|-[A-Za-z]\b)/
 const FILE_LIKE = /^[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+$/
 const BARE_TOKEN = /^[A-Za-z0-9_$@#.:\\/-]+$/
+/**
+ * Characters that mark a value as data rather than prose: quoted arguments,
+ * shell pipes and redirects, braces and brackets of code, variables. English
+ * sentences and error messages (which quote with a single apostrophe) keep none.
+ */
+const CODE_LIKE = /[`"{}[\]<>|$=]/
+/** A glob or a wildcard path segment. */
+const GLOB_LIKE = /\*/
+/** An option flag anywhere in the value (`pytest -q`, `--verbose`). */
+const FLAG_TOKEN = /(?:^|\s)--?[A-Za-z][\w-]*/
+/** An UPPER_SNAKE identifier such as an error code. */
+const UPPER_IDENTIFIER = /\b[A-Z][A-Z0-9]+_[A-Z0-9_]+\b/
+/** `SomethingHappenedError: SOME_CODE`: a code reference, not a sentence. */
+const CODE_REFERENCE = /^[\w.$-]+:\s*[A-Z][A-Z0-9_]*$/
+/**
+ * A shell invocation: an executable followed by an argument. Only names that do
+ * not also start an English sentence are listed, so prose is never mistaken for
+ * a command.
+ */
+const COMMAND_LIKE = /^(?:npm|npx|pnpm|yarn|bun|node|deno|python[23]?|pip[23]?|uv|git|gh|ls|ll|cd|cat|grep|rg|rm|rmdir|mv|cp|mkdir|touch|echo|export|curl|wget|tar|docker|sudo|chmod|chown|cmake|cargo|rustc|tsc|pytest|jest|vitest|esbuild|vite|pwsh|powershell|bash|sh|zsh|brew|apt|apt-get|choco|winget|scoop|sed|awk|xargs)\s/
 /** `a · b · c` rows (tool summaries) are resolved segment by segment. */
 const SEGMENT_SEPARATOR = /\s+·\s+/
 
@@ -42,6 +63,13 @@ export function skipReason(text) {
   if (CJK.test(value)) return 'cjk'
   // A dot-joined token (`app.js`, `src/client.js`) reads as a file reference.
   if (FILE_LIKE.test(value)) return 'file'
+  // Data, not prose: a command with quoted arguments, a JSON body, a glob, an
+  // error code. Machine translation would only corrupt these.
+  if (CODE_LIKE.test(value)) return 'code'
+  if (GLOB_LIKE.test(value)) return 'glob'
+  if (UPPER_IDENTIFIER.test(value) || CODE_REFERENCE.test(value)) return 'identifier'
+  if (FLAG_TOKEN.test(value)) return 'flag'
+  if (COMMAND_LIKE.test(value)) return 'command'
   return null
 }
 

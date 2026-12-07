@@ -77,6 +77,8 @@ const uiOptionsResultSchema = () => (uiOptionsResultSchemaValue ??= z.object({
   chatZh: z.boolean().optional(),
   chatZhMode: z.enum(['bilingual', 'zh']).optional(),
   chatZhTarget: z.string().optional(),
+  // Optional so an older Host that does not report it still parses.
+  chatZhTranslator: z.boolean().optional(),
   chatZhDict: z.record(z.string(), z.string()).optional(),
 }))
 
@@ -173,6 +175,7 @@ const uiOptionsResultJsonSchema = {
     chatZh: { type: 'boolean' },
     chatZhMode: { type: 'string', enum: ['bilingual', 'zh'] },
     chatZhTarget: { type: 'string' },
+    chatZhTranslator: { type: 'boolean' },
     chatZhDict: { type: 'object', additionalProperties: { type: 'string' } },
   },
   required: ['sidebarActivityBar', 'slashMenuZh', 'slashZhOverrides'],
@@ -221,8 +224,10 @@ const chatTranslationFields = () => ({
   zh: z.string().nullable(),
   error: z.enum(['timeout', 'unavailable', 'failed']).optional(),
 })
+// Wire ceiling for one request: at most 40 fragments of at most 1200 characters each.
+// The Host translates the first 20 and counts the rest in `skipped`.
 const translateChatRequestSchema = () => (translateChatRequestSchemaValue ??= z.object({
-  texts: z.array(z.string()),
+  texts: z.array(z.string().max(1200)).max(40),
   target: z.string().min(1).optional(),
 }))
 const translateChatResultSchema = () => (translateChatResultSchemaValue ??= z.object({
@@ -276,7 +281,7 @@ const translateSlashResultJsonSchema = {
 const translateChatRequestJsonSchema = {
   type: 'object',
   properties: {
-    texts: { type: 'array', items: { type: 'string' } },
+    texts: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 1200 } },
     target: { type: 'string', minLength: 1 },
   },
   required: ['texts'],
@@ -592,7 +597,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
     },
     'chatToolbox/uiOptions': {
       service: 'chatToolbox',
-      description: 'Read the live UI feature toggles derived from the plugin configuration.',
+      description: 'Read the live UI feature toggles derived from the plugin configuration, including the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, chatZhDict).',
       invocation: { kind: 'direct' },
       parameters: [],
       cancellation: { parameter: 'signal' },
@@ -600,10 +605,10 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: `${PACKAGE}#UiOptionsResult`,
         create: uiOptionsResultSchema,
-        description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides.',
+        description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).',
         jsonSchema: uiOptionsResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 145, column: 3 },
+      sourceLocation: { file: 'index.js', line: 826, column: 3 },
     },
     'chatToolbox/scanSlash': {
       service: 'chatToolbox',
@@ -687,7 +692,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.',
         jsonSchema: translateChatResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 845, column: 3 },
+      sourceLocation: { file: 'index.js', line: 923, column: 3 },
     },
     'chatToolbox/saveSlashOverrides': {
       service: 'chatToolbox',

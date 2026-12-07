@@ -7,12 +7,30 @@
  * - never asks twice for the same text (cache + in-flight merge),
  * - keeps at most two batches in flight and eight batches per minute,
  * - reports every batch item back through `onResult`, so a single failure cannot
- *   starve the rest of the batch.
+ *   starve the rest of the batch,
+ * - backs off a fragment that failed to translate (longer after each failure,
+ *   parked for good after too many) and pauses every request for a while after a
+ *   batch the Host rejected outright, so a missing translator service or a dead
+ *   endpoint can never turn into an endless retry loop.
+ *
+ * `cancel` (the feature was switched off) drops the queued work and aborts the
+ * request in flight without recording a failure; `clear` (a new target language)
+ * forgets every translation; `reset` (the translator came back) gives every
+ * parked fragment a fresh start.
  *
  * Transport-agnostic: `translate(texts, signal)` resolves to either the Remote
  * envelope (`{ ok, value: { translations } }`) or a plain `{ translations }` /
  * array result, which keeps the queue unit-testable without a Host.
  */
+
+/** Quiet time before a failed fragment is asked again; indexed by failures so far. */
+export const CHAT_ZH_RETRY_DELAYS = Object.freeze([15_000, 60_000, 300_000, 900_000, 3_600_000])
+/** After this many failures a fragment waits for an explicit `reset()`. */
+export const CHAT_ZH_MAX_ATTEMPTS = 6
+/** How long every request waits after a batch the Host rejected outright. */
+export const CHAT_ZH_BREAKER_MS = 60_000
+/** Consecutive rejected batches (other than "service unavailable") before the same pause. */
+const REJECTED_BATCHES_BEFORE_PAUSE = 3
 
 /** Extract `[{ text, zh, error }]` from any supported transport result. */
 function translationsOf(response) {
@@ -49,6 +67,9 @@ export function translationErrorCode(error) {
  * @param {number} [options.concurrency]
  * @param {number} [options.maxPerMinute]
  * @param {number} [options.cacheLimit]
+ * @param {readonly number[]} [options.retryDelays]
+ * @param {number} [options.maxAttempts]
+ * @param {number} [options.breakerMs]
  * @param {() => number} [options.now]
  */
 export function createChatZhQueue(options = {}) {
@@ -60,6 +81,9 @@ export function createChatZhQueue(options = {}) {
     concurrency = 2,
     maxPerMinute = 8,
     cacheLimit = 2000,
+    retryDelays = CHAT_ZH_RETRY_DELAYS,
+    maxAttempts = CHAT_ZH_MAX_ATTEMPTS,
+    breakerMs = CHAT_ZH_BREAKER_MS,
     now = () => Date.now(),
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
@@ -68,15 +92,29 @@ export function createChatZhQueue(options = {}) {
   const cache = new Map()
   const pending = new Set()
   const inflight = new Set()
+  /** Failures so far, per text; a fragment stops being retried after `maxAttempts`. */
+  const attempts = new Map()
+  /** text -> earliest time it may be asked again; a parked fragment is due once that time passes. */
+  const parked = new Map()
   const controllers = new Set()
   const requestTimes = []
+  /** Bumped by `clear()`: a batch started under an older generation is discarded. */
+  let generation = 0
+  /** No request leaves before this time (a batch the Host rejected outright). */
+  let breakerUntil = 0
+  let rejectedBatches = 0
   let timer = null
+  let wakeTimer = null
+  let wakeAt = null
   let active = 0
   let requests = 0
   let disposed = false
+  let aborting = false
 
   const cacheGet = text => cache.get(text)
   const cacheSet = (text, zh) => {
+    attempts.delete(text)
+    parked.delete(text)
     if (cache.has(text)) cache.delete(text)
     cache.set(text, zh)
     while (cache.size > cacheLimit) {
@@ -100,11 +138,62 @@ export function createChatZhQueue(options = {}) {
     }, delay ?? debounceMs)
   }
 
-  const run = async (batch) => {
+  /** Remember a failure: wait longer after each one, and stop after `maxAttempts`. */
+  const park = (text) => {
+    const count = (attempts.get(text) ?? 0) + 1
+    attempts.set(text, count)
+    parked.set(text, count >= maxAttempts ? Infinity : now() + retryDelays[Math.min(count, retryDelays.length) - 1])
+    scheduleWake()
+  }
+
+  const clearWake = () => {
+    if (wakeTimer !== null) { clearTimer(wakeTimer); wakeTimer = null }
+    wakeAt = null
+  }
+
+  /** One timer for the next moment anything can move again (breaker or parked fragment). */
+  const scheduleWake = () => {
+    if (disposed) return
+    const time = now()
+    let earliest = breakerUntil > time ? breakerUntil : Infinity
+    for (const notBefore of parked.values()) {
+      if (notBefore > time && notBefore < earliest) earliest = notBefore
+    }
+    if (earliest === Infinity) { clearWake(); return }
+    if (wakeTimer !== null && wakeAt <= earliest) return
+    clearWake()
+    wakeAt = earliest
+    wakeTimer = setTimer(() => {
+      wakeTimer = null
+      wakeAt = null
+      releaseDue()
+    }, Math.max(0, earliest - time))
+  }
+
+  /** Move every parked fragment whose wait is over back into the queue. */
+  const releaseDue = () => {
+    if (disposed) return
+    const time = now()
+    if (breakerUntil > time) { scheduleWake(); return }
+    breakerUntil = 0
+    for (const [text, notBefore] of [...parked]) {
+      if (notBefore > time) continue
+      parked.delete(text)
+      if (!cache.has(text) && !inflight.has(text)) pending.add(text)
+    }
+    scheduleWake()
+    schedule()
+  }
+
+  const run = async (batch, startedAt) => {
     const controller = typeof AbortController === 'function' ? new AbortController() : null
     if (controller) controllers.add(controller)
     try {
       const response = await translate(batch, controller?.signal)
+      // The target language changed while this batch was in flight: what came back
+      // is for the old target, so it must not be cached or shown.
+      if (startedAt !== generation) return
+      rejectedBatches = 0
       const byText = new Map()
       for (const item of translationsOf(response)) {
         if (!item || typeof item.text !== 'string') continue
@@ -118,24 +207,33 @@ export function createChatZhQueue(options = {}) {
           cacheSet(text, zh)
           onResult(text, zh, null)
         } else {
+          park(text)
           onResult(text, null, item?.error ?? 'failed')
         }
       }
     } catch (error) {
-      if (!disposed) {
+      // An aborted request is the user switching the feature off, not a failure.
+      if (!disposed && !aborting) {
         const code = translationErrorCode(error)
-        for (const text of batch) onResult(text, null, code)
+        if (code === 'unavailable') breakerUntil = now() + breakerMs
+        else if (++rejectedBatches >= REJECTED_BATCHES_BEFORE_PAUSE) breakerUntil = now() + breakerMs
+        for (const text of batch) {
+          park(text)
+          onResult(text, null, code)
+        }
       }
     } finally {
       if (controller) controllers.delete(controller)
       for (const text of batch) inflight.delete(text)
       active = Math.max(0, active - 1)
-      if (!disposed) pump()
+      if (active === 0) aborting = false
+      if (!disposed) { scheduleWake(); pump() }
     }
   }
 
   function pump() {
     if (disposed) return
+    if (breakerUntil > now()) { scheduleWake(); return }
     while (active < concurrency && pending.size > 0) {
       const delay = rateDelay()
       if (delay > 0) { schedule(delay); return }
@@ -147,15 +245,27 @@ export function createChatZhQueue(options = {}) {
       requestTimes.push(now())
       requests += 1
       active += 1
-      void run(batch)
+      void run(batch, generation)
     }
   }
 
   return {
-    /** Queue one fragment; duplicates, cached texts, and in-flight texts are ignored. */
+    /**
+     * Queue one fragment. Duplicates, cached texts, and in-flight texts are
+     * ignored, and a fragment that failed keeps its waiting time.
+     */
     enqueue(text) {
       if (disposed || typeof text !== 'string' || text === '') return
       if (cache.has(text) || pending.has(text) || inflight.has(text)) return
+      const due = parked.get(text)
+      if (due !== undefined && due > now()) return
+      if (due !== undefined) parked.delete(text)
+      if (breakerUntil > now()) {
+        // The queue is paused: keep the fragment for the moment the pause ends.
+        parked.set(text, 0)
+        scheduleWake()
+        return
+      }
       pending.add(text)
       schedule()
     },
@@ -165,15 +275,58 @@ export function createChatZhQueue(options = {}) {
     flush() {
       if (disposed) return
       if (timer !== null) { clearTimer(timer); timer = null }
+      releaseDue()
       pump()
     },
     stats() {
-      return { requests, cached: cache.size, pending: pending.size, inflight: inflight.size, active }
+      return {
+        requests, cached: cache.size, pending: pending.size, inflight: inflight.size, active,
+        parked: parked.size, breaker: breakerUntil > now(),
+      }
+    },
+    /** The feature was switched off: drop queued work and abort the request in flight. */
+    cancel() {
+      if (timer !== null) { clearTimer(timer); timer = null }
+      pending.clear()
+      // Nothing may wake up while the layer is off: a parked fragment keeps its
+      // waiting time only for this layer being active, and its failure count goes.
+      attempts.clear()
+      parked.clear()
+      clearWake()
+      aborting = controllers.size > 0
+      for (const controller of controllers) {
+        try { controller.abort() } catch { /* ignore */ }
+      }
+    },
+    /** A new target language: every translation learned so far is void. */
+    clear() {
+      generation += 1
+      cache.clear()
+      attempts.clear()
+      parked.clear()
+      breakerUntil = 0
+      rejectedBatches = 0
+      clearWake()
+    },
+    /** The translator came back: every parked fragment starts over. */
+    reset() {
+      breakerUntil = 0
+      rejectedBatches = 0
+      for (const text of parked.keys()) {
+        if (!cache.has(text) && !inflight.has(text)) pending.add(text)
+      }
+      attempts.clear()
+      parked.clear()
+      clearWake()
+      schedule()
     },
     dispose() {
       disposed = true
       if (timer !== null) { clearTimer(timer); timer = null }
+      clearWake()
       pending.clear()
+      attempts.clear()
+      parked.clear()
       for (const controller of controllers) {
         try { controller.abort() } catch { /* ignore */ }
       }

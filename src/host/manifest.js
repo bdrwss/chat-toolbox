@@ -74,7 +74,7 @@ export function createHostManifest() {
           { name: 'ArchiveSessionResult', declaration: '{ archived: boolean }' },
           { name: 'UndoRecallRequest', declaration: '{ originalSessionId: string; newSessionId: string; restorePinned?: boolean }' },
           { name: 'UndoRecallResult', declaration: '{ restored: boolean }' },
-          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string>; chatZh: boolean; chatZhMode: "bilingual" | "zh"; chatZhTarget: string; chatZhDict: Record<string, string> }' },
+          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string>; chatZh: boolean; chatZhMode: "bilingual" | "zh"; chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string> }' },
           { name: 'ScanSlashRequest', declaration: '{ sessionId?: string }' },
           { name: 'SlashRow', declaration: '{ source: "command" | "skill"; name: string; description: string }' },
           { name: 'ScanSlashResult', declaration: '{ rows: SlashRow[]; overrides: Record<string, string> }' },

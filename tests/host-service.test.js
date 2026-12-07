@@ -1,13 +1,39 @@
-import test from 'node:test'
+import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { utimesSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
-import ChatToolboxService, { createHostManifest, markRemote } from '../index.js'
+import ChatToolboxService, { createHostManifest, markRemote, normalizeChatZhTarget } from '../index.js'
 import TYPERT_REMOTE from '../remote.js'
+
+/** Name of the environment variable that opts `translateChat` into writing its diagnostics log. */
+const TRANSLATE_LOG_ENV = 'DSH_CHAT_TOOLBOX_TRANSLATE_LOG'
+
+/**
+ * Every service built by `createMockHost` points its `translateChat` diagnostics log
+ * into this temporary directory, so no test in this file can append to the real
+ * `%USERPROFILE%\.dsh\chat-toolbox\translate-chat.log`, even when the suite runs
+ * with the opt-in variable already set in the environment.
+ */
+let scratchLogDir
+before(async () => { scratchLogDir = await mkdtemp(join(tmpdir(), 'chat-toolbox-log-scratch-')) })
+after(async () => { await rm(scratchLogDir, { recursive: true, force: true }) })
+
+/** Run `run` with one environment variable temporarily replaced (`undefined` unsets it). */
+async function withEnv(name, value, run) {
+  const previous = process.env[name]
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
+  try {
+    return await run()
+  } finally {
+    if (previous === undefined) delete process.env[name]
+    else process.env[name] = previous
+  }
+}
 
 function makeEvents(specs) {
   return specs.map((spec, seq) => ({
@@ -194,6 +220,8 @@ async function createMockHost(overrides = {}) {
   await fork
   const service = ctx.get('chatToolbox')
   assert.ok(service, 'chatToolbox service should be registered on Cordis context')
+  // Keep translateChat diagnostics out of the real state directory (see scratchLogDir).
+  service.chatZhLogPath = join(scratchLogDir, 'translate-chat.log')
 
   return {
     ctx,
@@ -264,13 +292,26 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
     chatZh: true,
     chatZhMode: 'bilingual',
     chatZhTarget: 'zh-CN',
+    chatZhTranslator: true,
     chatZhDict: { 'runtime-context': '运行时上下文' },
   }))
   assert.ok(uiOptionsResult.parse({
     sidebarActivityBar: true,
     slashMenuZh: false,
     slashZhOverrides: {},
+    chatZhTranslator: false,
   }), 'the chat fields stay optional for older clients')
+  assert.ok(uiOptionsResult.parse({
+    sidebarActivityBar: true,
+    slashMenuZh: false,
+    slashZhOverrides: {},
+  }), 'a Host that predates chatZhTranslator still parses')
+  assert.equal(uiOptionsResult.safeParse({
+    sidebarActivityBar: true,
+    slashMenuZh: false,
+    slashZhOverrides: {},
+    chatZhTranslator: 'yes',
+  }).success, false, 'chatZhTranslator must be a boolean when present')
 
   // Drift guard: every Remote method must have a manifest member in its own
   // service entry and its result typeSymbol declared there, so schema, manifest,
@@ -284,6 +325,9 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
     const symbol = method.result.typeSymbol.split('#')[1]
     assert.ok(service.types.some(type => type.name === symbol), `manifest missing type ${symbol}`)
   }
+  // The Host always reports chatZhTranslator, so the manifest type must carry it.
+  const uiOptionsType = servicesByKey.get('chatToolbox').types.find(type => type.name === 'UiOptionsResult')
+  assert.match(uiOptionsType.declaration, /chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string>/)
 })
 
 test('uiOptions reports the live sidebarActivityBar toggle', async () => {
@@ -473,6 +517,328 @@ test('translateChat caps the batch, skips long and duplicate fragments, and hono
   } finally {
     await host.dispose()
   }
+})
+
+test('translateChat uses the request target, then the setting, then zh-CN, ignoring invalid tags', async () => {
+  const host = await createMockHost()
+  const targets = []
+  try {
+    host.ctx.provide('translator')
+    host.ctx.translator = {
+      resolve: (spec) => { targets.push(spec.targetLanguage); return spec },
+      translate: async spec => `中文:${spec.text}`,
+    }
+    const last = () => targets[targets.length - 1]
+    await host.service.translateChat({ texts: ['One'], target: ' ja ' })
+    assert.equal(last(), 'ja', 'a valid request target is trimmed and wins')
+    await host.service.translateChat({ texts: ['Two'], target: 'zh-CN <script>' })
+    assert.equal(last(), 'zh-CN', 'an invalid request target falls back to the default')
+    host.service.config = { chatZhTarget: { get: () => 'zh-TW' } }
+    await host.service.translateChat({ texts: ['Three'], target: '中文' })
+    assert.equal(last(), 'zh-TW', 'an invalid request target falls back to a valid setting')
+    await host.service.translateChat({ texts: ['Four'] })
+    assert.equal(last(), 'zh-TW', 'without a request target the setting applies')
+    host.service.config = { chatZhTarget: { get: () => { throw new Error('ref exploded') } } }
+    await host.service.translateChat({ texts: ['Five'], target: 'x'.repeat(40) })
+    assert.equal(last(), 'zh-CN', 'a broken setting and an invalid request target fall back to zh-CN')
+    host.service.config = { chatZhTarget: 42 }
+    await host.service.translateChat({ texts: ['Six'] })
+    assert.equal(last(), 'zh-CN', 'a non-string setting falls back to zh-CN')
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('translateChat answers with an empty result while chatZh is off and never calls the translator', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-chat-zh-off-'))
+  host.service.chatZhLogPath = join(dir, 'translate-chat.log')
+  let asked = 0
+  try {
+    host.ctx.provide('translator')
+    host.ctx.translator = {
+      resolve: (spec) => { asked += 1; return spec },
+      translate: async spec => `中文:${spec.text}`,
+    }
+    // Only the string entries are counted; the translator is not consulted to find that out.
+    const texts = ['Let me check the files.', 'Second fragment', 42, null, { text: 'not a string' }]
+    for (const [label, chatZh] of [['a plain false', false], ['a schemastery ref reading false', { get: () => false }]]) {
+      host.service.config = { chatZh }
+      assert.deepEqual(await host.service.translateChat({ texts }), { translations: [], skipped: 2 }, 'chatZh is off through ' + label)
+    }
+    host.service.config = {}
+    assert.equal(asked, 0, 'the translator is never asked while the layer is off')
+
+    // Opting into diagnostics changes nothing: the off switch writes no log line.
+    await withEnv(TRANSLATE_LOG_ENV, '1', async () => {
+      host.service.config = { chatZh: false }
+      assert.deepEqual(await host.service.translateChat({ texts }), { translations: [], skipped: 2 })
+      assert.deepEqual(await readdir(dir), [], 'nothing is logged while chatZh is off')
+      assert.equal(asked, 0, 'the translator is still never asked')
+    })
+
+    // The same switch uiOptions reports: a ref that reads on keeps translating.
+    host.service.config = { chatZh: { get: () => true } }
+    const on = await host.service.translateChat({ texts: ['Let me check the files.'] })
+    assert.equal(on.translations.length, 1, 'a schemastery ref reading on keeps the layer on')
+    host.service.config = {}
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('translateChat strips probe frames and still translates the fragments sent beside them', async () => {
+  const host = await createMockHost()
+  const asked = []
+  const probe = payload => '\u0001probe:' + payload
+  try {
+    // A probe-only request answers with an empty result and needs no translator at all.
+    assert.deepEqual(
+      await host.service.translateChat({ texts: [probe('{"event":"poll-failed"}'), probe('second')] }),
+      { translations: [], skipped: 0 },
+    )
+
+    host.ctx.provide('translator')
+    host.ctx.translator = {
+      resolve: (spec) => { asked.push(spec.text); return spec },
+      translate: async spec => `中文:${spec.text}`,
+    }
+    const mixed = await host.service.translateChat({
+      texts: [probe('{"event":"poll-failed"}'), 'Let me check the files.', probe('second'), 'Second fragment', probe('third')],
+    })
+    assert.deepEqual(mixed, {
+      translations: [
+        { text: 'Let me check the files.', zh: '中文:Let me check the files.' },
+        { text: 'Second fragment', zh: '中文:Second fragment' },
+      ],
+      skipped: 0,
+    }, 'probe frames are control traffic: the real fragments are translated and nothing is counted as skipped')
+    assert.deepEqual(asked, ['Let me check the files.', 'Second fragment'], 'a probe frame never reaches the translator')
+
+    const only = await host.service.translateChat({ texts: [probe('{"event":"poll-failed"}')] })
+    assert.deepEqual(only, { translations: [], skipped: 0 })
+    assert.equal(asked.length, 2, 'a probe-only request does not call a mounted translator')
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('translateChat writes no log by default and only metadata when the opt-in variable is 1', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-translate-log-'))
+  const log = join(dir, 'translate-chat.log')
+  host.service.chatZhLogPath = log
+  // Words that appear nowhere else, so finding one in the log would prove a leak.
+  const fragment = 'quokkapine lumostrix'
+  const probePayload = 'zephyrite-cobaltmark'
+  const probe = '\u0001probe:' + probePayload
+  // Whatever the suite was started with must be handed back unchanged.
+  const ambient = process.env[TRANSLATE_LOG_ENV]
+  try {
+    host.ctx.provide('translator')
+    host.ctx.translator = { resolve: spec => spec, translate: async spec => `中文:${spec.text}` }
+
+    // Default: the opt-in variable is absent, so no file is created at all.
+    await withEnv(TRANSLATE_LOG_ENV, undefined, async () => {
+      await host.service.translateChat({ texts: [fragment, probe] })
+    })
+    assert.deepEqual(await readdir(dir), [], 'no log file is created by default')
+    // Any value other than exactly "1" keeps logging off.
+    for (const value of ['', 'true', '01', ' 1', '1 ']) {
+      await withEnv(TRANSLATE_LOG_ENV, value, async () => {
+        await host.service.translateChat({ texts: [fragment] })
+      })
+    }
+    assert.deepEqual(await readdir(dir), [], 'only the exact value "1" opts in')
+
+    // Opted in: the event names are unchanged and every entry carries metadata only.
+    const entries = await withEnv(TRANSLATE_LOG_ENV, '1', async () => {
+      await host.service.translateChat({ texts: [fragment, probe], target: 'ja' })
+      await host.service.translateChat({ texts: [probe] })
+      // A missing translator reports itself through the same log.
+      const bare = await createMockHost()
+      bare.service.chatZhLogPath = log
+      try {
+        await assert.rejects(() => bare.service.translateChat({ texts: [fragment] }), /not available/)
+      } finally {
+        await bare.dispose()
+      }
+      const lines = (await readFile(log, 'utf8')).split('\n').filter(line => line !== '')
+      return lines.map(line => JSON.parse(line))
+    })
+    assert.deepEqual(
+      entries.map(entry => entry.event),
+      ['enter', 'probe', 'call', 'done', 'enter', 'probe', 'enter', 'unavailable'],
+      'enter / probe / call / done / unavailable are the only events',
+    )
+    const metadataKeys = ['at', 'event', 'raw', 'bytes', 'count', 'target', 'ok', 'failed']
+    for (const entry of entries) {
+      assert.equal(typeof entry.at, 'number', 'every entry is timestamped')
+      for (const key of Object.keys(entry)) {
+        assert.ok(metadataKeys.includes(key), 'unexpected log field "' + key + '"')
+      }
+    }
+    const at = index => entries[index].at
+    assert.deepEqual(entries[0], { at: at(0), event: 'enter', raw: 2 })
+    assert.deepEqual(entries[1], { at: at(1), event: 'probe', bytes: Buffer.byteLength(probePayload, 'utf8') }, 'a probe records its payload size and nothing else')
+    assert.deepEqual(entries[2], { at: at(2), event: 'call', count: 1, target: 'ja' })
+    assert.deepEqual(entries[3], { at: at(3), event: 'done', ok: 1, failed: 0 })
+    assert.deepEqual(entries[7], { at: at(7), event: 'unavailable' })
+
+    const text = await readFile(log, 'utf8')
+    for (const word of ['quokkapine', 'lumostrix', 'zephyrite', 'cobaltmark', '中文']) {
+      assert.equal(text.includes(word), false, '"' + word + '" must never reach the log')
+    }
+    assert.equal(process.env[TRANSLATE_LOG_ENV], ambient, 'the environment variable is restored after the run')
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('translateChat keeps translating when the diagnostics log cannot be written', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-translate-log-unwritable-'))
+  const blocker = join(dir, 'blocker')
+  await writeFile(blocker, 'not a directory')
+  // A log path below a regular file: creating its directory fails on every platform.
+  host.service.chatZhLogPath = join(blocker, 'translate-chat.log')
+  try {
+    host.ctx.provide('translator')
+    host.ctx.translator = { resolve: spec => spec, translate: async spec => `中文:${spec.text}` }
+    const res = await withEnv(TRANSLATE_LOG_ENV, '1', () => host.service.translateChat({ texts: ['Let me check the files.'] }))
+    assert.deepEqual(res, {
+      translations: [{ text: 'Let me check the files.', zh: '中文:Let me check the files.' }],
+      skipped: 0,
+    }, 'a failed log write is not a failed translation')
+    assert.equal(existsSync(host.service.chatZhLogPath), false)
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('normalizeChatZhTarget accepts plain language tags and rejects everything else', () => {
+  // Well-formed tags at, and just over, the length limit (every subtag is 8 characters).
+  const longest = 'en-xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxx'
+  const overlong = 'zh-'.concat('abcdefgh-'.repeat(4), 'abcdefgh')
+  assert.equal(longest.length, 35)
+  assert.equal(overlong.length, 47)
+  assert.match(overlong, /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/, 'the over-long tag is well-formed, so only its length rejects it')
+  for (const [value, expected] of [
+    ['zh-CN', 'zh-CN'],
+    ['zh-TW', 'zh-TW'],
+    ['ja', 'ja'],
+    [' en ', 'en'],
+    ['zh-Hans-CN', 'zh-Hans-CN'],
+    // Valid under the rule: 24 characters and every subtag at most 8 characters long.
+    ['zh-CN-extra-long-part-12', 'zh-CN-extra-long-part-12'],
+    [longest, longest],
+    // Not a tag.
+    ['中文', null],
+    ['zh-CN <script>', null],
+    ['', null],
+    ['   ', null],
+    ['e', null],
+    ['en-', null],
+    ['en--US', null],
+    ['zh_CN', null],
+    ['en-' + 'x'.repeat(9), null],
+    // Well-formed, but longer than 35 characters.
+    [overlong, null],
+    [longest + 'x', null],
+    // Not a string.
+    [42, null],
+    [null, null],
+    [undefined, null],
+    [{ get: () => 'zh-CN' }, null],
+    [['zh-CN'], null],
+  ]) {
+    const shown = typeof value === 'string' ? JSON.stringify(value) : String(value)
+    assert.equal(normalizeChatZhTarget(value), expected, 'normalizeChatZhTarget(' + shown + ')')
+  }
+})
+
+test('uiOptions reports whether the translator is mounted and falls back from an invalid target', async () => {
+  const host = await createMockHost()
+  const missing = name => join(tmpdir(), 'dsh-chat-toolbox-test-missing', name)
+  host.service.slashZhOverridesPath = missing('slash-zh.json')
+  host.service.chatZhDictPath = missing('chat-zh.json')
+  try {
+    assert.equal((await host.service.uiOptions()).chatZhTranslator, false, 'no translator service is mounted')
+    host.ctx.provide('translator')
+    host.ctx.translator = { resolve: spec => spec }
+    assert.equal((await host.service.uiOptions()).chatZhTranslator, false, 'a translator without translate() cannot serve the layer')
+    host.ctx.translator = { resolve: spec => spec, translate: async spec => spec.text }
+    assert.equal((await host.service.uiOptions()).chatZhTranslator, true, 'a mounted translator is reported')
+    assert.equal((await host.service.uiOptions()).chatZhTarget, 'zh-CN', 'no setting means the default target')
+
+    for (const [label, chatZhTarget] of [
+      ['non-ASCII text', '中文'],
+      ['an injected string', 'zh-CN <script>'],
+      ['an over-long tag', 'x'.repeat(36)],
+      ['a blank string', '  '],
+      ['a non-string', 42],
+      ['a throwing ref', { get: () => { throw new Error('ref exploded') } }],
+    ]) {
+      host.service.config = { chatZhTarget }
+      assert.equal((await host.service.uiOptions()).chatZhTarget, 'zh-CN', 'an invalid target (' + label + ') falls back to zh-CN')
+    }
+    host.service.config = { chatZhTarget: { get: () => ' zh-TW ' } }
+    assert.equal((await host.service.uiOptions()).chatZhTarget, 'zh-TW', 'a valid configured target is trimmed and kept')
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('the conversation dictionary cache refreshes when the file size changes but the mtime does not', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-chat-zh-size-'))
+  const file = join(dir, 'chat-zh.json')
+  host.service.chatZhDictPath = file
+  const stamped = new Date(1_700_000_000_000)
+  try {
+    await writeFile(file, JSON.stringify({ alpha: '一' }))
+    utimesSync(file, stamped, stamped)
+    const first = host.service.readChatZhDict()
+    assert.deepEqual(first, { alpha: '一' })
+    assert.equal(host.service.readChatZhDict(), first, 'an unchanged file is served from the cache')
+
+    // Rewrite with a different size, then put the timestamp back.
+    await writeFile(file, JSON.stringify({ alpha: '一', beta: '二三' }))
+    utimesSync(file, stamped, stamped)
+    const stat = statSync(file)
+    assert.equal(stat.mtimeMs, stamped.getTime(), 'the rewritten file keeps its timestamp')
+    assert.notEqual(stat.size, Buffer.byteLength(JSON.stringify({ alpha: '一' })), 'but not its size')
+    const refreshed = host.service.readChatZhDict()
+    assert.notEqual(refreshed, first, 'the stale entry is not reused')
+    assert.deepEqual(refreshed, { alpha: '一', beta: '二三' }, 'a size change with an identical mtime refreshes the cache')
+    assert.deepEqual((await host.service.uiOptions()).chatZhDict, { alpha: '一', beta: '二三' })
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the translateChat request schema caps a batch at 40 fragments of 1200 characters', () => {
+  const descriptor = TYPERT_REMOTE.methods['chatToolbox/translateChat']
+  // The request codec lives in `codec` (there is no separate `strictCodec`), which
+  // is the input mode without the strict flag.
+  const input = descriptor.input({})
+  const schema = input.create()
+  const accepted = texts => schema.safeParse({ request: { texts } }).success
+  assert.equal(accepted(Array.from({ length: 40 }, (_, i) => 'Row ' + i)), true, '40 fragments are accepted')
+  assert.equal(accepted(Array.from({ length: 41 }, (_, i) => 'Row ' + i)), false, 'the 41st fragment is rejected')
+  assert.equal(accepted(['x'.repeat(1200)]), true, 'a 1200-character fragment is accepted')
+  assert.equal(accepted(['x'.repeat(1201)]), false, 'a 1201-character fragment is rejected')
+  assert.equal(accepted(['ok', 'x'.repeat(1201)]), false, 'one over-long fragment rejects the request')
+  // The published JSON Schema carries the same ceiling for clients that validate without zod.
+  assert.deepEqual(input.jsonSchema.properties.request.properties.texts, {
+    type: 'array',
+    maxItems: 40,
+    items: { type: 'string', maxLength: 1200 },
+  })
 })
 
 test('saveSlashOverrides merges and persists the dictionary', async () => {

@@ -31,7 +31,7 @@ import {
 } from './client/slash-zh.js'
 import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './client/zh/dict.js'
 import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './client/zh/classify.js'
-import { createChatZhQueue, translationErrorCode } from './client/zh/queue.js'
+import { CHAT_ZH_BREAKER_MS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_RETRY_DELAYS, createChatZhQueue, translationErrorCode } from './client/zh/queue.js'
 import { mountChatZhGuard } from './client/zh/guard.js'
 import { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS } from './client/zh/render.js'
 import {
@@ -44,6 +44,7 @@ import {
   writeChatZhConfig,
 } from './client/zh/live.js'
 import { CHAT_ZH_STYLES } from './client/styles/chat-zh.js'
+import { normalizeChatZhTarget } from './client/zh/target.js'
 import {
   CHAT_ZH_SETTINGS_KEYS,
   ChatZhSection,
@@ -71,7 +72,7 @@ export { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
 export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
-export { createChatZhQueue, translationErrorCode }
+export { createChatZhQueue, translationErrorCode, CHAT_ZH_RETRY_DELAYS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_BREAKER_MS }
 export { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS }
 export { CHAT_ZH_STYLES }
 export { mountChatZhGuard }
@@ -79,6 +80,7 @@ export { getChatZhLive, setChatZhLive, subscribeChatZh, nextChatZhState, addChat
 export { ChatZhToggleButton }
 export { CHAT_ZH_SETTINGS_KEYS, ChatZhSection, chatZhConfigOf, chatZhSettingsZh, chatZhSettingsEn }
 export { remoteValueOf, uiOptionsAnswerOf, normalizeUiOptions }
+export { normalizeChatZhTarget }
 
 /** Options every tool starts from when the Host has not answered yet. */
 const UI_OPTIONS_DEFAULTS = Object.freeze({
@@ -89,6 +91,7 @@ const UI_OPTIONS_DEFAULTS = Object.freeze({
   chatZhMode: 'bilingual',
   chatZhTarget: 'zh-CN',
   chatZhDict: {},
+  chatZhTranslator: undefined,
 })
 
 /**
@@ -139,6 +142,9 @@ function normalizeUiOptions(value) {
     chatZh: value?.chatZh !== false,
     chatZhMode: value?.chatZhMode === 'zh' ? 'zh' : 'bilingual',
     chatZhTarget: typeof target === 'string' && target.trim() !== '' ? target.trim() : 'zh-CN',
+    // undefined while an older Host does not report it; the guard then only has
+    // the failure back-off to rely on.
+    chatZhTranslator: typeof value?.chatZhTranslator === 'boolean' ? value.chatZhTranslator : undefined,
     chatZhDict: chatDict && typeof chatDict === 'object' ? chatDict : {},
   }
 }
@@ -156,24 +162,30 @@ function normalizeUiOptions(value) {
  * `applyOptions` step that throws — the timer is rescheduled either way, so one
  * bad mount cannot freeze every toggle for the rest of the session.
  *
+ * Before the first answer the on-by-default guess is applied as a *guess*: the
+ * chat Chinese layer ignores it, because whether that feature is on is exactly
+ * what the user may have switched off.
+ *
  * @param {{ uiOptions: (request: object, signal: AbortSignal | undefined) => Promise<unknown> }} remote
- * @param {(value: object) => void} applyOptions
+ * @param {(value: object, authoritative: boolean) => void} applyOptions
  * @param {(payload: object) => void} [report] diagnostic sink
  */
-function createUiOptionsTracker(remote, applyOptions, report) {
+export function createUiOptionsTracker(remote, applyOptions, report) {
   let disposed = false
   let currentKey = null
   let lastValue = null
   let settled = false
+  /** Whether an answer that really came from the Host has been applied yet. */
+  let authoritativeApplied = false
   let timer = null
   let reportedError = null
   const note = (payload) => {
     if (typeof report !== 'function') return
     try { report(payload) } catch { /* diagnostics only */ }
   }
-  const apply = (value) => {
+  const apply = (value, authoritative) => {
     try {
-      applyOptions(value)
+      applyOptions(value, authoritative)
     } catch (error) {
       // Keep polling: the answer was fine, one apply step was not.
       note({ event: 'apply-failed', error: String(error?.message ?? error) })
@@ -206,11 +218,16 @@ function createUiOptionsTracker(remote, applyOptions, report) {
         note({ event: 'ui-options', ok: false, error: code })
       }
     }
+    const authoritative = value === lastValue
     const key = JSON.stringify(value)
-    if (key !== currentKey) {
+    // A guess that happens to equal the Host's answer still has to be replaced by
+    // it: only the real answer may mark the saved state known.
+    if (key !== currentKey || (authoritative && !authoritativeApplied)) {
       currentKey = key
-      note({ event: 'ui-options-apply', key })
-      apply(value)
+      // Size only: the key holds both user dictionaries and must not travel.
+      note({ event: 'ui-options-apply', bytes: key.length })
+      apply(value, authoritative)
+      if (authoritative) authoritativeApplied = true
     }
     // Right after a restart the first poll can land in the reconnect / Host-ready
     // window and fail; retry quickly until the first success so saved overrides are
@@ -306,18 +323,25 @@ export async function apply(ctx) {
         return () => { cancelled = true }
       }, 'chat-toolbox: slash dictionary restore')
 
-      const applyOptions = (value) => {
+      const applyOptions = (value, authoritative = true) => {
         // Chat Chinese first: it is the smallest step and must not be lost when a
-        // sidebar mount throws on an unfamiliar DOM.
-        try {
-          setChatZhLive({
-            enabled: value.chatZh !== false,
-            mode: value.chatZhMode,
-            target: value.chatZhTarget,
-            dict: mergeChatZhDict(value.chatZhDict ?? {}),
-          })
-        } catch (error) {
-          console.warn(`chat-toolbox: chat zh state failed: ${error?.message ?? error}`)
+        // sidebar mount throws on an unfamiliar DOM. Only what the Host really
+        // answered may mark the state ready and switch the layer: the default
+        // guess that covers a failed first poll must not start the translator for
+        // a user who saved the feature off.
+        if (authoritative) {
+          try {
+            setChatZhLive({
+              ready: true,
+              enabled: value.chatZh !== false,
+              mode: value.chatZhMode,
+              target: value.chatZhTarget,
+              translator: value.chatZhTranslator,
+              dict: mergeChatZhDict(value.chatZhDict ?? {}),
+            })
+          } catch (error) {
+            console.warn(`chat-toolbox: chat zh state failed: ${error?.message ?? error}`)
+          }
         }
         // Toggle always follows the Host; an empty overrides read-back keeps the
         // dictionary already restored from scanSlash rather than erasing it.
@@ -399,8 +423,14 @@ export async function apply(ctx) {
             if (key === lastKey) return
             lastKey = key
             const live = getChatZhLive()
-            if (stored.enabled === live.enabled && stored.mode === live.mode && stored.target === live.target) return
-            setChatZhLive({ enabled: stored.enabled, mode: stored.mode, target: stored.target })
+            // An equal value still counts as the answer that makes the state ready.
+            if (live.ready !== false && stored.enabled === live.enabled && stored.mode === live.mode && stored.target === live.target) return
+            setChatZhLive({
+            ready: true,
+            enabled: stored.enabled,
+            mode: stored.mode,
+            target: normalizeChatZhTarget(stored.target) ?? 'zh-CN',
+          })
           }
           let unsubscribe = () => {}
           try {

@@ -2,10 +2,13 @@
  * Built-in dictionary for the conversation-area Chinese display layer.
  *
  * Only fixed identifiers live here: context-injection ids, tool wire names that
- * ship no presentation of their own, and recipe ids. Free text (model reasoning
- * previews, command descriptions, error sentences) is machine-translated by the
- * Host half instead, so an unknown identifier is never sent to the translator —
- * it stays verbatim rather than turning into a strange word.
+ * ship no presentation of their own, recipe ids, and the handful of English words
+ * that can stand alone in a row. Free text (model reasoning previews, command
+ * descriptions, error sentences) is machine-translated by the Host half instead,
+ * so an unknown identifier is never sent to the translator — it stays verbatim
+ * rather than turning into a strange word. A single word is treated as an
+ * identifier too (`classifyChatText`), so a word such as `Running` shows in
+ * Chinese only when it is listed here or in the user file.
  *
  * A user file at `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json` layers extra
  * entries over these defaults; the Host reads it and `uiOptions` carries the
@@ -21,6 +24,31 @@ export const CHAT_ZH_DEFAULTS = Object.freeze({
   'builtin:desk-figurine': '内置·桌面手办',
   'desk-figurine': '桌面手办',
   'Error:': '错误：',
+  // Single words a row can show on its own (a tool name in a generic row, a
+  // status word). Matching is case-insensitive, so `read` resolves as well.
+  Read: '读取',
+  Write: '写入',
+  Edit: '编辑',
+  Search: '搜索',
+  Run: '运行',
+  Running: '运行中',
+  Done: '完成',
+  Failed: '失败',
+  Stopped: '已停止',
+  Error: '错误',
+  Warning: '警告',
+  Pending: '等待中',
+  Cancelled: '已取消',
+  Canceled: '已取消',
+  Interrupted: '已中断',
+  Timeout: '超时',
+  Retry: '重试',
+  Skipped: '已跳过',
+  Question: '提问',
+  Answer: '回答',
+  Input: '输入',
+  Output: '输出',
+  Command: '命令',
 })
 
 /**

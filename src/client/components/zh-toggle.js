@@ -37,7 +37,9 @@ function ZhGlyph() {
  *
  * The live state flips at once (the mounted guard re-renders synchronously), and
  * the same choice is persisted through the plugin's config form, so the Host poll
- * that follows agrees instead of flipping it back.
+ * that follows agrees instead of flipping it back. When the form refuses the
+ * write the button returns to the saved choice; without a config form at all the
+ * choice lasts for this session.
  */
 export function ChatZhToggleButton({ t }) {
   const state = useSyncExternalStore(subscribeChatZh, getChatZhLive, getChatZhLive)
@@ -58,7 +60,14 @@ export function ChatZhToggleButton({ t }) {
         target: state.target,
         dict: state.dict,
       })
-      void writeChatZhConfig({ chatZh: next.enabled, chatZhMode: next.mode })
+      // When the config form refuses the write, fall back to what is really
+      // saved: the new choice would only last until the next poll, which is
+      // harder to notice than a button that returns at once.
+      void writeChatZhConfig({ chatZh: next.enabled, chatZhMode: next.mode }).then((persisted) => {
+        if (persisted === false) {
+          setChatZhLive({ enabled: state.enabled, mode: state.mode, target: state.target, dict: state.dict })
+        }
+      })
     },
   }, React.createElement(ZhGlyph))
 }

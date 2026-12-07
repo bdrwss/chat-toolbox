@@ -8,10 +8,14 @@
  * entries, so a missing file simply means "defaults only".
  *
  * Saving also updates the live client state immediately (the mounted guard
- * re-renders synchronously), matching the slash-menu toggle's behaviour.
+ * re-renders synchronously), matching the slash-menu toggle's behaviour. When the
+ * Host reports that no translator service is mounted, the section says so: the
+ * dictionary still applies, but free text stays in English until the service is
+ * enabled.
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { getChatZhLive, setChatZhLive } from './live.js'
+import { getChatZhLive, setChatZhLive, subscribeChatZh } from './live.js'
+import { normalizeChatZhTarget } from './target.js'
 
 const h = React.createElement
 
@@ -28,7 +32,9 @@ export const chatZhSettingsZh = {
   chatZhModeZh: '仅中文（替换原文）',
   chatZhTarget: '目标语言',
   chatZhTargetHint: '传给翻译服务的语言标记，默认 zh-CN。',
-  chatZhDictHint: '本地词典在 %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json（键为标识符，值为中文）；文件不存在时只用内置词条。',
+  chatZhTargetInvalid: '请输入语言标记，例如 zh-CN、zh-TW、ja。',
+  chatZhDictHint: '本地词典在 %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json（键为标识符，值为中文）；文件不存在时只用内置词条。单独成词的英文（如 Running）会当作标识符保留原文，可在词典中收录。',
+  chatZhNoTranslator: '未检测到翻译服务：固定标识符仍显示为中文，自由文本保持原文。机翻由 DSH 的「思考过程机器翻译」插件提供，请在 DSH 的插件管理中启用它。',
   chatZhSave: '保存中文化设置',
   chatZhSaved: '已保存，对话区立即生效',
   chatZhSaveFailed: '保存失败',
@@ -45,7 +51,9 @@ export const chatZhSettingsEn = {
   chatZhModeZh: 'Chinese only (replace the original)',
   chatZhTarget: 'Target language',
   chatZhTargetHint: 'Language tag handed to the translation service; defaults to zh-CN.',
-  chatZhDictHint: 'The local dictionary is %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json (identifier to Chinese text). A missing file means built-in entries only.',
+  chatZhTargetInvalid: 'Enter a language tag such as zh-CN, zh-TW, or ja.',
+  chatZhDictHint: 'The local dictionary is %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json (identifier to Chinese text). A missing file means built-in entries only. An English word standing alone (such as Running) is kept as an identifier; list it in the dictionary to translate it.',
+  chatZhNoTranslator: 'No translation service was found: fixed identifiers still show in Chinese, but free text stays as it is. Machine translation comes from the DSH plugin "思考过程机器翻译"; enable it in the DSH plugin manager.',
   chatZhSave: 'Save Chinese-layer settings',
   chatZhSaved: 'Saved; the conversation updates at once',
   chatZhSaveFailed: 'Could not save',
@@ -62,7 +70,9 @@ function readValue(raw, fallback) {
 }
 
 /**
- * Normalize the three config fields into the shape the section edits.
+ * Normalize the three config fields into the shape the section edits. The target
+ * is trimmed but not validated here, so an invalid saved value stays visible in
+ * the field until the user corrects it.
  * @param {Record<string, unknown>} rawConfig
  */
 export function chatZhConfigOf(rawConfig) {
@@ -86,6 +96,7 @@ export function ChatZhSection({ form, t }) {
   const subscribe = useCallback(listener => form.subscribe(listener), [form])
   const read = useCallback(() => form.getSnapshot(), [form])
   const snapshot = useSyncExternalStore(subscribe, read, read)
+  const live = useSyncExternalStore(subscribeChatZh, getChatZhLive, getChatZhLive)
   const stored = chatZhConfigOf(snapshot?.value ?? {})
   const storedKey = JSON.stringify(stored)
   const [draft, setDraft] = useState(stored)
@@ -97,7 +108,8 @@ export function ChatZhSection({ form, t }) {
     if (!dirty) setDraft(stored)
   }, [storedKey, dirty])
   useEffect(() => {
-    if (notice === undefined) return undefined
+    // A success notice fades; a failure stays until the user changes something.
+    if (notice === undefined || notice.kind !== 'status') return undefined
     const timer = setTimeout(() => setNotice(undefined), 2000)
     return () => clearTimeout(timer)
   }, [notice])
@@ -109,6 +121,8 @@ export function ChatZhSection({ form, t }) {
   }
 
   const disabled = busy || snapshot?.writable === false
+  const target = draft.target.trim() === '' ? 'zh-CN' : draft.target.trim()
+  const targetValid = normalizeChatZhTarget(target) !== null
   const update = (patch) => {
     setDraft(current => ({ ...current, ...patch }))
     setDirty(true)
@@ -116,10 +130,9 @@ export function ChatZhSection({ form, t }) {
   }
 
   const save = async () => {
-    if (busy) return
+    if (busy || !targetValid) return
     setBusy(true)
     try {
-      const target = draft.target.trim() === '' ? 'zh-CN' : draft.target.trim()
       const accepted = await form.mutate([
         { op: 'set', path: ['chatZh'], value: draft.enabled },
         { op: 'set', path: ['chatZhMode'], value: draft.mode },
@@ -132,6 +145,7 @@ export function ChatZhSection({ form, t }) {
       setDirty(false)
       setDraft({ enabled: draft.enabled, mode: draft.mode, target })
       setChatZhLive({
+        ready: true,
         enabled: draft.enabled,
         mode: draft.mode,
         target,
@@ -148,6 +162,7 @@ export function ChatZhSection({ form, t }) {
   return h('div', { className: 'dsh-mr-subgroup' },
     h('p', { className: 'dsh-mr-subgroup-title' }, t('chatZh')),
     h('p', { className: 'dsh-mr-hint' }, t('chatZhHint')),
+    live.translator === false ? SectionNotice({ kind: 'status', children: t('chatZhNoTranslator') }) : null,
     h('div', { className: 'dsh-mr-field' },
       h('label', { className: 'dsh-mr-check', htmlFor: 'dsh-mr-chatZh' },
         h('input', {
@@ -188,15 +203,17 @@ export function ChatZhSection({ form, t }) {
         type: 'text',
         value: draft.target,
         disabled,
+        'aria-invalid': targetValid ? undefined : true,
         onChange: event => update({ target: event.target.value }),
       }),
+      targetValid ? null : h('p', { className: 'dsh-mr-error', role: 'alert' }, t('chatZhTargetInvalid')),
       h('p', { className: 'dsh-mr-hint' }, t('chatZhTargetHint'))),
     h('p', { className: 'dsh-mr-hint' }, t('chatZhDictHint')),
     h('div', { className: 'dsh-mr-actions' },
       h('button', {
         type: 'button',
         className: 'dsh-mr-btn',
-        disabled: disabled || !dirty,
+        disabled: disabled || !dirty || !targetValid,
         onClick: () => { void save() },
       }, t('chatZhSave'))),
     notice ? h(SectionNotice, { kind: notice.kind }, notice.text) : null)
