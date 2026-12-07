@@ -80,9 +80,13 @@ jobs:
           set -e
           printf '%s\n' "$LOG"
           if [ "$STATUS" -ne 0 ]; then
-            # Only a version conflict counts as satisfied. A bare E403 is an auth
-            # failure and must stay red, so match the conflict wording precisely.
-            if printf '%s' "$LOG" | grep -qE 'EPUBLISHCONFLICT|cannot publish over the previously published versions|previously published version|That version is already published'; then
+            # Only a version conflict counts as satisfied. The registry words it
+            # differently per stage and the two seen so far are "Cannot publish
+            # over previously staged version" (E409) and "You cannot publish over
+            # the previously published versions" (E403). A bare E403 is an auth
+            # failure and stays red, so the conflict wording is matched, never the
+            # status code alone.
+            if printf '%s' "$LOG" | grep -qiE 'EPUBLISHCONFLICT|cannot publish over (the )?previously (staged|published) version|that version is already published'; then
               echo "dsh-chat-toolbox@$VERSION is already published; treating the re-run as satisfied"
               exit 0
             fi
