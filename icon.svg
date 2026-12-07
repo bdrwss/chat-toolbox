@@ -1,17 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M14 14.5V11.75C14 10.7848 14.7848 10 15.75 10H20.25C21.2152 10 22 10.7848 22 11.75V14.5" stroke="url(#ct-toolbox-handle)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="5.75" y="14" width="24.5" height="15.75" rx="3.5" fill="url(#ct-toolbox-body)" />
+  <path d="M5.75 19.75H14M22 19.75H30.25" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="1.6" stroke-linecap="round" />
+  <rect x="14" y="17.8" width="8" height="3.9" rx="1.5" fill="#FFFFFF" fill-opacity="0.96" />
   <defs>
-    <linearGradient id="ct-plate" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#5B8DEF" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#7B6CF6" stop-opacity="0.20"/>
+    <linearGradient id="ct-toolbox-handle" x1="14" y1="10" x2="22" y2="14.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#86B8F5" />
+      <stop offset="1" stop-color="#5269E1" />
     </linearGradient>
-    <linearGradient id="ct-tool" x1="8" y1="8" x2="28" y2="26" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#5B8DEF"/>
-      <stop offset="1" stop-color="#7B6CF6"/>
+    <linearGradient id="ct-toolbox-body" x1="18" y1="14" x2="18" y2="29.75" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="30" height="30" rx="9" fill="url(#ct-plate)" stroke="#7B6CF6" stroke-opacity="0.35" stroke-width="1.2"/>
-  <path d="M14 12v-1.5A2.5 2.5 0 0 1 16.5 8h3A2.5 2.5 0 0 1 22 10.5V12" stroke="url(#ct-tool)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="8" y="12" width="20" height="14" rx="3" stroke="url(#ct-tool)" stroke-width="2"/>
-  <path d="M8 17.5h20" stroke="#718096" stroke-width="1.6" stroke-linecap="round"/>
-  <rect x="16" y="15.5" width="4" height="4" rx="1" stroke="#718096" stroke-width="1.6"/>
 </svg>

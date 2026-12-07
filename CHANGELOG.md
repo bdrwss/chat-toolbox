@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.2 (2026-12-08)
+
+### Changed
+
+- **The plugin tile now looks like the built-in plugins.** The tile mark was a lavender outlined plate around a hollow toolbox with a grey latch — a look none of the shipped plugins use, so the toolbox row read as third-party next to the built-in gradient tiles. The new mark is a filled toolbox in the host's own blue family (a `#7AC2FF → #4A65E8` body, a `#86B8F5 → #5269E1` handle) with the white seam and clasp the built-in glyphs use for detail, drawn on the same 36 px grid with the same margins. The PromptCraft header mark was retuned into the same family (translucent back card, solid `#4A65E8` front card, teal sparkle) so no mark in the plugin sits outside the host palette.
+
 ## 4.0.1 (2026-12-08)
 
 Built-in slash-menu descriptions follow the current skill catalog: the two skills the old scan could never see now ship with Chinese text, and entries for skills that are no longer installed are gone.

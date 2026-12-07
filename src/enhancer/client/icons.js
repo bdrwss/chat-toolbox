@@ -214,20 +214,22 @@ export function PromptMarkIcon({ size = 16 }) {
 }
 
 /**
- * Flat plugin mark: two stacked prompt cards with a sparkle, in the same soft
- * two-tone palette as the other plugin tiles in the plugin list. The geometry
- * is identical to icon.svg, which is what the manifest exposes.
+ * Flat PromptCraft mark: two stacked prompt cards with a sparkle, in the same
+ * blue family the host ships for its own plugin tiles (a translucent back
+ * card, a solid front card, white content lines, one accent glyph). The toolbox
+ * tile mark lives in icon.svg; this one stays the prompt-card mark the
+ * PromptCraft settings header uses.
  */
 export function PromptLogoIcon({ size = 28 }) {
   return h('svg', {
     viewBox: '0 0 36 36', width: size, height: size, fill: 'none', 'aria-hidden': true,
   },
-  h('rect', { x: 6.5, y: 4.5, width: 16, height: 21, rx: 4, fill: '#AEC8F7' }),
-  h('rect', { x: 13.5, y: 10.5, width: 16.5, height: 21, rx: 4, fill: '#5B8DEF' }),
+  h('rect', { x: 6.5, y: 4.5, width: 16, height: 21, rx: 4, fill: '#7CB7FF', fillOpacity: 0.55 }),
+  h('rect', { x: 13.5, y: 10.5, width: 16.5, height: 21, rx: 4, fill: '#4A65E8' }),
   h('rect', { x: 17.5, y: 16, width: 9, height: 2.3, rx: 1.15, fill: '#FFFFFF', fillOpacity: 0.95 }),
   h('rect', { x: 17.5, y: 20.4, width: 6.2, height: 2.3, rx: 1.15, fill: '#FFFFFF', fillOpacity: 0.75 }),
   h('path', {
     d: 'M26.4 7.4c.5 2.66 1.64 3.8 4.3 4.3-2.66.5-3.8 1.64-4.3 4.3-.5-2.66-1.64-3.8-4.3-4.3 2.66-.5 3.8-1.64 4.3-4.3Z',
-    fill: '#3D7BEA',
+    fill: '#45D9E7',
   }))
 }
