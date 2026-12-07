@@ -115,7 +115,7 @@ test('mergeSlashDict layers string overrides over the defaults without mutating 
   assert.equal(merged.bad, undefined)
   assert.equal(merged[''], undefined)
   assert.equal(merged.empty, undefined)
-  assert.equal(merged['skill:dsh-doc'], SLASH_ZH_DEFAULTS['skill:dsh-doc'])
+  assert.equal(merged['skill:find-skills'], SLASH_ZH_DEFAULTS['skill:find-skills'])
   assert.equal(SLASH_ZH_DEFAULTS['skill:office'], '创建或编辑 Office 文件；检查 Office 文件与 PDF；渲染、转换或重算前加载。')
   assert.deepEqual(mergeSlashDict(null), { ...SLASH_ZH_DEFAULTS })
 })
@@ -123,6 +123,10 @@ test('mergeSlashDict layers string overrides over the defaults without mutating 
 test('the built-in dictionary covers the shipped skill catalog with Chinese display text', () => {
   const entries = Object.entries(SLASH_ZH_DEFAULTS)
   assert.ok(entries.length >= 25)
+  // Skills the scan used to miss now ship with display text, so they never render English.
+  for (const name of ['find-skills', 'firecrawl-build']) {
+    assert.equal(typeof SLASH_ZH_DEFAULTS[`skill:${name}`], 'string', `${name} needs a built-in entry`)
+  }
   for (const [key, value] of entries) {
     assert.ok(key.startsWith('skill:'), `unexpected key ${key}`)
     assert.equal(typeof value, 'string')
@@ -234,8 +238,8 @@ test('mountSlashZhGuard handles command rows, aliases, user-only markers, and ot
   const contributionAlias = fakeSpan('file')
   const contributionRow = fakeRow('dsh-slash-option-command-1', [contributionLabel, contributionAlias])
 
-  const skillName = fakeSpan('dsh-doc')
-  const skillDesc = fakeSpan('仅用户 · Use when a task needs facts about DSH itself.')
+  const skillName = fakeSpan('find-skills')
+  const skillDesc = fakeSpan('仅用户 · Helps users discover and install agent skills')
   const skillRow = fakeRow('dsh-slash-option-skill-0', [skillName, skillDesc])
 
   const fileName = fakeSpan('src')
@@ -252,11 +256,11 @@ test('mountSlashZhGuard handles command rows, aliases, user-only markers, and ot
     assert.equal(label.textContent, '我的命令', 'the localized label stays untouched')
     assert.equal(contributionAlias.textContent, 'file', 'an alias without description is never touched')
     assert.equal(contributionLabel.textContent, '文件')
-    assert.equal(skillDesc.textContent, `仅用户 · ${SLASH_ZH_DEFAULTS['skill:dsh-doc']}`)
+    assert.equal(skillDesc.textContent, `仅用户 · ${SLASH_ZH_DEFAULTS['skill:find-skills']}`)
     assert.equal(fileDesc.textContent, 'A directory.', '@ reference sources are out of scope')
     dispose()
     assert.equal(commandDesc.textContent, 'Does something useful.')
-    assert.equal(skillDesc.textContent, '仅用户 · Use when a task needs facts about DSH itself.')
+    assert.equal(skillDesc.textContent, '仅用户 · Helps users discover and install agent skills')
   } finally {
     dom.restore()
   }

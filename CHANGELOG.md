@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.0.1 (2026-12-08)
+
+Built-in slash-menu descriptions follow the current skill catalog: the two skills the old scan could never see now ship with Chinese text, and entries for skills that are no longer installed are gone.
+
+### Added
+
+- **`find-skills` and `firecrawl-build` are in the built-in dictionary.** These are the two skill rows that still rendered in English after the 4.0.0 scan fix: the scan now finds them, but a fresh install starts from the built-in dictionary, and neither had an entry. They now show Chinese on first run without pressing `翻译`.
+
+### Changed
+
+- **`dsh-badge` and `dsh-doc` were dropped from the built-in dictionary.** Neither skill exists in the shipped catalog any more; a stale entry only kept the dictionary from matching what the menu actually lists.
+
 ## 4.0.0 (2026-12-08)
 
 A breaking identity change — the package is published on npm as `dsh-chat-toolbox` — plus the slash scan now reads the skill catalog the `/` menu shows.
