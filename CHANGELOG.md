@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.4 (2026-12-08)
+
+The 4.0.3 guard only caught a re-run when the registry CDN had already caught up; this one catches it at the publish itself.
+
+### Fixed
+
+- **A re-run is satisfied by the publish outcome, not only by a pre-check.** 4.0.3 asked `npm view` first and skipped when the version was already there. A re-run of `v4.0.3` minutes after its first run still died with `E409 That version is already published`, because the registry read is served through a CDN that had not picked the version up yet. The publish result is inspected too: a version conflict (E409, `EPUBLISHCONFLICT`, or the "cannot publish over the previously published versions" wording) counts as satisfied, while `E401`, a bare `E403`, and network errors keep the job red so an auth regression is never swallowed.
+
 ## 4.0.3 (2026-12-08)
 
 Re-running a release no longer fails on work the earlier run already finished.
