@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0 (2026-12-07)
+
 ### Added
 
 - **`@local/prompt-enhancer` (PromptCraft) merged into this package.** The two plugins are now one npm package with one `cordis.patch.yml` Loader row (`chat-toolbox`), so a single install and a single configuration form drive all five features. `index.js` still has one Host plugin default export (`ChatToolboxService`) but provides two Cordis services in the same fiber — `chatToolbox` and `promptEnhancer`, the second constructed inside the toolbox constructor and living in `src/enhancer/service.js` — and `src/host/manifest.js` is one Host manifest declaring both, because the Typert registry accepts exactly one contribution per package + face. `remote.js` is one merged Remote contract for `@local/chat-toolbox` with 12 endpoints: the nine `chatToolbox/*` ones plus `promptEnhancer/enhance`, `promptEnhancer/preview`, and `promptEnhancer/listModels`. `client.js` is one browser bundle, built from `src/client.js`, that mounts both halves: the recall UI (chat rows, pending dock, header buttons, toast), the sparkle button in `conversation.input.right`, the PromptCraft settings section, and its right-click "configure prompt" menu.
