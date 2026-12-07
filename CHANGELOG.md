@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.6 (2026-12-08)
+
+### Fixed
+
+- **A publish only counts once the registry serves it.** npm prints its success line and exits 0 for a publish that is merely queued, and that queue can fail afterwards without any further signal: 4.0.5 was reported as published by the workflow while the registry kept answering `404` for it, and the 4.0.5 re-run guard then read the resulting `E409 Cannot publish over previously staged version` as "already published" and went green — hiding the failure instead of reporting it. The step now proves the outcome: it accepts success only when the version document is readable and names the version, retrying across a CDN miss, and it fails the job when `npm publish` exits 0 but the version never becomes readable. A version conflict is no longer accepted as evidence of anything.
+
 ## 4.0.5 (2026-12-08)
 
 ### Fixed
