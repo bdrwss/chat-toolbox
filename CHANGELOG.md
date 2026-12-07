@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.7 (2026-12-08)
+
+### Fixed
+
+- **The publish check probes the tarball.** 4.0.6 accepted a publish once the version document was readable, but that document appears seconds before its tarball does, so a healthy 4.0.6 publish was still reported as unserved. The check now requires the tarball the packument lists to answer a ranged `GET` — a `HEAD` is answered `404` by the CDN even for a tarball it serves, which would turn a good release red. Verified against the live registry: 4.0.2 and 4.0.5 read published, 9.9.9 and the `4.0.44`-style prefix trap read not published.
+
 ## 4.0.6 (2026-12-08)
 
 ### Fixed
