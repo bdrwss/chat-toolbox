@@ -213,19 +213,20 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   markRemote(instance, 'uiOptions')
   markRemote(instance, 'scanSlash')
   markRemote(instance, 'translateSlash')
+  markRemote(instance, 'translateChat')
   markRemote(instance, 'saveSlashOverrides')
 
   const descriptor = ChatToolboxService.prototype['@deepseek-ai/dsh-typert-protocol/remote-methods']
   assert.equal(descriptor.version, 1)
   assert.deepEqual(
     descriptor.methods.map(m => m.method).sort(),
-    ['archiveChild', 'finalizeArchive', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateSlash', 'uiOptions', 'undoRecall'],
+    ['archiveChild', 'finalizeArchive', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateChat', 'translateSlash', 'uiOptions', 'undoRecall'],
   )
 
   const manifest = createHostManifest()
   assert.equal(manifest.package, '@local/chat-toolbox')
   assert.equal(manifest.face, 'host')
-  assert.equal(manifest.invocations.length, 8)
+  assert.equal(manifest.invocations.length, 9)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
@@ -234,6 +235,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
       'chatToolbox/recall',
       'chatToolbox/saveSlashOverrides',
       'chatToolbox/scanSlash',
+      'chatToolbox/translateChat',
       'chatToolbox/translateSlash',
       'chatToolbox/uiOptions',
       'chatToolbox/undoRecall',
@@ -247,7 +249,16 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
     sidebarActivityBar: true,
     slashMenuZh: false,
     slashZhOverrides: { 'skill:office': '中文说明' },
+    chatZh: true,
+    chatZhMode: 'bilingual',
+    chatZhTarget: 'zh-CN',
+    chatZhDict: { 'runtime-context': '运行时上下文' },
   }))
+  assert.ok(uiOptionsResult.parse({
+    sidebarActivityBar: true,
+    slashMenuZh: false,
+    slashZhOverrides: {},
+  }), 'the chat fields stay optional for older clients')
 
   // Drift guard: every Remote method must have a manifest member and its result
   // typeSymbol declared in manifest types, so schema/manifest/client cannot diverge.
@@ -351,6 +362,105 @@ test('translateSlash uses the translator service and rejects when unavailable', 
   }
 })
 
+test('uiOptions reports the conversation Chinese layer and reads its user dictionary', async () => {
+  const host = await createMockHost()
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-chat-zh-'))
+  const file = join(dir, 'chat-zh.json')
+  host.service.chatZhDictPath = file
+  try {
+    const initial = await host.service.uiOptions()
+    assert.equal(initial.chatZh, true, 'the conversation layer is on by default')
+    assert.equal(initial.chatZhMode, 'bilingual')
+    assert.equal(initial.chatZhTarget, 'zh-CN')
+    assert.deepEqual(initial.chatZhDict, {}, 'a missing dictionary file yields {}')
+
+    host.service.config = { chatZh: { get: () => false }, chatZhMode: { get: () => 'zh' }, chatZhTarget: { get: () => 'zh-TW' } }
+    const toggled = await host.service.uiOptions()
+    assert.equal(toggled.chatZh, false)
+    assert.equal(toggled.chatZhMode, 'zh')
+    assert.equal(toggled.chatZhTarget, 'zh-TW')
+    host.service.config = { chatZhMode: 'nonsense', chatZhTarget: '  ' }
+    const invalid = await host.service.uiOptions()
+    assert.equal(invalid.chatZhMode, 'bilingual', 'an unknown mode falls back')
+    assert.equal(invalid.chatZhTarget, 'zh-CN', 'a blank target falls back')
+    host.service.config = {}
+
+    await writeFile(file, JSON.stringify({ 'runtime-context': '运行时上下文', bad: 42, '': 'empty key', empty: '' }))
+    assert.deepEqual((await host.service.uiOptions()).chatZhDict, { 'runtime-context': '运行时上下文' })
+    await writeFile(file, JSON.stringify({ 'desk-figurine': '桌面手办' }))
+    utimesSync(file, new Date(), new Date(Date.now() + 1000))
+    assert.deepEqual((await host.service.uiOptions()).chatZhDict, { 'desk-figurine': '桌面手办' }, 'mtime changes refresh the cache')
+    await writeFile(file, '{not json')
+    utimesSync(file, new Date(), new Date(Date.now() + 2000))
+    assert.deepEqual((await host.service.uiOptions()).chatZhDict, {}, 'a malformed file falls back to {}')
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('translateChat translates each fragment and isolates per-item failures', async () => {
+  const host = await createMockHost()
+  try {
+    await assert.rejects(
+      () => host.service.translateChat({ texts: ['Let me check the files.'] }),
+      /not available/,
+    )
+    host.ctx.provide('translator')
+    host.ctx.translator = {
+      resolve: spec => spec,
+      translate: async (spec) => {
+        if (spec.text.includes('timeout')) {
+          const error = new Error('timed out')
+          error.code = 'TRANSLATION_TIMEOUT'
+          throw error
+        }
+        if (spec.text.includes('offline')) {
+          const error = new Error('no provider')
+          error.code = 'TRANSLATION_UNAVAILABLE'
+          throw error
+        }
+        return `中文:${spec.text}`
+      },
+    }
+    const res = await host.service.translateChat({
+      texts: ['Let me check the files.', 'timeout here', 'offline here'],
+    })
+    assert.deepEqual(res.translations, [
+      { text: 'Let me check the files.', zh: '中文:Let me check the files.' },
+      { text: 'timeout here', zh: null, error: 'timeout' },
+      { text: 'offline here', zh: null, error: 'unavailable' },
+    ])
+    assert.equal(res.skipped, 0)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('translateChat caps the batch, skips long and duplicate fragments, and honours the configured target', async () => {
+  const host = await createMockHost()
+  const targets = []
+  try {
+    host.ctx.provide('translator')
+    host.ctx.translator = {
+      resolve: (spec) => { targets.push(spec.targetLanguage); return spec },
+      translate: async spec => `中文:${spec.text}`,
+    }
+    host.service.config = { chatZhTarget: { get: () => 'zh-TW' } }
+    const texts = Array.from({ length: 23 }, (_, i) => `Sentence number ${i}.`)
+    const res = await host.service.translateChat({ texts: [...texts, texts[0], 'x'.repeat(1300)] })
+    assert.equal(res.translations.length, 20, 'at most 20 fragments per batch')
+    assert.equal(res.skipped, 5, 'the rest plus the over-long fragment are reported as skipped')
+    assert.equal(targets[0], 'zh-TW', 'the configured target is the default')
+
+    const explicit = await host.service.translateChat({ texts: ['Explicit target'], target: 'zh-HK' })
+    assert.equal(explicit.translations[0].zh, '中文:Explicit target')
+    assert.equal(targets[targets.length - 1], 'zh-HK')
+  } finally {
+    await host.dispose()
+  }
+})
+
 test('saveSlashOverrides merges and persists the dictionary', async () => {
   const host = await createMockHost()
   const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-slash-save-'))
@@ -371,7 +481,7 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 8), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 9), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

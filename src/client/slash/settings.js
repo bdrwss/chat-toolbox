@@ -85,6 +85,18 @@ function SectionNotice({ kind, children }) {
 }
 
 /**
+ * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a
+ * `{ value }` frame, or the bare value. A rejected answer (or no answer) reads
+ * `undefined`, so the callers below only branch on "did we get data".
+ * @param {unknown} response
+ */
+function answerValue(response) {
+  if (response === null || typeof response !== 'object') return undefined
+  if ('ok' in response) return response.ok === true ? response.value : undefined
+  return 'value' in response ? response.value : response
+}
+
+/**
  * The dictionary sub-block rendered under the slashMenuZh toggle.
  * @param props - `slashTools` RPC face and the page translator `t`.
  */
@@ -101,17 +113,17 @@ export function SlashDictionarySection({ slashTools, t }) {
     setNotice(undefined)
     try {
       const sessionId = slashTools.sessionId()
-      let response = await slashTools.scan(sessionId).catch(() => null)
-      if (!response?.ok) {
+      let scanned = answerValue(await slashTools.scan(sessionId).catch(() => null))
+      if (scanned === undefined) {
         // One quick retry for the post-restart reconnect window.
         await new Promise(resolve => setTimeout(resolve, 800))
-        response = await slashTools.scan(sessionId).catch(() => null)
+        scanned = answerValue(await slashTools.scan(sessionId).catch(() => null))
       }
-      if (!response?.ok) throw new Error('scan rejected')
+      if (scanned === undefined) throw new Error('scan rejected')
       // scanSlash carries the persisted dictionary; reconcile over the same proven RPC
       // so the scan judges against saved translations, not a stale in-memory default.
-      setSlashLive(getSlashLive().enabled, mergeSlashDict(response.value?.overrides ?? {}))
-      const rows = response.value?.rows ?? []
+      setSlashLive(getSlashLive().enabled, mergeSlashDict(scanned.overrides ?? {}))
+      const rows = scanned.rows ?? []
       const dict = getSlashLive().dict
       const pending = rows.filter(row =>
         !(row.source === 'command' && isBuiltinCommand(row.name))
@@ -130,18 +142,18 @@ export function SlashDictionarySection({ slashTools, t }) {
     setBusyTranslate(true)
     setNotice(undefined)
     try {
-      const response = await slashTools.translate(pendingRows)
-      if (!response?.ok) throw new Error('translate rejected')
+      const translated = answerValue(await slashTools.translate(pendingRows))
+      if (translated === undefined) throw new Error('translate rejected')
       const entries = {}
-      for (const tr of response.value?.translations ?? []) {
+      for (const tr of translated.translations ?? []) {
         if (typeof tr?.zh === 'string' && tr.zh !== '') entries[`${tr.source}:${tr.name}`] = tr.zh
       }
-      const saved = await slashTools.save(entries)
-      if (!saved?.ok) throw new Error('save rejected')
-      setSlashLive(getSlashLive().enabled, mergeSlashDict(saved.value?.overrides ?? {}))
+      const saved = answerValue(await slashTools.save(entries))
+      if (saved === undefined) throw new Error('save rejected')
+      setSlashLive(getSlashLive().enabled, mergeSlashDict(saved.overrides ?? {}))
       setPendingRows([])
       const count = Object.keys(entries).length
-      const skipped = response.value?.skipped ?? 0
+      const skipped = translated.skipped ?? 0
       setNotice({
         kind: 'status',
         text: skipped > 0

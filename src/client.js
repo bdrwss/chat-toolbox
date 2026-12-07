@@ -7,6 +7,7 @@ import { SIDEBAR_ACTIVITY_BAR_STYLES } from './client/styles/activity-bar.js'
 import { RecallableUserNodeView } from './client/components/message-node.js'
 import { PendingSteeringDock } from './client/components/pending-dock.js'
 import { HeaderQuickRecallButton } from './client/components/header-recall.js'
+import { ChatZhToggleButton } from './client/components/zh-toggle.js'
 import { RecallToastOverlay, buildToastCopy } from './client/components/toast-overlay.js'
 import {
   mountSidebarSnapGuard,
@@ -14,6 +15,8 @@ import {
   mountActivityBarTitles,
   mountFootActionTooltipPlacement,
 } from './client/guards.js'
+import { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY } from './client/panel-menu.js'
+import { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD } from './client/panel-pins.js'
 import { mountStylesheet } from './client/stylesheet.js'
 import {
   SLASH_ZH_DEFAULTS,
@@ -25,6 +28,28 @@ import {
   setSlashLive,
   isBuiltinCommand,
 } from './client/slash-zh.js'
+import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './client/zh/dict.js'
+import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './client/zh/classify.js'
+import { createChatZhQueue, translationErrorCode } from './client/zh/queue.js'
+import { mountChatZhGuard } from './client/zh/guard.js'
+import { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS } from './client/zh/render.js'
+import {
+  addChatZhRefreshHook,
+  getChatZhLive,
+  nextChatZhState,
+  setChatZhConfigWriter,
+  setChatZhLive,
+  subscribeChatZh,
+  writeChatZhConfig,
+} from './client/zh/live.js'
+import { CHAT_ZH_STYLES } from './client/styles/chat-zh.js'
+import {
+  CHAT_ZH_SETTINGS_KEYS,
+  ChatZhSection,
+  chatZhConfigOf,
+  chatZhSettingsEn,
+  chatZhSettingsZh,
+} from './client/zh/settings.js'
 
 const NS = 'chat-toolbox'
 const UI_OPTIONS_POLL_MS = 15000
@@ -40,7 +65,82 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
+export { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY }
+export { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD }
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
+export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
+export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
+export { createChatZhQueue, translationErrorCode }
+export { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS }
+export { CHAT_ZH_STYLES }
+export { mountChatZhGuard }
+export { getChatZhLive, setChatZhLive, subscribeChatZh, nextChatZhState, addChatZhRefreshHook, setChatZhConfigWriter, writeChatZhConfig }
+export { ChatZhToggleButton }
+export { CHAT_ZH_SETTINGS_KEYS, ChatZhSection, chatZhConfigOf, chatZhSettingsZh, chatZhSettingsEn }
+export { remoteValueOf, uiOptionsAnswerOf, normalizeUiOptions }
+
+/** Options every tool starts from when the Host has not answered yet. */
+const UI_OPTIONS_DEFAULTS = Object.freeze({
+  sidebarActivityBar: true,
+  slashMenuZh: true,
+  slashZhOverrides: {},
+  chatZh: true,
+  chatZhMode: 'bilingual',
+  chatZhTarget: 'zh-CN',
+  chatZhDict: {},
+})
+
+/**
+ * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a
+ * `{ value }` frame, or the bare value. Every answer-reading call site goes through
+ * this, so a protocol detail cannot silently turn a good answer into "rejected".
+ *
+ * @param {unknown} response
+ * @returns {any}
+ */
+function remoteValueOf(response) {
+  if (response === null || typeof response !== 'object') return undefined
+  if ('ok' in response) return response.ok === true ? response.value : undefined
+  return 'value' in response ? response.value : response
+}
+
+/**
+ * Normalize one `uiOptions` answer.
+ *
+ * Reading only `response.ok` is how the conversation Chinese layer stayed on its
+ * `bilingual` default while a saved `zh` mode sat in the config: the poll treated
+ * every bare answer as a rejection and never applied the Host's mode.
+ *
+ * @param {unknown} response
+ * @returns {{ value?: object, error?: string } | null}
+ */
+function uiOptionsAnswerOf(response) {
+  if (response === null || typeof response !== 'object') return null
+  if ('ok' in response && response.ok === false) {
+    const error = response.error
+    return { error: String(error?.code ?? error?.message ?? 'rejected') }
+  }
+  const value = remoteValueOf(response)
+  if (value === null || typeof value !== 'object') return null
+  const looksLikeOptions = Object.keys(UI_OPTIONS_DEFAULTS).some(key => key in value)
+  return looksLikeOptions ? { value } : null
+}
+
+/** Shape one Host answer into the tracked options object. */
+function normalizeUiOptions(value) {
+  const overrides = value?.slashZhOverrides
+  const chatDict = value?.chatZhDict
+  const target = value?.chatZhTarget
+  return {
+    sidebarActivityBar: value?.sidebarActivityBar !== false,
+    slashMenuZh: value?.slashMenuZh !== false,
+    slashZhOverrides: overrides && typeof overrides === 'object' ? overrides : {},
+    chatZh: value?.chatZh !== false,
+    chatZhMode: value?.chatZhMode === 'zh' ? 'zh' : 'bilingual',
+    chatZhTarget: typeof target === 'string' && target.trim() !== '' ? target.trim() : 'zh-CN',
+    chatZhDict: chatDict && typeof chatDict === 'object' ? chatDict : {},
+  }
+}
 
 /**
  * Track the Host's live UI options by polling the `uiOptions` Remote endpoint.
@@ -49,37 +149,67 @@ export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict,
  * settings page within seconds. Both tools are ON until the Host says otherwise,
  * so there is no flash on startup. `applyOptions` runs whenever the serialized
  * options change (toggle flips or description-override edits).
+ *
+ * Two failure modes are contained here instead of taking the whole poll down:
+ * an answer that is not shaped like an envelope (see `uiOptionsAnswerOf`), and an
+ * `applyOptions` step that throws — the timer is rescheduled either way, so one
+ * bad mount cannot freeze every toggle for the rest of the session.
+ *
+ * @param {{ uiOptions: (request: object, signal: AbortSignal | undefined) => Promise<unknown> }} remote
+ * @param {(value: object) => void} applyOptions
+ * @param {(payload: object) => void} [report] diagnostic sink
  */
-function createUiOptionsTracker(remote, applyOptions) {
+function createUiOptionsTracker(remote, applyOptions, report) {
   let disposed = false
   let currentKey = null
   let lastValue = null
   let settled = false
   let timer = null
+  let reportedError = null
+  const note = (payload) => {
+    if (typeof report !== 'function') return
+    try { report(payload) } catch { /* diagnostics only */ }
+  }
+  const apply = (value) => {
+    try {
+      applyOptions(value)
+    } catch (error) {
+      // Keep polling: the answer was fine, one apply step was not.
+      note({ event: 'apply-failed', error: String(error?.message ?? error) })
+      try { console.warn(`chat-toolbox: applying ui options failed: ${error?.message ?? error}`) } catch { /* no console */ }
+    }
+  }
   const poll = async () => {
     if (disposed) return
     // On a transient RPC failure keep the last known good state rather than
     // resetting to the on-by-default guess, which would flip a saved-off tool back on.
-    let value = lastValue ?? { sidebarActivityBar: true, slashMenuZh: true, slashZhOverrides: {} }
+    let value = lastValue ?? { ...UI_OPTIONS_DEFAULTS }
     try {
-      const response = await remote.uiOptions({}, undefined)
-      if (response?.ok === true) {
-        const overrides = response.value?.slashZhOverrides
-        value = {
-          sidebarActivityBar: response.value?.sidebarActivityBar !== false,
-          slashMenuZh: response.value?.slashMenuZh !== false,
-          slashZhOverrides: overrides && typeof overrides === 'object' ? overrides : {},
-        }
+      const answer = uiOptionsAnswerOf(await remote.uiOptions({}, undefined))
+      if (answer?.value !== undefined) {
+        value = normalizeUiOptions(answer.value)
         lastValue = value
         settled = true
+        if (reportedError !== null) {
+          reportedError = null
+          note({ event: 'ui-options', ok: true })
+        }
+      } else if (answer?.error !== undefined && reportedError !== answer.error) {
+        reportedError = answer.error
+        note({ event: 'ui-options', ok: false, error: answer.error })
       }
-    } catch {
-      // Keep the last known state on transient RPC failures.
+    } catch (error) {
+      const code = String(error?.code ?? error?.message ?? error)
+      if (reportedError !== code) {
+        reportedError = code
+        note({ event: 'ui-options', ok: false, error: code })
+      }
     }
     const key = JSON.stringify(value)
     if (key !== currentKey) {
       currentKey = key
-      applyOptions(value)
+      note({ event: 'ui-options-apply', key })
+      apply(value)
     }
     // Right after a restart the first poll can land in the reconnect / Host-ready
     // window and fail; retry quickly until the first success so saved overrides are
@@ -125,11 +255,32 @@ export async function apply(ctx) {
         barDisposers.push(() => { style.remove() })
       }
 
+      // Right-click menu on the sidebar's global panel launchers (插件 / Bots / …).
+      // The single item drives the host's own unpin control, so the panel pin
+      // list, the focus handoff and the launcher's removal stay native. Optional:
+      // DSH builds without the shared context-menu service keep the default menu.
+      child.inject(['contextMenus'], (menuCtx) => {
+        // Keyed icon occupant for the item's left edge: the same filled pushpin
+        // glyph the launcher row's unpin control draws.
+        menuCtx.effect(() => registerPanelMenuIcons(child.slots), 'chat-toolbox: panel menu icon')
+        menuCtx.effect(
+          () => mountPanelContextMenu({ contextMenus: menuCtx.contextMenus, t: child.locale.bind(NS) }),
+          'chat-toolbox: panel context menu',
+        )
+      })
+
       // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
       // live toggle. The Host poll reconciles the toggle; the settings page also sets
       // it on a successful save so flipping the switch reacts immediately. Disabling
       // restores the original descriptions at once.
       child.effect(() => mountSlashZhGuard(), 'chat-toolbox: slash-menu zh guard')
+
+      // Conversation-area Chinese layer: same shape, anchored on the chat rows'
+      // semantic data attributes instead of the slash menu. Fixed identifiers resolve
+      // locally; prose goes through the Host's translator Remote.
+      child.effect(() => mountChatZhGuard({
+        translate: (texts, signal) => child.remote.chatToolbox.translateChat({ texts }, signal),
+      }), 'chat-toolbox: chat zh guard')
 
       // Restore the persisted dictionary over the scanSlash RPC (port-independent, and
       // the same call the Scan button uses) so a restart shows saved translations at
@@ -139,9 +290,10 @@ export async function apply(ctx) {
         let cancelled = false
         void (async () => {
           try {
-            const response = await child.remote.chatToolbox.scanSlash({}, undefined)
-            if (!cancelled && response?.ok === true) {
-              setSlashLive(getSlashLive().enabled, mergeSlashDict(response.value?.overrides ?? {}))
+            const restored = await child.remote.chatToolbox.scanSlash({}, undefined)
+            const overrides = remoteValueOf(restored)?.overrides
+            if (!cancelled && overrides && typeof overrides === 'object') {
+              setSlashLive(getSlashLive().enabled, mergeSlashDict(overrides))
             }
           } catch { /* Host not ready yet; the options poll and Scan reconcile later */ }
         })()
@@ -149,19 +301,42 @@ export async function apply(ctx) {
       }, 'chat-toolbox: slash dictionary restore')
 
       const applyOptions = (value) => {
-        applyActivityBar(value.sidebarActivityBar !== false)
+        // Chat Chinese first: it is the smallest step and must not be lost when a
+        // sidebar mount throws on an unfamiliar DOM.
+        try {
+          setChatZhLive({
+            enabled: value.chatZh !== false,
+            mode: value.chatZhMode,
+            target: value.chatZhTarget,
+            dict: mergeChatZhDict(value.chatZhDict ?? {}),
+          })
+        } catch (error) {
+          console.warn(`chat-toolbox: chat zh state failed: ${error?.message ?? error}`)
+        }
         // Toggle always follows the Host; an empty overrides read-back keeps the
         // dictionary already restored from scanSlash rather than erasing it.
-        const overrides = Object.keys(value.slashZhOverrides).length > 0
-          ? mergeSlashDict(value.slashZhOverrides)
-          : getSlashLive().dict
-        setSlashLive(value.slashMenuZh !== false, overrides)
+        try {
+          const overrides = Object.keys(value.slashZhOverrides).length > 0
+            ? mergeSlashDict(value.slashZhOverrides)
+            : getSlashLive().dict
+          setSlashLive(value.slashMenuZh !== false, overrides)
+        } catch (error) {
+          console.warn(`chat-toolbox: slash zh state failed: ${error?.message ?? error}`)
+        }
+        applyActivityBar(value.sidebarActivityBar !== false)
       }
       child.effect(() => createUiOptionsTracker(
         {
           uiOptions: (request, signal) => child.remote.chatToolbox.uiOptions(request, signal),
         },
         applyOptions,
+        // Diagnostics ride the Host's translateChat probe channel, which already
+        // writes %USERPROFILE%\.dsh\chat-toolbox\translate-chat.log.
+        (payload) => {
+          void child.remote.chatToolbox
+            .translateChat({ texts: [`\u0001probe:${JSON.stringify(payload)}`] }, undefined)
+            .catch?.(() => {})
+        },
       ), 'chat-toolbox: ui options tracker')
       child.effect(() => () => {
         for (const dispose of barDisposers.splice(0)) {
@@ -183,11 +358,60 @@ export async function apply(ctx) {
       })
       child.effect(() => () => { controller.dispose() }, 'chat-toolbox: controller lifecycle')
 
-      // Retention settings page; optional so recall keeps working on DSH builds without config forms.
+      // Settings page and launcher pin persistence; both optional so recall keeps
+      // working on DSH builds without configuration forms.
       child.inject(['configForms'], (settingsCtx) => {
+        let form = null
         try {
-          const form = settingsCtx.configForms.get('chat-toolbox')
-          if (form) registerRetentionSettings(child, form)
+          form = settingsCtx.configForms.get('chat-toolbox') ?? null
+        } catch (error) {
+          console.warn(`chat-toolbox: settings page unavailable: ${error?.message ?? error}`)
+        }
+        if (!form) return
+        // The header toggle persists the same two fields the settings page edits.
+        settingsCtx.effect(() => {
+          setChatZhConfigWriter(patch => form.mutate([
+            { op: 'set', path: ['chatZh'], value: patch?.chatZh !== false },
+            { op: 'set', path: ['chatZhMode'], value: patch?.chatZhMode === 'zh' ? 'zh' : 'bilingual' },
+          ]))
+          return () => setChatZhConfigWriter(null)
+        }, 'chat-toolbox: chat zh config writer')
+        // Second authority for the Chinese-layer fields: the persisted config the
+        // settings page edits. The poll is the first authority, but a saved mode must
+        // also show up when the poll's answer does not arrive (or arrives without the
+        // mode), which is precisely the "已存 仅中文、仍显示原文+中文" case.
+        settingsCtx.effect(() => {
+          let lastKey = ''
+          const sync = () => {
+            let stored
+            try {
+              const snapshot = form.getSnapshot()
+              if (snapshot?.value === undefined || snapshot?.value === null || typeof snapshot.value !== 'object') return
+              stored = chatZhConfigOf(snapshot.value)
+            } catch { return }
+            const key = `${stored.enabled}|${stored.mode}|${stored.target}`
+            if (key === lastKey) return
+            lastKey = key
+            const live = getChatZhLive()
+            if (stored.enabled === live.enabled && stored.mode === live.mode && stored.target === live.target) return
+            setChatZhLive({ enabled: stored.enabled, mode: stored.mode, target: stored.target })
+          }
+          let unsubscribe = () => {}
+          try {
+            const dispose = form.subscribe(sync)
+            if (typeof dispose === 'function') unsubscribe = dispose
+          } catch { /* no subscription: the one shot below still applies the saved mode */ }
+          sync()
+          return () => {
+            try { unsubscribe() } catch { /* ignore dispose errors */ }
+          }
+        }, 'chat-toolbox: chat zh config sync')
+        // The host keeps its panel pin list in memory, so a restart re-pins every
+        // launcher. The plugin's own `panelPins` field remembers the user's choice
+        // and replays it through the host's own unpin controls on the next start.
+        settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
+        try {
+          registerRetentionSettings(child, form)
         } catch (error) {
           console.warn(`chat-toolbox: settings page unavailable: ${error?.message ?? error}`)
         }
@@ -253,6 +477,16 @@ export async function apply(ctx) {
         locale: NS,
         inject: () => baseInject,
       }, HeaderQuickRecallButton))
+
+      // 3b. Session header three-state toggle for the conversation Chinese layer
+      // (双语 → 仅中文 → 关). Same slot, order 45, so the recall button stays first.
+      child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
+        name: 'conversation.session.header.utilities',
+        id: 'chat-toolbox-chat-zh',
+        order: 45,
+        locale: NS,
+        inject: () => ({}),
+      }, ChatZhToggleButton))
 
       // 4. Cross-session Undo & status toast in shell.overlay.
       child.slots.inject('shell.overlay', () => child.slots.register({

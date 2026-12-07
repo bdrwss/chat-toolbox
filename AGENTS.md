@@ -79,6 +79,28 @@ A red CI run blocks a release: fix the cause rather than skipping the check.
 - Shared RPC contract: `remote.js`, `src/vendor/typert-remote-info.js`
 - Settings page: `src/settings-page.js`
 
+## Local knowledge graph
+
+`graphify-out/` is a git-ignored knowledge graph of this checkout (`/graphify`). Two
+kinds of cross-layer link exist in the text but not in an AST, so graphify misses
+them and the docs drift into their own components: a backticked repo path in prose
+(`src/file-snapshots.js`) and a script call in a workflow (`run: pnpm run check`).
+`scripts/graphify-literal-edges.mjs` re-attaches both as `references` edges with
+EXTRACTED confidence — the evidence is the literal text, nothing is inferred.
+
+```
+npm run graphify:edges        # emit graphify-out/literal-edges.json (read-only)
+npm run graphify:edges:apply  # merge, re-cluster, rebuild GRAPH_REPORT.md + graph.html
+```
+
+Re-run `--apply` after every graphify `--update` or full rebuild: a re-extraction
+replaces the doc-side node set and drops these edges with it. The script is
+idempotent (a second run adds nothing) and selects edge owners deterministically
+from the text and node ids, so a strip/apply cycle reproduces the same edges. It
+is not part of the plugin runtime, is not listed in `files`, and no test depends
+on it. `graphify cluster-only` may rename a community when re-clustering changes
+the community count; `graphify label` refreshes the curated names if that happens.
+
 ## Runtime data
 
 Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. Never commit it, and never point tests at that path — tests use temporary directories.

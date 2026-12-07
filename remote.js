@@ -74,6 +74,10 @@ const uiOptionsResultSchema = () => (uiOptionsResultSchemaValue ??= z.object({
   sidebarActivityBar: z.boolean(),
   slashMenuZh: z.boolean(),
   slashZhOverrides: z.record(z.string(), z.string()),
+  chatZh: z.boolean().optional(),
+  chatZhMode: z.enum(['bilingual', 'zh']).optional(),
+  chatZhTarget: z.string().optional(),
+  chatZhDict: z.record(z.string(), z.string()).optional(),
 }))
 
 const recallRequestJsonSchema = additionalProperties => ({
@@ -166,6 +170,10 @@ const uiOptionsResultJsonSchema = {
     sidebarActivityBar: { type: 'boolean' },
     slashMenuZh: { type: 'boolean' },
     slashZhOverrides: { type: 'object', additionalProperties: { type: 'string' } },
+    chatZh: { type: 'boolean' },
+    chatZhMode: { type: 'string', enum: ['bilingual', 'zh'] },
+    chatZhTarget: { type: 'string' },
+    chatZhDict: { type: 'object', additionalProperties: { type: 'string' } },
   },
   required: ['sidebarActivityBar', 'slashMenuZh', 'slashZhOverrides'],
   additionalProperties: true,
@@ -192,6 +200,8 @@ let scanSlashRequestSchemaValue
 let scanSlashResultSchemaValue
 let translateSlashRequestSchemaValue
 let translateSlashResultSchemaValue
+let translateChatRequestSchemaValue
+let translateChatResultSchemaValue
 let saveSlashOverridesRequestSchemaValue
 let saveSlashOverridesResultSchemaValue
 
@@ -203,6 +213,20 @@ const scanSlashResultSchema = () => (scanSlashResultSchemaValue ??= z.object({
 const translateSlashRequestSchema = () => (translateSlashRequestSchemaValue ??= z.object({ items: z.array(z.object(slashRowFields())) }))
 const translateSlashResultSchema = () => (translateSlashResultSchemaValue ??= z.object({
   translations: z.array(z.object({ source: z.enum(['command', 'skill']), name: z.string(), zh: z.string() })),
+  skipped: z.number().int().min(0),
+}))
+/** One conversation fragment's translation; `zh: null` plus `error` marks a soft failure. */
+const chatTranslationFields = () => ({
+  text: z.string(),
+  zh: z.string().nullable(),
+  error: z.enum(['timeout', 'unavailable', 'failed']).optional(),
+})
+const translateChatRequestSchema = () => (translateChatRequestSchemaValue ??= z.object({
+  texts: z.array(z.string()),
+  target: z.string().min(1).optional(),
+}))
+const translateChatResultSchema = () => (translateChatResultSchemaValue ??= z.object({
+  translations: z.array(z.object(chatTranslationFields())),
   skipped: z.number().int().min(0),
 }))
 const saveSlashOverridesRequestSchema = () => (saveSlashOverridesRequestSchemaValue ??= z.object({ entries: z.record(z.string(), z.string()) }))
@@ -241,6 +265,36 @@ const translateSlashResultJsonSchema = {
           zh: { type: 'string' },
         },
         required: ['source', 'name', 'zh'],
+        additionalProperties: true,
+      },
+    },
+    skipped: { type: 'integer', minimum: 0 },
+  },
+  required: ['translations', 'skipped'],
+  additionalProperties: true,
+}
+const translateChatRequestJsonSchema = {
+  type: 'object',
+  properties: {
+    texts: { type: 'array', items: { type: 'string' } },
+    target: { type: 'string', minLength: 1 },
+  },
+  required: ['texts'],
+  additionalProperties: true,
+}
+const translateChatResultJsonSchema = {
+  type: 'object',
+  properties: {
+    translations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          zh: { type: ['string', 'null'] },
+          error: { type: 'string', enum: ['timeout', 'unavailable', 'failed'] },
+        },
+        required: ['text', 'zh'],
         additionalProperties: true,
       },
     },
@@ -472,6 +526,34 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         jsonSchema: translateSlashResultJsonSchema,
       },
       sourceLocation: { file: 'index.js', line: 155, column: 3 },
+    },
+    'chatToolbox/translateChat': {
+      service: 'chatToolbox',
+      description: 'Machine-translate conversation row fragments to Simplified Chinese via the translator service, one result per fragment.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          description: 'Conversation fragments to translate plus an optional target language tag.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#TranslateChatRequest`,
+            create: translateChatRequestSchema,
+            jsonSchema: translateChatRequestJsonSchema,
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#TranslateChatResult`,
+        create: translateChatResultSchema,
+        description: 'Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.',
+        jsonSchema: translateChatResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 845, column: 3 },
     },
     'chatToolbox/saveSlashOverrides': {
       service: 'chatToolbox',

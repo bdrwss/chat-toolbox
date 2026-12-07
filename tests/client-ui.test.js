@@ -5,6 +5,12 @@ import renderer from 'react-test-renderer'
 import {
   HeaderQuickRecallButton,
   MESSAGE_RECALL_STYLES,
+  PANEL_MENU_KIND,
+  PANEL_MENU_ATTR,
+  PANEL_MENU_STYLES,
+  PANEL_PINS_FIELD,
+  PANEL_UNPIN_ICON_KEY,
+  PanelUnpinIcon,
   PendingSteeringDock,
   RecallableUserNodeView,
   RecallToastOverlay,
@@ -12,9 +18,18 @@ import {
   en,
   mountActivityBarTitles,
   mountFootActionTooltipPlacement,
+  mountPanelContextMenu,
+  mountPanelPins,
   mountPinnedNavWheelGuard,
   mountSidebarSnapGuard,
   mountStylesheet,
+  panelMenuTargetOf,
+  panelPinList,
+  panelRowOf,
+  readPanelPins,
+  registerPanelMenuIcons,
+  unpinControlOf,
+  writePanelPins,
   zh,
 } from '../src/client.js'
 import { RetentionSettingsPage, settingsZh } from '../src/settings-page.js'
@@ -955,4 +970,511 @@ test('settings scan counts untranslated rows and translate saves them to the dic
   assert.deepEqual(savedEntries, [{ 'command:bots': '译:bots' }])
 
   tree.unmount()
+})
+
+// --- sidebar launcher context menu ---------------------------------------------
+
+/** Minimal element double: just enough tree walking for the launcher lookup. */
+class FakeElement {
+  constructor(tag, attrs = {}) {
+    this.tag = tag
+    this.attrs = attrs
+    this.children = []
+    this.parentElement = null
+    this.isConnected = true
+    this.clicks = 0
+  }
+
+  append(child) {
+    child.parentElement = this
+    this.children.push(child)
+    return child
+  }
+
+  getAttribute(name) {
+    return this.attrs[name] ?? null
+  }
+
+  hasAttribute(name) {
+    return name in this.attrs
+  }
+
+  matches(selector) {
+    if (selector === 'button[aria-label]') return this.tag === 'button' && this.getAttribute('aria-label') !== null
+    if (selector === 'button') return this.tag === 'button'
+    if (selector === 'nav') return this.tag === 'nav'
+    if (selector === "[data-slot='sidebar']") return this.attrs['data-slot'] === 'sidebar'
+    return false
+  }
+
+  closest(selector) {
+    let node = this
+    while (node) {
+      if (node.matches(selector)) return node
+      node = node.parentElement
+    }
+    return null
+  }
+
+  descendants(tag) {
+    const found = []
+    for (const child of this.children) {
+      if (child.tag === tag) found.push(child)
+      found.push(...child.descendants(tag))
+    }
+    return found
+  }
+
+  querySelectorAll(selector) {
+    if (selector === 'button') return this.descendants('button')
+    if (selector === 'button[aria-label]') {
+      return this.descendants('button').filter(button => button.getAttribute('aria-label') !== null)
+    }
+    return []
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null
+  }
+
+  getBoundingClientRect() {
+    return { left: 12, bottom: 60 }
+  }
+
+  click() {
+    this.clicks += 1
+  }
+}
+
+/** One sidebar with a Bots launcher (row + pin control) and the "更多" anchor. */
+function createSidebarFixture({ inSidebar = true } = {}) {
+  const outer = inSidebar ? new FakeElement('div', { 'data-slot': 'sidebar' }) : new FakeElement('div')
+  // The host mounts the panel nav directly inside the expanded scroll region.
+  const scrollport = outer.append(new FakeElement('div', inSidebar ? { 'data-sidebar-scrollport': '' } : {}))
+  const nav = scrollport.append(new FakeElement('nav'))
+  const row = nav.append(new FakeElement('div'))
+  const rowButton = row.append(new FakeElement('span')).append(new FakeElement('button', { 'aria-label': 'Bots' }))
+  const pinButton = row.append(new FakeElement('span'))
+    .append(new FakeElement('button', { 'aria-label': '从侧边栏取消固定Bots' }))
+  const moreRow = nav.append(new FakeElement('div'))
+  const moreButton = moreRow.append(new FakeElement('button', { 'aria-label': '更多', 'aria-haspopup': 'menu' }))
+  // A session tree further down the same sidebar: its own nav, rows with actions.
+  const region = outer.append(new FakeElement('div'))
+  const sessionNav = region.append(new FakeElement('nav'))
+  const sessionRow = sessionNav.append(new FakeElement('div'))
+  const sessionButton = sessionRow.append(new FakeElement('button', { 'aria-label': '修复登录重试' }))
+  const sessionAction = sessionRow.append(new FakeElement('button', { 'aria-label': '会话操作' }))
+  return { outer, scrollport, nav, row, rowButton, pinButton, moreRow, moreButton, sessionNav, sessionRow, sessionButton, sessionAction }
+}
+
+test('panelMenuTargetOf recognises only unpinnable launcher rows inside the sidebar', () => {
+  const { row, rowButton, pinButton, moreButton, sessionButton } = createSidebarFixture()
+  assert.equal(panelRowOf(rowButton), row)
+  assert.equal(unpinControlOf(row), pinButton)
+  const target = panelMenuTargetOf(rowButton)
+  assert.equal(target.label, 'Bots')
+  assert.equal(target.row, row)
+  assert.equal(target.nav, row.parentElement)
+  // The "更多" anchor renders one menu button and offers nothing to unpin.
+  assert.equal(panelRowOf(moreButton), moreButton.parentElement)
+  assert.equal(unpinControlOf(moreButton.parentElement), null)
+  assert.equal(panelMenuTargetOf(moreButton), null)
+  // The session tree lives in the same sidebar but outside the panel nav.
+  assert.equal(panelRowOf(sessionButton), null)
+  assert.equal(panelMenuTargetOf(sessionButton), null)
+  // A nav outside the sidebar (session list) is not a launcher list.
+  const outside = createSidebarFixture({ inSidebar: false })
+  assert.equal(panelRowOf(outside.rowButton), null)
+  assert.equal(panelMenuTargetOf(outside.rowButton), null)
+})
+
+test('mountPanelContextMenu opens the shared menu on right click and unpins through the host control', () => {
+  const prevDocument = globalThis.document
+  const handlers = new Map()
+  globalThis.document = {
+    addEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      handlers.set(type, fn)
+    },
+    removeEventListener(type, fn, capture) {
+      assert.equal(capture, true)
+      assert.equal(handlers.get(type), fn)
+      handlers.delete(type)
+    },
+  }
+  try {
+    const opened = []
+    let contribution = null
+    let unregistered = false
+    const contextMenus = {
+      register(input) {
+        contribution = input
+        return () => { unregistered = true }
+      },
+      open(target, point) { opened.push({ target, point }) },
+    }
+    const { rowButton, pinButton, moreButton } = createSidebarFixture()
+    const dispose = mountPanelContextMenu({ contextMenus, t: createTranslator(zh) })
+    assert.ok(handlers.has('contextmenu') && handlers.has('keydown'))
+    assert.equal(contribution.target, PANEL_MENU_KIND)
+
+    const event = () => {
+      const state = { prevented: false, stopped: false }
+      return {
+        state,
+        target: rowButton,
+        button: 2,
+        clientX: 120,
+        clientY: 240,
+        defaultPrevented: false,
+        preventDefault() { state.prevented = true },
+        stopPropagation() { state.stopped = true },
+      }
+    }
+    const right = event()
+    handlers.get('contextmenu')(right)
+    assert.deepEqual(right.state, { prevented: true, stopped: true })
+    assert.equal(opened.length, 1)
+    assert.equal(opened[0].target.kind, PANEL_MENU_KIND)
+    assert.deepEqual(opened[0].point, { x: 120, y: 240 })
+    assert.equal(opened[0].target.value.label, 'Bots')
+    assert.equal(opened[0].target.value.row, rowButton.parentElement.parentElement)
+
+    // The single item is the host's own unpin: it clicks that control.
+    const actions = contribution.resolve(opened[0].target.value)
+    assert.equal(actions.length, 1)
+    assert.equal(actions[0].label, '取消固定')
+    assert.deepEqual(actions[0].icon, { key: PANEL_UNPIN_ICON_KEY })
+    actions[0].run()
+    assert.equal(pinButton.clicks, 1)
+    assert.equal(rowButton.clicks, 0, 'the launcher itself is never activated')
+
+    // The "更多" anchor and unrelated targets keep the platform's own menu.
+    const more = event()
+    more.target = moreButton
+    handlers.get('contextmenu')(more)
+    assert.deepEqual(more.state, { prevented: false, stopped: false })
+    assert.equal(opened.length, 1)
+
+    dispose()
+    assert.equal(handlers.size, 0)
+    assert.equal(unregistered, true)
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+  }
+})
+
+test('mountPanelContextMenu opens from the keyboard on a focused launcher', () => {
+  const prevDocument = globalThis.document
+  const handlers = new Map()
+  globalThis.document = {
+    addEventListener(type, fn) { handlers.set(type, fn) },
+    removeEventListener(type) { handlers.delete(type) },
+  }
+  try {
+    const opened = []
+    const contextMenus = { register: () => () => {}, open(target, point) { opened.push({ target, point }) } }
+    const { rowButton } = createSidebarFixture()
+    const dispose = mountPanelContextMenu({ contextMenus, t: createTranslator(zh) })
+    const key = { target: rowButton, key: 'ContextMenu', defaultPrevented: false, preventDefault() {}, stopPropagation() {} }
+    handlers.get('keydown')(key)
+    assert.equal(opened.length, 1)
+    assert.deepEqual(opened[0].point, { x: 12, y: 60 }, 'keyboard menus anchor to the row, not a pointer')
+    // Shift+F10 is the other platform gesture; plain keys are ignored.
+    handlers.get('keydown')({ target: rowButton, key: 'F10', shiftKey: true, defaultPrevented: false, preventDefault() {}, stopPropagation() {} })
+    assert.equal(opened.length, 2)
+    handlers.get('keydown')({ target: rowButton, key: 'Enter', defaultPrevented: false, preventDefault() {}, stopPropagation() {} })
+    assert.equal(opened.length, 2)
+    dispose()
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+  }
+})
+
+test('PanelUnpinIcon draws the filled pushpin the launcher row uses', () => {
+  let tree
+  act(() => { tree = renderer.create(React.createElement(PanelUnpinIcon, {})) })
+  const svg = tree.root.findByType('svg')
+  assert.equal(svg.props.viewBox, '0 0 16 16')
+  assert.equal(svg.props.width, 16)
+  assert.equal(svg.props.height, 16)
+  assert.equal(svg.props.strokeWidth, 1, 'matches the host icon set regular weight')
+  assert.equal(svg.props['aria-hidden'], 'true')
+  const paths = tree.root.findAllByType('path')
+  assert.equal(paths.length, 2)
+  assert.equal(paths[0].props.fill, 'currentColor')
+  assert.equal(paths[0].props.stroke, 'currentColor')
+  assert.equal(paths[1].props.stroke, undefined, 'the needle is a plain fill')
+  // Size stays caller-controlled, like the host's own icon components.
+  act(() => { tree.update(React.createElement(PanelUnpinIcon, { size: 14 })) })
+  assert.equal(tree.root.findByType('svg').props.width, 14)
+  tree.unmount()
+})
+
+test('registerPanelMenuIcons occupies the keyed contextMenu.icon slot and withdraws', () => {
+  const calls = []
+  const slots = {
+    inject(key, callback) {
+      assert.equal(key, 'contextMenu.icon')
+      const disposeIcon = callback()
+      return () => { disposeIcon(); calls.push('inject-disposed') }
+    },
+    register(input, component) {
+      calls.push({ input, component })
+      return () => { calls.push('unregistered') }
+    },
+  }
+  const dispose = registerPanelMenuIcons(slots)
+  assert.deepEqual(calls[0].input, { name: 'contextMenu.icon', key: PANEL_UNPIN_ICON_KEY })
+  assert.equal(calls[0].component, PanelUnpinIcon)
+  dispose()
+  assert.deepEqual(calls.slice(1), ['unregistered', 'inject-disposed'])
+  // A Client without the slot service simply gets no icon registration.
+  assert.equal(typeof registerPanelMenuIcons(undefined), 'function')
+})
+
+test('mountPanelContextMenu releases the shared popup width floor for its own menu only', () => {
+  const prevDocument = globalThis.document
+  const prevObserver = globalThis.MutationObserver
+  const attrs = new Set()
+  const popup = {
+    hasAttribute: name => attrs.has(name),
+    setAttribute: (name) => { attrs.add(name) },
+    removeAttribute: (name) => { attrs.delete(name) },
+    matches: selector => selector === '[data-context-menu]',
+    querySelector: () => null,
+    nodeType: 1,
+  }
+  let appended = null
+  let removed = false
+  const style = { textContent: '', setAttribute() {}, remove() { removed = true } }
+  const observed = []
+  let disconnected = 0
+  globalThis.document = {
+    addEventListener() {},
+    removeEventListener() {},
+    body: {
+      querySelectorAll(selector) {
+        if (selector === '[data-context-menu]') return [popup]
+        if (selector === `[${PANEL_MENU_ATTR}]`) return attrs.has(PANEL_MENU_ATTR) ? [popup] : []
+        return []
+      },
+    },
+    head: { appendChild: element => { appended = element } },
+    createElement: () => style,
+  }
+  globalThis.MutationObserver = class {
+    observe(target, options) { observed.push({ target, options }) }
+    disconnect() { disconnected += 1 }
+  }
+  try {
+    let state = null
+    const listeners = new Set()
+    const contextMenus = {
+      register: () => () => {},
+      open() {},
+      active: {
+        getSnapshot: () => state,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      },
+    }
+    const dispose = mountPanelContextMenu({ contextMenus, t: createTranslator(zh) })
+    assert.equal(appended, style, 'scroll-popup styles are injected with the menu')
+    assert.match(style.textContent, /min-width: 0 !important/, 'the popup floor is released')
+    assert.ok(PANEL_MENU_STYLES.includes(PANEL_MENU_ATTR))
+
+    // Another kind of context menu opening must not touch the shared popup.
+    state = { kind: 'session', value: {} }
+    for (const fn of [...listeners]) fn()
+    assert.equal(attrs.has(PANEL_MENU_ATTR), false)
+    assert.equal(observed.length, 0)
+
+    // Our menu opening tags the popup so the CSS rule applies to it.
+    state = { kind: PANEL_MENU_KIND, value: {} }
+    for (const fn of [...listeners]) fn()
+    assert.equal(attrs.has(PANEL_MENU_ATTR), true)
+    assert.equal(observed.length, 1)
+    assert.deepEqual(observed[0].options, { childList: true, subtree: true })
+
+    // Dismissal clears the marker so the next host menu keeps its floor.
+    state = null
+    for (const fn of [...listeners]) fn()
+    assert.equal(attrs.has(PANEL_MENU_ATTR), false)
+    assert.ok(disconnected >= 1)
+
+    dispose()
+    assert.equal(removed, true, 'styles are withdrawn with the menu')
+    assert.equal(listeners.size, 0)
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+    if (prevObserver === undefined) delete globalThis.MutationObserver
+    else globalThis.MutationObserver = prevObserver
+  }
+})
+
+// --- persisted launcher pins ----------------------------------------------------
+
+function createPanelPinsFixture(labels = ['Bots']) {
+  const seat = new FakeElement('div', { 'data-slot': 'sidebar' })
+  const scrollport = seat.append(new FakeElement('div', { 'data-sidebar-scrollport': '' }))
+  const nav = scrollport.append(new FakeElement('nav'))
+  const rows = new Map()
+  const addRow = (label) => {
+    const row = nav.append(new FakeElement('div'))
+    row.append(new FakeElement('span')).append(new FakeElement('button', { 'aria-label': label }))
+    const pin = row.append(new FakeElement('span'))
+      .append(new FakeElement('button', { 'aria-label': `从侧边栏取消固定${label}` }))
+    rows.set(label, { row, pin })
+    return rows.get(label)
+  }
+  for (const label of labels) addRow(label)
+  const hide = (label) => {
+    const entry = rows.get(label)
+    if (!entry) return
+    const index = nav.children.indexOf(entry.row)
+    if (index >= 0) nav.children.splice(index, 1)
+  }
+  const show = (label) => (rows.has(label) ? nav.append(rows.get(label).row) : addRow(label))
+  return { seat, scrollport, nav, rows, addRow, hide, show }
+}
+
+const PANEL_NAV_SELECTOR = "[data-slot='sidebar'] [data-sidebar-scrollport] > nav"
+
+function installPanelPinsDocument(fixture) {
+  const handlers = new Map()
+  const previous = globalThis.document
+  globalThis.document = {
+    addEventListener(type, fn, capture) { assert.equal(capture, true); handlers.set(type, fn) },
+    removeEventListener(type, fn) { assert.equal(handlers.get(type), fn); handlers.delete(type) },
+    activeElement: null,
+    body: {
+      querySelector(selector) { return selector === PANEL_NAV_SELECTOR ? fixture.nav : null },
+    },
+  }
+  return { handlers, restore() { if (previous === undefined) delete globalThis.document; else globalThis.document = previous } }
+}
+
+function createPinForm(initial) {
+  const writes = []
+  let value = { panelPins: [...initial] }
+  return {
+    writes,
+    value: () => value,
+    form: {
+      getSnapshot: () => ({ status: 'ready', writable: true, value }),
+      async mutate(ops) {
+        writes.push(ops)
+        for (const op of ops) {
+          if (op.op === 'set' && op.path[0] === 'panelPins') value = { ...value, panelPins: [...op.value] }
+        }
+        return true
+      },
+    },
+  }
+}
+
+test('panel pin list normalizes stored launcher names', () => {
+  assert.deepEqual(panelPinList(undefined), [])
+  assert.deepEqual(panelPinList('Bots'), [])
+  assert.deepEqual(panelPinList(['Bots', '', 'Bots', 7, '插件市场']), ['Bots', '插件市场'])
+  assert.equal(PANEL_PINS_FIELD, 'panelPins')
+})
+
+test('writePanelPins persists the hidden launcher names through the config form', async () => {
+  const { writes, form, value } = createPinForm([])
+  assert.deepEqual(await writePanelPins(form, ['Bots', 'Bots', '插件市场']), ['Bots', '插件市场'])
+  const last = writes.at(-1)
+  assert.deepEqual(last, [{ op: 'set', path: ['panelPins'], value: ['Bots', '插件市场'] }])
+  assert.deepEqual(value().panelPins, ['Bots', '插件市场'])
+  assert.deepEqual(readPanelPins(form), ['Bots', '插件市场'])
+  // A refused write reports null instead of pretending the list was stored.
+  assert.equal(await writePanelPins({ mutate: async () => false }, ['Bots']), null)
+  assert.equal(await writePanelPins({ mutate: async () => { throw new Error('read-only') } }, ['Bots']), null)
+  assert.deepEqual(readPanelPins(undefined), [])
+})
+
+test('mountPanelPins records an unpin, replays it after the next start, and forgets a re-pin', async () => {
+  const prevObserver = globalThis.MutationObserver
+  const observers = []
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this) }
+    observe() {}
+    disconnect() { this.disconnected = true }
+  }
+  const fixture = createPanelPinsFixture(['Bots', '插件市场'])
+  const { handlers, restore } = installPanelPinsDocument(fixture)
+  try {
+    const { writes, form, value } = createPinForm([])
+    const dispose = mountPanelPins(form)
+
+    // 1. An unpin click (the launcher row's own control) is recorded.
+    handlers.get('click')({ target: fixture.rows.get('Bots').pin })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(writes.at(-1), [{ op: 'set', path: ['panelPins'], value: ['Bots'] }])
+    dispose()
+
+    // 2. After a restart the host shows every launcher again: replay the choice.
+    const restarted = createPanelPinsFixture(['Bots', '插件市场'])
+    const second = installPanelPinsDocument(restarted)
+    try {
+      const replay = createPinForm(['Bots'])
+      const disposeReplay = mountPanelPins(replay.form)
+      await new Promise(resolve => setTimeout(resolve, 120))
+      assert.equal(restarted.rows.get('Bots').pin.clicks, 1, 'the recorded launcher is unpinned again')
+      assert.equal(restarted.rows.get('插件市场').pin.clicks, 0, 'other launchers stay pinned')
+      assert.equal(replay.writes.length, 0, 'replaying does not rewrite the stored list')
+
+      // 3. The host re-pins it through its own "更多" list -> the entry is dropped.
+      await new Promise(resolve => setTimeout(resolve, 400))
+      restarted.show('Bots')
+      observers.at(-1).callback()
+      await new Promise(resolve => setTimeout(resolve, 200))
+      assert.deepEqual(replay.writes.at(-1), [{ op: 'set', path: ['panelPins'], value: [] }])
+      assert.deepEqual(replay.value().panelPins, [])
+      disposeReplay()
+    } finally {
+      second.restore()
+    }
+    assert.equal(value().panelPins.length, 1)
+  } finally {
+    restore()
+    if (prevObserver === undefined) delete globalThis.MutationObserver
+    else globalThis.MutationObserver = prevObserver
+  }
+})
+
+test('mountPanelPins waits for the config snapshot before replaying the stored pins', async () => {
+  const prevObserver = globalThis.MutationObserver
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe() {}
+    disconnect() {}
+  }
+  const fixture = createPanelPinsFixture(['Bots'])
+  const { restore } = installPanelPinsDocument(fixture)
+  try {
+    let state = { status: 'loading', writable: true, value: undefined }
+    const listeners = new Set()
+    const form = {
+      getSnapshot: () => state,
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      async mutate() { return true },
+    }
+    const dispose = mountPanelPins(form)
+    await new Promise(resolve => setTimeout(resolve, 120))
+    assert.equal(fixture.rows.get('Bots').pin.clicks, 0, 'nothing replays before the config arrives')
+    state = { status: 'ready', writable: true, value: { panelPins: ['Bots'] } }
+    for (const fn of [...listeners]) fn()
+    await new Promise(resolve => setTimeout(resolve, 120))
+    assert.equal(fixture.rows.get('Bots').pin.clicks, 1, 'the stored pin replays once the config lands')
+    assert.equal(listeners.size, 0, 'the config subscription is released after the replay starts')
+    dispose()
+  } finally {
+    restore()
+    if (prevObserver === undefined) delete globalThis.MutationObserver
+    else globalThis.MutationObserver = prevObserver
+  }
 })

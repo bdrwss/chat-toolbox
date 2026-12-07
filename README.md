@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
-Chat toolbox for DeepSeek Harness — one plugin that bundles three independently useful layers: **message recall** (with file restore and undo), an optional **VS Code-style sidebar activity bar**, and optional **slash-menu Chinese descriptions**.
+Chat toolbox for DeepSeek Harness — one plugin that bundles four independently useful layers: **message recall** (with file restore and undo), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese, live.
 
 Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
 
@@ -54,6 +54,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 | **Message recall** | on | One-click recall of pending or sent user messages from the message action row, the pending-steering strip, or the session header, with file restore, composer backfill, and undo. |
 | **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
 | **Slash menu Chinese descriptions** | on | Shows skill and command descriptions in the `/` popup in Chinese; names, aliases, and proper nouns stay verbatim. Display-only — skill/command behavior is unchanged. |
+| **Conversation Chinese layer** | on | Shows the English text of chat rows (reasoning previews, tool calls, shell commands, row errors, context producers) in Chinese, live. Display-only: it appends a bilingual line or rewrites the row text, and dictionary identifiers resolve with no request. |
 
 ## Message recall
 
@@ -69,6 +70,8 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 
 - Replaces the expanded left sidebar with a 46px icon column and a collapsible panel, and keeps working when the sidebar collapses to its rail.
 - Ships DOM guards for the host chrome it restyles: sidebar-collapse snap animation, wheel hand-off inside an overflowing pin list, accessible names mirrored into native `title` tooltips, and foot-action tooltips repositioned above their button.
+- **Right-click unpin**: right-click a pinned launcher in the panel column (`插件`, `Bots`, …) and the native context menu offers a pushpin **取消固定 / Unpin** item. The item runs the host's own unpin control — the same action as the hover pin button's `从左侧栏取消固定` tooltip — so the pin list, the focus hand-off and the launcher's removal stay the host's. Launchers without that control (the fixed `插件` panel, or the collapsed rail) keep the platform's default menu. `Menu` key / `Shift+F10` on a focused launcher opens the same menu. The popup is sized to its single label: while this menu owns the shared popup it releases the host's 144px width floor, so no blank strip trails the icon and text, and host menus keep theirs.
+- **Unpins survive a restart**: the host keeps its panel pin list in memory, so a restart used to bring every launcher back. The plugin records the launchers you unpin (whichever control you used) in its own `panelPins` config field — a volatile field, so saving it restarts nothing — and replays that choice through the host's unpin controls on the next start. Pinning a launcher again through the host's `更多` list drops its entry, so it stays where you put it.
 - Optional: turn it off on the plugin's settings page (`sidebarActivityBar`) and the default sidebar layout returns without touching recall features.
 
 ## Slash menu Chinese descriptions
@@ -81,6 +84,16 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - Optional: turn it off on the plugin's settings page (`slashMenuZh`); the original English descriptions return.
 - Like the activity bar, this is a best-effort DOM display layer keyed to the trigger menu's stable `data-trigger-menu` attribute and option ids; if a future DSH build changes that structure it degrades to a no-op rather than affecting the host.
 
+## Conversation Chinese layer
+
+- **What it covers**: the English text inside chat *rows* — the collapsed reasoning preview (`思考 · Let me get the recipe…`), tool-call titles and summaries (`工具调用 · image_recipes`), shell command descriptions (`运行命令 · Find images plugin config`), row errors (`Error: No image model is configured`), and context producers (`上下文注入 · runtime-context`). The assistant's answer prose and expanded reasoning bodies are left alone (the host's own CoT translation owns the latter).
+- **Two sources, two costs**: fixed identifiers (`runtime-context`, `image_recipes`, `builtin:desk-figurine`, …) come from a built-in dictionary — instant, no request. Free English prose goes to the Host's optional translator service (anonymous Bing by default; no key, no Session writes) in small debounced batches, cached per fragment, at most two batches in flight and eight per minute.
+- **Segments**: a row summary such as `玩法 · builtin:desk-figurine · 基于 1 张参考图` resolves its identifiers segment by segment, keeping the Chinese parts untouched.
+- **Display modes**: `bilingual` (default) appends one grey line under the row and keeps the original; `zh` rewrites the row text and restores it the moment you switch back or turn the tool off. The session header carries a three-state button — 双语 → 仅中文 → 关 — that persists through the plugin config.
+- **User dictionary**: add entries to `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json` (flat `identifier → Chinese` map). The Host reads it with an mtime cache; a missing or malformed file falls back to the built-in entries.
+- **Display-only and best-effort**: rows are found through the semantic `data-variant` / `data-context-source` / `data-context-summary` attributes; if a future DSH build drops them the guard stays passive. Translation failures leave the row in its original language and log one console warning — the dictionary keeps working.
+- Optional: turn it off on the plugin's settings page (`chatZh`) or with the header button.
+
 ## Settings
 
 Open **Settings → Chat toolbox** (also linked from a row in General settings) to control both tools and how much restore data is kept. Values are stored in the DSH profile through the plugin config.
@@ -89,6 +102,10 @@ Open **Settings → Chat toolbox** (also linked from a row in General settings) 
 | --- | --- | --- | --- |
 | `sidebarActivityBar` | on | on/off | Show the VS Code-style sidebar activity bar. |
 | `slashMenuZh` | on | on/off | Show skill and command descriptions in the `/` popup in Chinese (names stay verbatim). |
+| `chatZh` | on | on/off | Show the English text of chat rows in Chinese, live. |
+| `chatZhMode` | `bilingual` | `bilingual` / `zh` | Keep the original and append a Chinese line, or replace the row text. |
+| `chatZhTarget` | `zh-CN` | language tag | Target language handed to the translator service. |
+| `panelPins` | `[]` | launcher names | Internal: sidebar launchers you unpinned. Written by the plugin when you unpin and replayed on the next start; it has no field on the settings page. |
 | `maxMessages` | 100 | 1–10000 | Number of most recent messages that keep file snapshots. |
 | `maxRedo` | 20 | 1–1000 | Number of most recent recalls that keep undo data. |
 | `maxAgeDays` | 0 | 0–3650 | Remove snapshots and undo data older than this many days; `0` disables age-based cleanup. The running message is never removed. |
@@ -123,14 +140,17 @@ src/
     guards.js               DOM guards for the activity bar
     slash-zh.js             Slash-menu Chinese descriptions facade (re-exports slash/)
     slash/                  Cohesive slash module group: dict / rows / live / guard / settings
+    zh/                     Conversation Chinese layer: dict / classify / queue / render / guard / live / settings
     stylesheet.js           Combined stylesheet mounting
     styles/
       message-recall.js     Recall UI styles (toast, dock, actions)
       activity-bar.js       Sidebar activity bar styles
+      chat-zh.js            Appended Chinese line styles
     components/
       message-node.js       RecallableUserNodeView
       pending-dock.js       PendingSteeringDock
       header-recall.js      HeaderQuickRecallButton
+      zh-toggle.js          ChatZhToggleButton (header three-state toggle)
       toast-overlay.js      RecallToastOverlay
   vendor/                   Vendored Typert Remote info helper
 scripts/
@@ -150,6 +170,7 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - Per-message recall shadows the keyed `conversation.chat.node` (`user` / `steering`) renderer while delegating message body rendering to the `conversation.chat.user.content` factory. Because `SlotCore` prevents duplicate declaration of `conversation.chat.user.before`, optional source headers registered into that slot are omitted while this plugin is active.
 - The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; under 768px (drawer mode) the bar appears with the overlay drawer.
 - The client learns about `sidebarActivityBar` toggles by polling the `uiOptions` RPC every 15 seconds, so toggling the setting applies within one poll cycle.
+- The conversation Chinese layer is a best-effort display layer over the rows the chat renders (virtualized: only visible rows exist in the DOM). Machine translation needs the optional translator plugin; without it, dictionary identifiers still resolve and prose stays as written.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
 - Slash-menu Chinese descriptions is a display-layer DOM swap (like the activity bar), best-effort across DSH upgrades; it only translates entries present in the built-in dictionary or the user override file, and never changes what the model or host sees.
 

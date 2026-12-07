@@ -16,7 +16,7 @@ import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } fr
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from 'node:fs'
 
 /**
  * Retention settings edited on the plugin's settings page, plus the optional
@@ -27,6 +27,15 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 export const ConfigSchema = z.object({
   sidebarActivityBar: z.boolean().default(true).volatile(),
   slashMenuZh: z.boolean().default(true).volatile(),
+  // Conversation-area Chinese layer: master toggle, display mode, and the language
+  // tag handed to the translator. Volatile for the same reason as the other tools:
+  // the settings page changes them without reloading the plugin.
+  chatZh: z.boolean().default(true).volatile(),
+  chatZhMode: z.union(['bilingual', 'zh']).default('bilingual').volatile(),
+  chatZhTarget: z.string().default('zh-CN').volatile(),
+  // Launchers the user unpinned. The host keeps that pin list in memory only, so
+  // a restart re-pins everything; the client replays this list on the next start.
+  panelPins: z.array(z.string()).default([]).volatile(),
   maxMessages: z.number().step(1).min(L.maxMessages.min).max(L.maxMessages.max).default(D.maxMessages).volatile(),
   maxRedo: z.number().step(1).min(L.maxRedo.min).max(L.maxRedo.max).default(D.maxRedo).volatile(),
   maxAgeDays: z.number().step(1).min(L.maxAgeDays.min).max(L.maxAgeDays.max).default(D.maxAgeDays).volatile(),
@@ -41,6 +50,16 @@ const SNAPSHOT_STATE_DIR = join(homedir(), '.dsh', 'chat-toolbox')
 const SNAPSHOT_STATE_PATH = join(SNAPSHOT_STATE_DIR, 'file-snapshots.json')
 /** Optional user-supplied slash-menu description overrides (name -> Chinese text). */
 const SLASH_ZH_OVERRIDES_PATH = join(SNAPSHOT_STATE_DIR, 'slash-zh.json')
+/**
+ * Optional user-supplied conversation dictionary (identifier -> Chinese text). The
+ * built-in entries live in `src/client/zh/dict.js`; this file only adds/overrides,
+ * so deleting it restores the shipped defaults.
+ */
+const CHAT_ZH_DICT_PATH = join(SNAPSHOT_STATE_DIR, 'chat-zh.json')
+/** One translation batch stays small so a burst never becomes a long request. */
+const CHAT_ZH_MAX_BATCH = 20
+/** Per-fragment cap; longer values are reported as skipped instead of truncated mid-word. */
+const CHAT_ZH_MAX_CHARS = 1200
 /** State written before the plugin was renamed, read once so existing restore data survives. */
 const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
 
@@ -108,6 +127,11 @@ export function createHostManifest() {
           summary: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
         }, {
           kind: 'method',
+          name: 'translateChat',
+          signature: '@Remote translateChat(request: TranslateChatRequest, signal: AbortSignal): Promise<TranslateChatResult>',
+          summary: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
+        }, {
+          kind: 'method',
           name: 'saveSlashOverrides',
           signature: '@Remote saveSlashOverrides(request: SaveSlashOverridesRequest, signal: AbortSignal): Promise<SaveSlashOverridesResult>',
           summary: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
@@ -119,7 +143,7 @@ export function createHostManifest() {
           { name: 'ArchiveSessionResult', declaration: '{ archived: boolean }' },
           { name: 'UndoRecallRequest', declaration: '{ originalSessionId: string; newSessionId: string; restorePinned?: boolean }' },
           { name: 'UndoRecallResult', declaration: '{ restored: boolean }' },
-          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string> }' },
+          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string>; chatZh: boolean; chatZhMode: "bilingual" | "zh"; chatZhTarget: string; chatZhDict: Record<string, string> }' },
           { name: 'ScanSlashRequest', declaration: '{ sessionId?: string }' },
           { name: 'SlashRow', declaration: '{ source: "command" | "skill"; name: string; description: string }' },
           { name: 'ScanSlashResult', declaration: '{ rows: SlashRow[]; overrides: Record<string, string> }' },
@@ -128,6 +152,9 @@ export function createHostManifest() {
           { name: 'TranslateSlashResult', declaration: '{ translations: SlashTranslation[]; skipped: number }' },
           { name: 'SaveSlashOverridesRequest', declaration: '{ entries: Record<string, string> }' },
           { name: 'SaveSlashOverridesResult', declaration: '{ overrides: Record<string, string> }' },
+          { name: 'TranslateChatRequest', declaration: '{ texts: string[]; target?: string }' },
+          { name: 'ChatTranslation', declaration: '{ text: string; zh: string | null; error?: "timeout" | "unavailable" | "failed" }' },
+          { name: 'TranslateChatResult', declaration: '{ translations: ChatTranslation[]; skipped: number }' },
         ],
       }],
       events: [],
@@ -219,6 +246,16 @@ function isQueueItemNotFoundError(error) {
   return Boolean(error && typeof error === 'object' && error.code === 'session/queue-item-not-found')
 }
 
+/** Map one translator failure onto the per-item codes the client can act on. */
+export function translationFailureCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : ''
+  const message = typeof error?.message === 'string' ? error.message : ''
+  if (/TIMEOUT/i.test(code) || /timeout|timed out/i.test(message)) return 'timeout'
+  if (/UNAVAILABLE|INACTIVE/i.test(code)
+    || /unavailable|not configured|not available|fetch failed|ENOTFOUND|ECONN/i.test(message)) return 'unavailable'
+  return 'failed'
+}
+
 export default class ChatToolboxService extends TypertRemoteService {
   static inject = [
     'typert',
@@ -252,6 +289,9 @@ export default class ChatToolboxService extends TypertRemoteService {
     // The path is an instance field so tests can point it at a temporary file.
     this.slashZhOverridesPath = SLASH_ZH_OVERRIDES_PATH
     this.slashZhCache = null
+    // Conversation dictionary: same mtime-cached user file pattern, separate file.
+    this.chatZhDictPath = CHAT_ZH_DICT_PATH
+    this.chatZhCache = null
     markRemote(this, 'recall')
     markRemote(this, 'finalizeArchive')
     markRemote(this, 'undoRecall')
@@ -259,6 +299,7 @@ export default class ChatToolboxService extends TypertRemoteService {
     markRemote(this, 'uiOptions')
     markRemote(this, 'scanSlash')
     markRemote(this, 'translateSlash')
+    markRemote(this, 'translateChat')
     markRemote(this, 'saveSlashOverrides')
   }
 
@@ -721,6 +762,42 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Read the user's conversation dictionary, cached by file mtime. Same contract as
+   * `readSlashZhOverrides`: a missing, unreadable, or malformed file yields `{}` so
+   * the client falls back to its built-in entries, and nothing throws into `uiOptions`.
+   * @returns {Record<string, string>}
+   */
+  readChatZhDict() {
+    try {
+      const stat = statSync(this.chatZhDictPath)
+      if (!stat.isFile()) return {}
+      if (this.chatZhCache && this.chatZhCache.mtimeMs === stat.mtimeMs) return this.chatZhCache.value
+      const parsed = JSON.parse(readFileSync(this.chatZhDictPath, 'utf8'))
+      const value = {}
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof key === 'string' && key !== '' && typeof val === 'string' && val !== '') value[key] = val
+        }
+      }
+      this.chatZhCache = { mtimeMs: stat.mtimeMs, value }
+      return value
+    } catch {
+      return {}
+    }
+  }
+
+  /** Read one string config field, tolerating schemastery refs and plain values. */
+  readConfigString(raw, fallback, allowed) {
+    let value = raw
+    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+      try { value = value.get() } catch { return fallback }
+    }
+    if (typeof value !== 'string' || value.trim() === '') return fallback
+    const trimmed = value.trim()
+    return allowed === undefined || allowed.includes(trimmed) ? trimmed : fallback
+  }
+
   /** Live UI toggles for the client; re-read on every query so settings changes apply at once. */
   async uiOptions(signal) {
     signal?.throwIfAborted()
@@ -731,6 +808,10 @@ export default class ChatToolboxService extends TypertRemoteService {
       sidebarActivityBar: readToggle(this.config?.sidebarActivityBar),
       slashMenuZh: readToggle(this.config?.slashMenuZh),
       slashZhOverrides: this.readSlashZhOverrides(),
+      chatZh: readToggle(this.config?.chatZh),
+      chatZhMode: this.readConfigString(this.config?.chatZhMode, 'bilingual', ['bilingual', 'zh']),
+      chatZhTarget: this.readConfigString(this.config?.chatZhTarget, 'zh-CN'),
+      chatZhDict: this.readChatZhDict(),
     }
   }
 
@@ -791,6 +872,69 @@ export default class ChatToolboxService extends TypertRemoteService {
       translations.push({ source: item.source === 'skill' ? 'skill' : 'command', name: item.name, zh: String(zh ?? '') })
     }
     // Explicit truncation count so the client can tell the user rather than silently drop.
+    return { translations, skipped }
+  }
+
+  /**
+   * Machine-translate conversation row fragments through the optional translator
+   * service (anonymous Bing by default: no API key, no Session writes).
+   *
+   * Each fragment is resolved and translated on its own with its own try/catch, so a
+   * timeout on one row cannot drop the rest of the batch; the result reports a
+   * `zh: null` plus an error code per failure. The batch is capped at
+   * `CHAT_ZH_MAX_BATCH` fragments of at most `CHAT_ZH_MAX_CHARS` characters each;
+   * anything beyond that is counted in `skipped` rather than sent.
+   */
+  async translateChat(request, signal) {
+    signal?.throwIfAborted()
+    const debug = (payload) => {
+      try {
+        mkdirSync(SNAPSHOT_STATE_DIR, { recursive: true })
+        appendFileSync(join(SNAPSHOT_STATE_DIR, 'translate-chat.log'), `${JSON.stringify(payload)}\n`, 'utf8')
+      } catch { /* diagnostics only */ }
+    }
+    debug({ at: Date.now(), event: 'enter', raw: Array.isArray(request?.texts) ? request.texts.length : -1 })
+    const probes = Array.isArray(request?.texts)
+      ? request.texts.filter(value => typeof value === 'string' && value.startsWith('\u0001probe:'))
+      : []
+    if (probes.length > 0) {
+      for (const probe of probes) debug({ at: Date.now(), event: 'probe', payload: probe.slice(7) })
+      return { translations: [], skipped: 0 }
+    }
+    const translator = this.ctx.get('translator')
+    if (!translator || typeof translator.resolve !== 'function' || typeof translator.translate !== 'function') {
+      debug({ at: Date.now(), event: 'unavailable' })
+      throw failure('translator-unavailable', 'The translator service is not available; enable the translation plugin to use conversation Chinese.')
+    }
+    const target = typeof request?.target === 'string' && request.target.trim() !== ''
+      ? request.target.trim()
+      : this.readConfigString(this.config?.chatZhTarget, 'zh-CN')
+    const raw = Array.isArray(request?.texts) ? request.texts : []
+    const texts = []
+    for (const value of raw) {
+      if (typeof value !== 'string') continue
+      const text = value.trim()
+      if (text === '' || text.length > CHAT_ZH_MAX_CHARS) continue
+      if (texts.length >= CHAT_ZH_MAX_BATCH) break
+      if (!texts.includes(text)) texts.push(text)
+    }
+    const skipped = Math.max(0, raw.length - texts.length)
+    debug({ at: Date.now(), event: 'call', count: texts.length, target, sample: texts.slice(0, 2) })
+    const translations = []
+    for (const text of texts) {
+      signal?.throwIfAborted()
+      try {
+        const spec = translator.resolve({ text, targetLanguage: target })
+        const translated = await translator.translate(spec, signal)
+        const zh = typeof translated === 'string' ? translated.trim() : ''
+        if (zh === '') translations.push({ text, zh: null, error: 'failed' })
+        else translations.push({ text, zh })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        translations.push({ text, zh: null, error: translationFailureCode(error) })
+      }
+    }
+    debug({ at: Date.now(), event: 'done', ok: translations.filter(item => item.zh !== null).length, failed: translations.filter(item => item.zh === null).length })
     return { translations, skipped }
   }
 
