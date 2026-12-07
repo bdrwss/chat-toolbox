@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for taking a look. This is a DeepSeek Harness (DSH) plugin package (`@local/chat-toolbox`) built against the DSH `0.2.2-rc.5` line. It carries two feature halves — the conversation toolbox and **PromptCraft** prompt enhancement — in one Loader row.
+Thanks for taking a look. This is a DeepSeek Harness (DSH) plugin package (`dsh-chat-toolbox`) built against the DSH `0.2.2-rc.5` line. It carries two feature halves — the conversation toolbox and **PromptCraft** prompt enhancement — in one Loader row.
 
 ## Requirements
 

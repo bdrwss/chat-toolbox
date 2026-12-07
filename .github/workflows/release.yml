@@ -27,6 +27,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          registry-url: https://registry.npmjs.org
 
       - name: Verify tag matches package.json version
         run: |
@@ -54,6 +55,16 @@ jobs:
         run: |
           pnpm build
           git diff --exit-code -- client.js
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning::NPM_TOKEN is not set; skipping npm publish"
+            exit 0
+          fi
+          npm publish --access public
 
       - name: Pack installable tarball
         run: pnpm pack

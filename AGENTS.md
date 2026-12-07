@@ -1,12 +1,12 @@
 # Agent and maintainer guide
 
-This repository is a DeepSeek Harness (DSH) plugin package — `@local/chat-toolbox`, built against the DSH `0.2.2-rc.5` line. It carries two feature halves that used to ship as two plugins (`chat-toolbox` and `prompt-enhancer`, UI name **PromptCraft**) in one Loader row. `README.md` describes what the plugin does and how to install it; this file describes how to change it safely.
+This repository is a DeepSeek Harness (DSH) plugin package — published on npm as `dsh-chat-toolbox` (the Loader row id stays `chat-toolbox`), built against the DSH `0.2.2-rc.5` line. It carries two feature halves that used to ship as two plugins (`chat-toolbox` and `prompt-enhancer`, UI name **PromptCraft**) in one Loader row. `README.md` describes what the plugin does and how to install it; this file describes how to change it safely.
 
 ## Hard rules
 
 1. **`client.js` is generated.** Never edit it by hand. After changing anything under `src/` (both halves) or any module the client entry imports, run `npm run build` and commit the rebuilt bundle. `tests/artifact.test.js` rebuilds the bundle in memory and fails on any byte difference.
 2. **`index.js` and `remote.js` are hand-written** ESM entry points (Host plugin and merged Typert Remote descriptors). They are not build output.
-3. **One Typert contribution per package + face.** `src/host/manifest.js` must stay a single manifest that declares both services (`chatToolbox`, `promptEnhancer`); `ctx.typert.register()` rejects a second contribution for `@local/chat-toolbox#host`. The same rule applies on the client: `src/client.js` mounts one merged Remote info, so both namespaces come from one `$mount`.
+3. **One Typert contribution per package + face.** `src/host/manifest.js` must stay a single manifest that declares both services (`chatToolbox`, `promptEnhancer`); `ctx.typert.register()` rejects a second contribution for `dsh-chat-toolbox#host`. The same rule applies on the client: `src/client.js` mounts one merged Remote info, so both namespaces come from one `$mount`.
 4. **Both services are provided by one fiber.** `index.js` constructs `PromptEnhancerService` with the same Context, which registers `promptEnhancer` beside `chatToolbox` so the Gateway resolves both. Do not mount the enhancement service with `ctx.plugin()` from `apply()`: a child fiber would hide the service from the root-context Gateway.
 5. **One Config schema.** The Loader row is `chat-toolbox`, so there is one configuration form. Enhancement fields are declared once in `src/enhancer/host/schema.js` (`configFields`) and spread into `ConfigSchema` in `index.js`; both services receive the same resolved object, which keeps volatile fields live for both halves.
 6. **Never move, retag, or force-push a published tag.** Fixes ship as a new version. `v2.1.0`, `v2.1.1`, and the `2.2.x` line are already public.
@@ -15,6 +15,7 @@ This repository is a DeepSeek Harness (DSH) plugin package — `@local/chat-tool
 9. **`pnpm-lock.yaml` is the only lockfile.** `package-lock.json` and `yarn.lock` are ignored; do not commit them.
 10. **No history rewrites on `main`**: no `git push --force`, no rebase of pushed commits.
 11. **Never commit** `node_modules/`, `.env*`, credentials, keys, or `file-snapshots.json` runtime data.
+12. **The published identity is `dsh-chat-toolbox`.** `package.json`'s `name` is the single source: the bundle row `name` in `cordis.patch.yml`, the Typert package id (`src/host/manifest.js`, `remote.js`), the `client.js` module-loader id (`scripts/build.mjs`), and the artifact test must all agree with it. Renaming the package again is a breaking change for installs and needs a `major` bump.
 
 ## Commands
 
@@ -65,16 +66,16 @@ Then confirm the tree contains only intended changes (`git status`). If you touc
 
 3. **What the script does**: rebuild → fail if `client.js` drifted → `check` → tests → verify the CHANGELOG section → bump `package.json` → commit `chore(release): vX.Y.Z` → create the annotated tag `vX.Y.Z` → push `main` and the tag.
 
-4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check`, lint, coverage and the build drift check, packs `local-chat-toolbox-X.Y.Z.tgz`, and publishes the GitHub Release with that tarball attached.
+4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check`, lint, coverage and the build drift check, packs `dsh-chat-toolbox-X.Y.Z.tgz`, publishes the package to npm, and publishes the GitHub Release with that tarball attached.
 
-Only the last step publishes anything users can install; a push to `main` alone publishes nothing. The merge of the two former plugins is a breaking identity change for the enhancement half, so the first release of the merged tree should be a `major` bump.
+Only the tag step publishes anything users install: npm through the `NPM_TOKEN` repository secret (without it the workflow skips the npm step with a warning), and the tarball through the GitHub Release. A push to `main` alone publishes nothing. The merge of the two former plugins is a breaking identity change for the enhancement half, so the first release of the merged tree should be a `major` bump.
 
 ## What CI enforces
 
 | Workflow | Trigger | Checks |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | push to `main`, PRs, manual | ubuntu + windows: `pnpm install --frozen-lockfile` → `check` → `lint` → `coverage` → `build` + `git diff --exit-code -- client.js` |
-| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → `lint` → `coverage` → drift check → `pnpm pack` → GitHub Release |
+| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → `lint` → `coverage` → drift check → `pnpm pack` → `npm publish` (when `NPM_TOKEN` is set) → GitHub Release |
 | `.github/workflows/e2e.yml` | PRs, `main`, nightly, manual | advisory browser smoke test against a fresh DSH web profile; not a required check |
 
 A red CI run blocks a release: fix the cause rather than skipping the check. The coverage floors are the merged tree's measured baseline, not the former enhancement-only 96/90 — the toolbox half is DOM-heavy UI code that never had a coverage gate, and the floor exists to stop the merged suite from regressing.

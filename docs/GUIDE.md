@@ -1,10 +1,10 @@
 # 会话工具箱使用指南
 
-`@local/chat-toolbox` 是一个 DeepSeek Harness 插件，把五项功能装在一起：**消息撤回**、**提示词增强**（**PromptCraft** 星光按钮）、可选的 **侧边栏活动栏**、可选的 **斜杠菜单中文说明**，以及可选的 **对话区英文中文化**。本指南说明如何安装、两个设置分区在哪里、五项功能分别怎么用。功能速览见 [DETAIL.zh.md](DETAIL.zh.md)；维护与发布规则见 [AGENTS.md](../AGENTS.md)。
+`dsh-chat-toolbox` 是一个 DeepSeek Harness 插件（npm 包名；Loader 行 id 仍是 `chat-toolbox`），把五项功能装在一起：**消息撤回**、**提示词增强**（**PromptCraft** 星光按钮）、可选的 **侧边栏活动栏**、可选的 **斜杠菜单中文说明**，以及可选的 **对话区英文中文化**。本指南说明如何安装、两个设置分区在哪里、五项功能分别怎么用。功能速览见 [DETAIL.zh.md](DETAIL.zh.md)；维护与发布规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 安装与启用
 
-1. 在 DSH 打开 **插件 → 添加插件**，输入 `git+https://github.com/bdrwss/chat-toolbox.git`（追加 `#<commit-sha>` 可固定版本），或选择本地目录，或粘贴 Releases 中 `local-chat-toolbox-X.Y.Z.tgz` 的链接或路径。
+1. 在 DSH 打开 **插件 → 添加插件**，输入 npm 包名 `dsh-chat-toolbox`（可写成 `dsh-chat-toolbox@<版本>`）；也可以输入 `git+https://github.com/bdrwss/chat-toolbox.git`（追加 `#<commit-sha>` 固定版本）、选择本地目录，或粘贴 Releases 中 `dsh-chat-toolbox-X.Y.Z.tgz` 的链接或路径。npm 安装的插件页带 **版本** 区块，之后发新版会直接出现 **更新** 按钮。
 2. 启用插件并打开新会话。客户端 bundle 在启动时加载，若撤回按钮、活动栏或输入框右侧的星光按钮没有出现，重启一次 DSH。
 3. 一个包同时装上两半功能。若还装着 `@local/prompt-enhancer`，请先移除：本包已取代它，注册的是同一批客户端界面，两者不应同时启用。
 

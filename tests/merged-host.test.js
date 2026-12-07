@@ -48,7 +48,7 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
 
     // Exactly one contribution per package + face, declaring both services.
     assert.equal(registered.length, 1)
-    assert.equal(registered[0].package, '@local/chat-toolbox')
+    assert.equal(registered[0].package, 'dsh-chat-toolbox')
     assert.deepEqual(registered[0].model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
     assert.equal(registered[0].invocations.length, Object.keys(TYPERT_REMOTE.methods).length)
   } finally {

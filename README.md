@@ -1,4 +1,4 @@
-# @local/chat-toolbox
+# dsh-chat-toolbox
 
 [![CI](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml/badge.svg)](https://github.com/bdrwss/chat-toolbox/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
@@ -6,23 +6,31 @@
 
 Chat toolbox for DeepSeek Harness — one plugin that bundles five independently useful layers: **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with custom model and prompt profiles), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese, live.
 
-Two packages used to carry these layers: `@local/chat-toolbox` had recall, the activity bar, and the two Chinese layers; `@local/prompt-enhancer` (UI name **PromptCraft**) had prompt enhancement. They are now one package with one Loader row, so installing this plugin gives you all five features and there is no second package to enable.
+The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all five features and there is no second package to enable.
 
 A task-oriented walkthrough — install, the two settings sections, and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文).
 
-Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
+Formerly `@local/message-recall-pro` and then the local-scope `@local/chat-toolbox`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro) and [Upgrading from `@local/chat-toolbox`](#upgrading-from-localchat-toolbox). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
 
 ## Installation
 
-Built for the DSH 0.2.2-rc.5 line. One package installs everything — the Host plugin, the merged Remote contract, both settings sections, and the committed `client.js` browser bundle, so installing from Git needs no local build. If you previously installed `@local/prompt-enhancer`, remove that entry first: this package supersedes it (see [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer)).
+Built for the DSH 0.2.2-rc.5 line. One package installs everything — the Host plugin, the merged Remote contract, both settings sections, and the committed `client.js` browser bundle, so installing needs no local build. If you previously installed `@local/prompt-enhancer`, remove that entry first: this package supersedes it (see [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer)).
 
-**From Git (recommended for sharing).** In DSH open **Plugins → Add plugin** and enter:
+**From npm (recommended).** In DSH open **Plugins → Add plugin** and enter the package name:
+
+```
+dsh-chat-toolbox
+```
+
+The plugin's page then carries a **Versions** section: once a newer release is published, an **Update** button installs it in place and tells you when a restart is needed. Append `@<version>` to install an exact version.
+
+**From Git.** In DSH open **Plugins → Add plugin** and enter:
 
 ```
 git+https://github.com/bdrwss/chat-toolbox.git
 ```
 
-Append `#<commit-sha>` to pin an exact revision. Enable the plugin, then open a new session.
+Append `#<commit-sha>` to pin an exact revision. Git installs update from the plugin market's **Discover** tab rather than the page's Versions section. Enable the plugin, then open a new session.
 
 **From a local checkout (development).**
 
@@ -34,7 +42,7 @@ npm install
 
 Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing anything under `src/`.
 
-**From a release tarball.** Download `local-chat-toolbox-X.Y.Z.tgz` from [Releases](https://github.com/bdrwss/chat-toolbox/releases), then paste its URL or local path into **Plugins → Add plugin**.
+**From a release tarball.** Download `dsh-chat-toolbox-X.Y.Z.tgz` from [Releases](https://github.com/bdrwss/chat-toolbox/releases), then paste its URL or local path into **Plugins → Add plugin**. Tarball installs show no Versions section; upgrade by installing the newer tarball the same way.
 
 ## Using the plugin
 
@@ -48,7 +56,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - **Undo** a recall from the overlay toast, until you send a new message. A prompt enhancement has its own inline undo on the sparkle button.
 - **Settings**: the plugin ships two sections — **Settings → Chat toolbox** for the toolbox tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), and **Settings → PromptCraft** for the enhancement profiles. Both edit the same plugin configuration.
 - **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`; the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
-- **Upgrade**: install the newer version the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
+- **Upgrade**: from npm, click **Update** on the plugin's page (DSH says when a restart is needed); from Git or a tarball, install the newer revision or tarball the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
 - **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
 - **Check the installed version**: the plugin's row in **Plugins** shows it, and `package.json` in the installed package directory is authoritative. What each version changed is in [CHANGELOG.md](CHANGELOG.md); when each release shipped, and the artifact it carried, is in [docs/RELEASES.md](docs/RELEASES.md).
 
@@ -237,11 +245,20 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - Both settings sections share one configuration form (the single `chat-toolbox` Loader row), so they cannot be enabled, disabled, or reset independently: turning the plugin off hides the sparkle button together with the toolbox tools, and a read-only settings document stops saving on both pages.
 - The right-click **Configure prompt** deep link needs the host's settings navigation. When another plugin hosts the settings panel (for example DS Bot's settings dialog), DSH exposes no programmatic section navigation to third-party plugins, so the action asks you to open Settings and choose **PromptCraft** instead; the section and its General-settings row keep working.
 
+## Upgrading from `@local/chat-toolbox`
+
+The package is now published on npm as **`dsh-chat-toolbox`**. The Loader row id (`chat-toolbox`), the Remote namespaces (`chatToolbox`, `promptEnhancer`), the settings section ids, and the data location (`%USERPROFILE%\.dsh\chat-toolbox\`) are unchanged, so config and dictionaries keep the same keys; only the package identity moved.
+
+- **Move to the npm package**: remove the old `@local/chat-toolbox` entry from the plugin list, then **Plugins → Add plugin** → `dsh-chat-toolbox`. From then on the plugin's page offers **Update** for each new release, so this is the last manual reinstall.
+- **Profile dependency** (source checkouts): replace the old `link:` or tarball dependency and the `dsh.profile.bundles` entry with `dsh-chat-toolbox`, then reinstall so `node_modules/dsh-chat-toolbox` resolves to the checkout.
+- **Tarballs**: the packed file is now `dsh-chat-toolbox-X.Y.Z.tgz`.
+- **Settings**: because the row id did not change, the config fields and both dictionaries carry over; confirm the two settings sections once after reinstalling.
+
 ## Upgrading from `message-recall-pro`
 
-The package was renamed from `@local/message-recall-pro` to `@local/chat-toolbox`; the loader entry id is now `chat-toolbox` and the settings section moved with it.
+The package was renamed from `@local/message-recall-pro` to `@local/chat-toolbox` (now `dsh-chat-toolbox`); the loader entry id is now `chat-toolbox` and the settings section moved with it.
 
-- **Profile dependency**: replace the `link:` dependency and the `dsh.profile.bundles` entry with `@local/chat-toolbox`, then reinstall so `node_modules/@local/chat-toolbox` resolves to this checkout.
+- **Profile dependency**: replace the `link:` dependency and the `dsh.profile.bundles` entry with `dsh-chat-toolbox`, then reinstall so `node_modules/dsh-chat-toolbox` resolves to this checkout.
 - **Restore data**: state now lives in `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. When that file is absent, the plugin reads the old `%USERPROFILE%\.dsh\message-recall-pro\file-snapshots.json` once and saves it under the new path. The old directory is left untouched and can be deleted afterwards.
 - **Config**: plugin config is keyed by the loader entry id, so a renamed entry starts from defaults. Re-apply any non-default retention values you had set.
 

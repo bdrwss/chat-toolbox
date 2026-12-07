@@ -1,4 +1,4 @@
 - insert:
     - id: chat-toolbox
-      name: '@local/chat-toolbox'
+      name: 'dsh-chat-toolbox'
       config: {}

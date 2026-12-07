@@ -841,6 +841,14 @@ export default class ChatToolboxService extends TypertRemoteService {
    * Enumerate every slash-menu row for a session: host/plugin commands plus the
    * skill catalog, each with its source description. This is the data behind the
    * menu, so a scan covers rows even while the menu is closed.
+   *
+   * Skills come from the same Session-addressed catalog the menu reads
+   * (`skills/list` → `sessionSkillCatalog`): it resolves the session's cwd and
+   * preset scope and keeps only user-invocable skills. The root `skills`
+   * registry is the wrong view — the Web composition disables the host
+   * `skill-filesystem` row and each preset owns local discovery — so reading it
+   * reported only the host-plane runtime skills and missed every preset skill
+   * the menu shows.
    */
   async scanSlash(request, signal) {
     signal?.throwIfAborted()
@@ -854,12 +862,8 @@ export default class ChatToolboxService extends TypertRemoteService {
           rows.push({ source: 'command', name: descriptor.name, description: descriptor.description ?? '' })
         }
       }
-      const skills = this.ctx.get('skills')
-      if (typeof skills?.list === 'function') {
-        const summaries = await skills.list({ sessionId, signal })
-        for (const summary of summaries ?? []) {
-          rows.push({ source: 'skill', name: summary.name, description: summary.description ?? '' })
-        }
+      for (const summary of await this.scanSkills(sessionId, signal)) {
+        rows.push({ source: 'skill', name: summary.name, description: summary.description ?? '' })
       }
       // Carry the persisted dictionary so the client can reconcile translations over
       // the same proven RPC, independent of the uiOptions poll and of the GUI origin.
@@ -868,6 +872,32 @@ export default class ChatToolboxService extends TypertRemoteService {
       if (error instanceof RemoteError) throw error
       throw failure('scan-failed', error instanceof Error ? error.message : 'Failed to scan the slash catalog')
     }
+  }
+
+  /**
+   * Skill rows visible to one session, preferring the Session-addressed catalog
+   * that serves the slash menu so the scan and the menu agree. Falls back to the
+   * host registry when that service is absent (non-Web compositions) or when the
+   * session cannot be inspected; an aborted request is never swallowed.
+   * @param {string|undefined} sessionId session whose cwd and preset select the view
+   * @param {AbortSignal|undefined} signal caller lifetime
+   * @returns {Promise<Array<{name:string, description?:string}>>}
+   */
+  async scanSkills(sessionId, signal) {
+    const catalog = this.ctx.get('sessionSkillCatalog')
+    if (sessionId !== undefined && typeof catalog?.list === 'function') {
+      try {
+        const value = await catalog.list({ sessionId }, signal)
+        return Array.isArray(value?.skills) ? value.skills : []
+      } catch (error) {
+        if (signal?.aborted) throw error
+        // An unknown session or a cold catalog degrades to the host registry below.
+      }
+    }
+    const skills = this.ctx.get('skills')
+    if (typeof skills?.list !== 'function') return []
+    const summaries = await skills.list({ sessionId, signal })
+    return Array.isArray(summaries) ? summaries : []
   }
 
   /**

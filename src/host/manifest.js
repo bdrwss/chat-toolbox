@@ -1,7 +1,7 @@
 import TYPERT_REMOTE from '../../remote.js'
 
 /** The merged bundle package. One package, one Host face, both Remote namespaces. */
-export const PACKAGE = '@local/chat-toolbox'
+export const PACKAGE = 'dsh-chat-toolbox'
 
 /**
  * The merged strict Remote metadata.

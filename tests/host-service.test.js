@@ -259,7 +259,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   )
 
   const manifest = createHostManifest()
-  assert.equal(manifest.package, '@local/chat-toolbox')
+  assert.equal(manifest.package, 'dsh-chat-toolbox')
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
@@ -399,6 +399,58 @@ test('scanSlash lists command and skill rows for a session', async () => {
       { source: 'skill', name: 'office', description: 'Create or edit Office files' },
     ])
     assert.deepEqual(res.overrides, {}, 'scan carries the persisted dictionary for client reconcile')
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('scanSlash reads the Session-addressed skill catalog the slash menu uses', async () => {
+  const host = await createMockHost()
+  host.ctx.provide('commands')
+  host.ctx.commands = { list: () => [] }
+  // The root registry sees only host-plane runtime skills in the Web composition;
+  // a scan that reads it disagrees with the open menu, so it must not be consulted
+  // while the Session catalog answers.
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => { throw new Error('host registry must not be read') } }
+  host.ctx.provide('sessionSkillCatalog')
+  const requested = []
+  host.ctx.sessionSkillCatalog = {
+    async list(request) {
+      requested.push(request.sessionId)
+      return {
+        skills: [
+          { name: 'find-skills', description: 'Helps users discover and install agent skills' },
+          { name: 'bailian-cli', description: 'Aliyun Bailian resource management' },
+        ],
+      }
+    },
+  }
+  try {
+    const res = await host.service.scanSlash({ sessionId: 's-1' })
+    assert.deepEqual(requested, ['s-1'], 'the session skill catalog is asked for the scanned session')
+    assert.deepEqual(res.rows, [
+      { source: 'skill', name: 'find-skills', description: 'Helps users discover and install agent skills' },
+      { source: 'skill', name: 'bailian-cli', description: 'Aliyun Bailian resource management' },
+    ])
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('scanSlash falls back to the host registry when the Session catalog rejects', async () => {
+  const host = await createMockHost()
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => [{ name: 'office', description: 'Create or edit Office files' }] }
+  host.ctx.provide('sessionSkillCatalog')
+  host.ctx.sessionSkillCatalog = {
+    async list() { throw new Error('session is cold') },
+  }
+  try {
+    const res = await host.service.scanSlash({ sessionId: 's-1' })
+    assert.deepEqual(res.rows, [
+      { source: 'skill', name: 'office', description: 'Create or edit Office files' },
+    ])
   } finally {
     await host.dispose()
   }

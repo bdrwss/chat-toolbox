@@ -9,7 +9,7 @@ const read = rel => readFile(new URL(rel, root), 'utf8')
 
 test('browser artifact is a self-contained loader with only baseline externals', async () => {
   const artifact = await read('client.js')
-  assert.match(artifact, /^window\.__ModuleLoader__\.load\(\{id:'@local\/chat-toolbox',factory:require=>\{/)
+  assert.match(artifact, /^window\.__ModuleLoader__\.load\(\{id:'dsh-chat-toolbox',factory:require=>\{/)
   for (const name of ['react', 'react-dom', 'zod']) {
     assert.ok(artifact.includes(`require("${name}")`), `expected external require("${name}")`)
   }
@@ -61,13 +61,13 @@ test('browser artifact exactly matches an in-memory build of the current sources
     external: ['react', 'react-dom', 'zod'],
     logLevel: 'silent',
   })
-  const expected = `window.__ModuleLoader__.load({id:'@local/chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${result.outputFiles[0].text}\nreturn module.exports;}});\n`
+  const expected = `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${result.outputFiles[0].text}\nreturn module.exports;}});\n`
   assert.equal(await read('client.js'), expected)
 })
 
 test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', async () => {
   const manifest = JSON.parse(await read('package.json'))
-  assert.equal(manifest.name, '@local/chat-toolbox')
+  assert.equal(manifest.name, 'dsh-chat-toolbox')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(manifest.dsh.client.platform, 'web')
   assert.equal(manifest.dsh.client.immediately, true)
@@ -148,7 +148,7 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
 test('patch inserts the toolbox plugin row with the manifest name', async () => {
   const patch = await read('cordis.patch.yml')
   assert.match(patch, /id: chat-toolbox/)
-  assert.match(patch, /name: '@local\/chat-toolbox'/)
+  assert.match(patch, /name: 'dsh-chat-toolbox'/)
 })
 
 test('locale titles name the toolbox, not a single feature', async () => {

@@ -31,7 +31,7 @@ test('plain JavaScript Remote decoration and Host manifest are valid', () => {
   assert.equal(descriptor.methods[2].method, 'preview')
   // The merged bundle owns one Host manifest for both services, so it validates
   // against the merged package and carries every invocation of the bundle.
-  const manifest = validateTypertManifest('@local/chat-toolbox', createHostManifest())
+  const manifest = validateTypertManifest('dsh-chat-toolbox', createHostManifest())
   assert.equal(manifest.face, 'host')
   assert.equal(manifest.model.services.length, 2)
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])

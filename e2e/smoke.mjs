@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * PromptCraft browser smoke test for the merged @local/chat-toolbox plugin.
+ * PromptCraft browser smoke test for the merged dsh-chat-toolbox plugin.
  *
- * Drives the PromptCraft surfaces of @local/chat-toolbox in a real DeepSeek
+ * Drives the PromptCraft surfaces of dsh-chat-toolbox in a real DeepSeek
  * Harness Web UI inside a throwaway Chromium profile: composer button
  * visibility, hover tooltip, right-click "Configure prompt", the settings deep
  * link, and the summary-card/pencil editor toggle. It never sends a message and
@@ -138,7 +138,7 @@ async function main() {
     return
   }
 
-  console.log(`PromptCraft E2E smoke test (@local/chat-toolbox)\n  target: ${options.url.replace(/token=[^&]+/, 'token=***')}`)
+  console.log(`PromptCraft E2E smoke test (dsh-chat-toolbox)\n  target: ${options.url.replace(/token=[^&]+/, 'token=***')}`)
   const browser = await launchBrowser({ headless: !options.headed })
   let cdp
   try {

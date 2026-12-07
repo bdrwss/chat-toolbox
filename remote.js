@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { createTypertRemoteInfo } from './src/vendor/typert-remote-info.js'
 
-const PACKAGE = '@local/chat-toolbox'
+const PACKAGE = 'dsh-chat-toolbox'
 
 let recallRequestSchemaValue
 let strictRecallRequestSchemaValue

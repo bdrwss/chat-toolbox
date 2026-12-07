@@ -1,10 +1,10 @@
 # Chat toolbox user guide
 
-`@local/chat-toolbox` is one DeepSeek Harness plugin that carries five features: **message recall**, **prompt enhancement** (the **PromptCraft** sparkle button), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer**. This guide walks through installing it, finding the two settings sections, and using each feature. The short feature reference is [DETAIL.md](DETAIL.md); maintainer and release rules are in [AGENTS.md](../AGENTS.md).
+`dsh-chat-toolbox` (the npm package name; the Loader row id is still `chat-toolbox`) is one DeepSeek Harness plugin that carries five features: **message recall**, **prompt enhancement** (the **PromptCraft** sparkle button), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer**. This guide walks through installing it, finding the two settings sections, and using each feature. The short feature reference is [DETAIL.md](DETAIL.md); maintainer and release rules are in [AGENTS.md](../AGENTS.md).
 
 ## Install and enable
 
-1. In DSH open **Plugins → Add plugin** and enter `git+https://github.com/bdrwss/chat-toolbox.git` (append `#<commit-sha>` to pin a revision), select a local checkout, or paste the URL or path of `local-chat-toolbox-X.Y.Z.tgz` from the Releases page.
+1. In DSH open **Plugins → Add plugin** and enter the npm package name `dsh-chat-toolbox` (or `dsh-chat-toolbox@<version>`). You can also enter `git+https://github.com/bdrwss/chat-toolbox.git` (append `#<commit-sha>` to pin a revision), select a local checkout, or paste the URL or path of `dsh-chat-toolbox-X.Y.Z.tgz` from the Releases page. An npm install gets a **Versions** section on its page, so later releases arrive through an **Update** button.
 2. Enable the plugin and open a new session. The client bundle loads at startup, so restart DSH once if the recall buttons, the activity bar, or the composer's sparkle button do not appear.
 3. One package installs both halves. If `@local/prompt-enhancer` is still installed, remove it first: this package supersedes it and registers the same client surfaces, so the two are not meant to run side by side.
 

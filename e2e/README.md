@@ -1,6 +1,6 @@
 # 会话工具箱 E2E（浏览器冒烟测试）
 
-`e2e/smoke.mjs` 把此前“项目外的临时 Playwright 验证”沉淀成仓库内可重复运行的用例：在真实 Chromium 中加载一个正在运行的 DeepSeek Harness Web UI，验证合并后的插件 `@local/chat-toolbox`（会话工具箱）里 PromptCraft 一侧的输入区按钮与设置深链。
+`e2e/smoke.mjs` 把此前“项目外的临时 Playwright 验证”沉淀成仓库内可重复运行的用例：在真实 Chromium 中加载一个正在运行的 DeepSeek Harness Web UI，验证合并后的插件 `dsh-chat-toolbox`（会话工具箱）里 PromptCraft 一侧的输入区按钮与设置深链。
 
 冒烟测试驱动的是本仓库同一个包里的 PromptCraft 界面——星光按钮、右键「配置提示词」菜单与 `prompt-enhancer` 设置分区。消息撤回、侧边栏活动栏、斜杠菜单中文说明与对话区中文化由 `tests/` 下的单元测试覆盖，不在浏览器用例里。
 
@@ -71,7 +71,7 @@ E2E_DSH_URL="http://127.0.0.1:64752/?token=..." npm run test:e2e
 - **401 / “authentication required”**：URL 必须带 `?token=`，直接访问裸端口会被拒绝。
 - **提示输入框已有草稿**：换独立实例，或临时用 `E2E_ALLOW_DIRTY=1`。
 - **深链一步超时**：确认当前 profile 没有其他插件接管设置面板；DS Bot 一类插件会占用 `sidebar.settings`，此时右键深链按设计降级为“请手动打开设置”（单元测试覆盖该行为）。
-- **找不到星光按钮**：确认装的是本仓库（`@local/chat-toolbox`）而不是旧的 `@local/prompt-enhancer`，插件已启用，并且草稿里确实有可增强文字。
+- **找不到星光按钮**：确认装的是本仓库（`dsh-chat-toolbox`）而不是旧的 `@local/prompt-enhancer`，插件已启用，并且草稿里确实有可增强文字。
 - **找不到浏览器**：设置 `E2E_BROWSER`；Linux CI 镜像通常已带 `google-chrome`。
 
 ## CI
