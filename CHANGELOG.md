@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.5 (2026-12-08)
+
+### Fixed
+
+- **The re-run guard now matches what the registry actually says.** 4.0.4 accepted the conflict only in the documented "cannot publish over the previously published versions" form, but npm answers a re-publish with "Cannot publish over previously staged version" (`E409`) first, so a re-run still failed. The pattern covers both wordings, case-insensitively. `E401`, a bare `E403`, and network errors still fail the job, so an auth regression is never mistaken for an already-published version.
+
 ## 4.0.4 (2026-12-08)
 
 The 4.0.3 guard only caught a re-run when the registry CDN had already caught up; this one catches it at the publish itself.
