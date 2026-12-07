@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`latest` no longer points at a version whose tarball is missing.** 4.0.7 published its version document, which moved `latest` onto it, but its tarball never became downloadable (`404`), so a plain `npm install dsh-chat-toolbox` failed for every user until the tag was moved back to 4.0.6. `.github/workflows/repair-dist-tag.yml` retags from Actions, where the token bypasses 2FA, and refuses to point `latest` at a version whose tarball does not download.
+
+### Changed
+
+- **The publish step proves the release before it goes green.** It accepts success only when the packument names the version *and* the tarball that packument lists answers a ranged `GET`; a `HEAD` is `404` from the CDN even for a served tarball. Retries span the CDN window (~6 min). A publish that exits 0 without becoming installable fails the job, and a version conflict is never accepted as evidence of publication.
+
 ## 4.0.7 (2026-12-08)
 
 ### Fixed
