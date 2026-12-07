@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- **`latest` no longer points at a version whose tarball is missing.** 4.0.7 published its version document, which moved `latest` onto it, but its tarball never became downloadable (`404`), so a plain `npm install dsh-chat-toolbox` failed for every user until the tag was moved back to 4.0.6. `.github/workflows/repair-dist-tag.yml` retags from Actions, where the token bypasses 2FA, and refuses to point `latest` at a version whose tarball does not download.
+- **`latest` is not moved onto a version whose tarball cannot be downloaded yet.** When 4.0.7 was released, its version document became readable and moved `latest` onto it minutes before its tarball did, so for that window a plain `npm install dsh-chat-toolbox` failed with `404`. 4.0.7 finished publishing on its own; the tag was moved back to 4.0.6 and later forward again. `.github/workflows/repair-dist-tag.yml` retags from Actions, where the token bypasses 2FA, and refuses to point `latest` at a version whose tarball does not download.
 
 ### Changed
 

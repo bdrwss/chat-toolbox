@@ -66,23 +66,35 @@ Then confirm the tree contains only intended changes (`git status`). If you touc
 
 3. **What the script does**: rebuild → fail if `client.js` drifted → `check` → tests → verify the CHANGELOG section → bump `package.json` → commit `chore(release): vX.Y.Z` → create the annotated tag `vX.Y.Z` → push `main` and the tag.
 
-4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check`, lint, coverage and the build drift check, packs `dsh-chat-toolbox-X.Y.Z.tgz`, publishes the package to npm, and publishes the GitHub Release with that tarball attached.
+4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check`, lint, coverage and the build drift check, publishes the package to npm, packs `dsh-chat-toolbox-X.Y.Z.tgz`, and publishes the GitHub Release with that tarball attached.
 
 Only the tag step publishes anything users install: npm through the `NPM_TOKEN` repository secret (without it the workflow skips the npm step with a warning), and the tarball through the GitHub Release. A push to `main` alone publishes nothing. The merge of the two former plugins is a breaking identity change for the enhancement half, so the first release of the merged tree should be a `major` bump.
+
+5. **A green workflow is not proof of publication — check the registry.** `npm publish` prints its success line and exits 0 for a publish it has only **queued**; that queue can fail afterwards with no further signal, and the version document can then be readable while its tarball still `404`s. Publishing is complete only when both hold:
+
+   ```powershell
+   npm.cmd view dsh-chat-toolbox@X.Y.Z version   # must print X.Y.Z
+   curl.exe -s -o NUL -w "%{http_code}\n" -r 0-0 https://registry.npmjs.org/dsh-chat-toolbox/-/dsh-chat-toolbox-X.Y.Z.tgz   # must print 206
+   ```
+
+   The workflow now enforces exactly this before going green and fails when a publish exits 0 but never becomes installable. Keep the same discipline by hand: after a release, verify the two lines above, and never conclude "published" or "failed" from a single early read — the registry is served through a CDN that lags by seconds to minutes, so **re-read after a delay** before acting. Do not use `HEAD` for that probe; the CDN answers `404` to `HEAD` even for a tarball it serves fine.
+
+6. **If `latest` points at a version whose tarball is missing**, users cannot install the package at all. Fix it through `.github/workflows/repair-dist-tag.yml` (`gh workflow run repair-dist-tag.yml -f version=X.Y.Z`) rather than locally: a local `npm dist-tag` needs an interactive OTP, while the Actions token bypasses 2FA. The workflow refuses to retag onto a version whose tarball does not download. Never delete or rewrite the bad tag — record it in the CHANGELOG and move `latest` forward.
 
 ### npm publishing credentials
 
 - `NPM_TOKEN` is a **Granular Access Token** owned by the npm account `shas001` (the package's sole maintainer). It must have **Bypass two-factor authentication**, **Read and write (publish and stage)** on **All packages** — without Bypass 2FA npm answers 403, and a token scoped to "no packages" fails the same way.
 - It is a short-lived credential (30-day default, 90 days maximum). When it expires, `Publish to npm` fails and the fix is: generate a new token, then `gh secret set NPM_TOKEN --repo bdrwss/chat-toolbox`. Renew it on a calendar, not after a failed release.
 - **Deadline for the token model**: npm has announced that tokens which bypass 2FA stop being usable for direct publishing in **January 2027**. From then on the publish step must move to **Trusted Publishing (OIDC)** — `id-token: write` permission, `npm publish --provenance`, and the repository registered as a trusted publisher on npmjs.com — and `NPM_TOKEN` should be deleted.
-- A `403 ... You cannot publish over the previously published versions: X.Y.Z` means authentication succeeded and the version already exists: nothing is broken, ship the next patch.
+- A `403 ... You cannot publish over the previously published versions: X.Y.Z` (or `409 ... Cannot publish over previously staged version`) means the version is taken: nothing is broken, ship the next patch. Neither wording proves the version is installable — see rule 5 above before declaring the release done.
 
 ## What CI enforces
 
 | Workflow | Trigger | Checks |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | push to `main`, PRs, manual | ubuntu + windows: `pnpm install --frozen-lockfile` → `check` → `lint` → `coverage` → `build` + `git diff --exit-code -- client.js` |
-| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → `lint` → `coverage` → drift check → `npm publish` (when `NPM_TOKEN` is set) → `pnpm pack` → GitHub Release |
+| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → `lint` → `coverage` → drift check → `npm publish` (when `NPM_TOKEN` is set) **verified against the registry** (packument names the version **and** its tarball downloads) → `pnpm pack` → GitHub Release (each step is idempotent, so re-running a tag is safe) |
+| `.github/workflows/repair-dist-tag.yml` | manual | points `latest` at a version given as an input, after proving that version's tarball downloads; for recovering a `latest` that points at a half-published release |
 | `.github/workflows/e2e.yml` | PRs, `main`, nightly, manual | advisory browser smoke test against a fresh DSH web profile; not a required check |
 
 A red CI run blocks a release: fix the cause rather than skipping the check. The coverage floors are the merged tree's measured baseline, not the former enhancement-only 96/90 — the toolbox half is DOM-heavy UI code that never had a coverage gate, and the floor exists to stop the merged suite from regressing.
