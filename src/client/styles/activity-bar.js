@@ -81,9 +81,35 @@ html[data-windows-titlebar]${NOT_DS_BOT_GUARD}:has([data-sidebar-collapsed='true
    toggle, re-skinned; the global panel navigation follows below it and the
    account/settings launcher sits at its foot. The workspace/session list
    scrolls independently to the right of the column, and the whole column
-   survives the sidebar collapsing to its rail. */
+   survives the sidebar collapsing to its rail.
+
+   The activity bar keeps the sidebar's own fill: the two columns read as one
+   surface, and the divider drawn on the column's inner edge is what separates
+   them. Reusing the token keeps light/dark themes correct without a second
+   colour to maintain. */
 ${SB_WIDE} {
+  --dsh-mr-activity-bar-fill: var(--dsw-specific-sidebar-fill);
   position: relative;
+}
+
+/* Paint the column with that fill (z-index 0: above the sidebar's own
+   background, below nav at 1 and the toggle/settings controls at 2) and draw
+   the divider at its inner edge. The strip also keeps the column from
+   inheriting a different background from the host's scroll region. 46px
+   matches the column reserved on that region, and border-box keeps the 0.5px
+   divider inside the band so it sits exactly on the boundary with the
+   workspace list. */
+${SB_WIDE}::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset-block: 0;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  width: 46px;
+  border-inline-end: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsh-mr-activity-bar-fill);
+  pointer-events: none;
 }
 
 /* The icon column spans the whole sidebar, so the navigation must anchor to the
@@ -126,10 +152,15 @@ ${SB_NAV} {
   position: absolute;
   z-index: 1;
   inset-block: 0;
-  /* The nav now resolves against the sidebar root's padding box, so it carries
-     the column's own inline padding (the same 8px the account button uses)
-     instead of inheriting the scroll region's offset. */
-  inset-inline-start: var(--dsh-sidebar-inline-padding, 8px);
+  /* Center the 40px nav inside the 46px activity-bar band painted on the root:
+     (46 - 40) / 2 = 3px. The band is the visible column, so its centre is what
+     the icons must line up with; anchoring to the host's inline padding instead
+     left the icons flush against the band's right edge. */
+  inset-inline-start: 3px;
+  /* Repaint the column here as well as on the root strip above: the nav sits at
+     z-index 1, above the host's sidebar region, so this keeps the column one
+     uniform fill over whatever background the host puts on the scrollport. */
+  background: var(--dsh-mr-activity-bar-fill);
   box-sizing: border-box;
   width: 40px;
   min-height: 0;
@@ -209,7 +240,9 @@ ${SB_TOGGLE} {
   position: absolute;
   z-index: 2;
   top: 8px;
-  inset-inline-start: 10px;
+  /* Same centre line as the nav: the 36px toggle centres in the 46px band with
+     (46 - 36) / 2 = 5px. */
+  inset-inline-start: 5px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -248,7 +281,9 @@ ${SB_SETTINGS} {
   position: absolute;
   z-index: 2;
   bottom: 8px;
-  inset-inline-start: 8px;
+  /* Center the 40px launcher box in the 46px band: (46 - 40) / 2 = 3px. Its
+     36px button then centres with margin-inline: auto. */
+  inset-inline-start: 3px;
   width: 40px;
   align-items: center;
 }
@@ -277,7 +312,8 @@ ${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settin
   position: absolute;
   z-index: 2;
   bottom: 52px;
-  inset-inline-start: 8px;
+  /* Same band centre as the account launcher: (46 - 40) / 2 = 3px. */
+  inset-inline-start: 3px;
   width: 40px;
   display: flex;
   flex-direction: column;
@@ -305,7 +341,9 @@ ${SB_NEW_SESSION} {
   position: absolute;
   z-index: 2;
   inset-block: 0 52px;
-  inset-inline-start: var(--dsh-sidebar-inline-padding, 8px);
+  /* Center the 40px row in the 46px band: (46 - 40) / 2 = 3px. The New Session
+     button inside sits at +2px, so its 36px box keeps the same centre. */
+  inset-inline-start: 3px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;

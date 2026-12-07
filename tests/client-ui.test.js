@@ -432,12 +432,33 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // with the chat toggle at the head and the account button at the foot.
   assert.match(
     css,
-    /scrollport\] > nav\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*var\(--dsh-sidebar-inline-padding, 8px\);[^}]*width:\s*40px;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*none;/s,
+    /scrollport\] > nav\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*3px;[^}]*width:\s*40px;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*none;/s,
   )
   // The head clears the chat toggle (8px + 36px), the New Session row
   // (38px bar + 6px gap), and keeps the panel navigation at y=128 so it lines
   // up with the collapsed rail's reserved New Session slot.
   assert.match(css, /scrollport\] > nav\s*\{[^}]*padding:\s*88px 0 48px;/s)
+  // The activity bar reuses the sidebar fill, so the two columns read as one
+  // surface; a 0.5px divider on the column's inner edge is what separates them.
+  // Both the full-height strip and the nav paint the fill (the nav sits above
+  // any host background on the scroll region), and the strip is border-box so
+  // the divider lands exactly on the 46px boundary with the workspace list.
+  assert.match(css, /--dsh-mr-activity-bar-fill:\s*var\(--dsw-specific-sidebar-fill\)/s)
+  assert.match(css, /scrollport\] > nav\s*\{[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s)
+  assert.match(
+    css,
+    /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*46px;[^}]*border-inline-end:\s*0\.5px solid var\(--dsw-alias-border-l2\);[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s,
+  )
+  // Every icon in the expanded column is centred inside the 46px band painted
+  // on the root: inset = (46 - box) / 2, so 3px for the 40px nav/row/launcher
+  // boxes and 5px for the 36px toggle. Anchoring these to the host's inline
+  // padding instead put the whole column 5px right of the band's centre, which
+  // read as icons hugging the band's right edge.
+  assert.match(css, /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*width:\s*46px;/s)
+  assert.match(css, /:has\(\[data-slot='sidebar\.brand\.name'\]\) > button\[data-sidebar-toggle\]\s*\{[^}]*inset-inline-start:\s*5px;/s)
+  assert.match(css, /> div > div:has\(> \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
+  assert.match(css, /> div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
+  assert.match(css, /> div > div:has\(button\.bt-return\)[^{]*\{[^}]*inset-inline-start:\s*3px;/s)
   // Labels and unpin controls are hidden, buttons become 36px icon squares.
   assert.match(css, /> nav button > span:not\(:first-child\)\s*\{[^}]*display:\s*none;/s)
   assert.match(css, /> nav > div > :nth-child\(n \+ 2\)\s*\{[^}]*display:\s*none;/s)
@@ -463,8 +484,9 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
     /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-slot='sidebar'\] > div\s*\{[^}]*transition:\s*none\s*!important;/s,
   )
   // The existing collapse toggle is moved into the head of the column and
-  // re-skinned as a chat bubble drawn from the button's own ink.
-  assert.match(css, /> button\[data-sidebar-toggle\]\s*\{[^}]*position:\s*absolute;[^}]*top:\s*8px;[^}]*inset-inline-start:\s*10px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
+  // re-skinned as a chat bubble drawn from the button's own ink. Its 5px inset
+  // is the same band centring as the nav: (46 - 36) / 2.
+  assert.match(css, /> button\[data-sidebar-toggle\]\s*\{[^}]*position:\s*absolute;[^}]*top:\s*8px;[^}]*inset-inline-start:\s*5px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
   assert.match(css, /\[data-sidebar-toggle\] > svg,\s*\[data-slot='sidebar'\] \[data-sidebar-toggle\] > span:not\(\[data-slot\]\)\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /\[data-sidebar-toggle\]::before\s*\{[^}]*background-color:\s*currentColor;[^}]*(?:-webkit-)?mask-image:\s*url\("data:image\/svg\+xml,[^"]+%3Cpath[^"]+"\);/s)
   // Expanded New Session row spans the activity bar from y=0 and resets the
