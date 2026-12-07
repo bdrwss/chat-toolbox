@@ -1,5 +1,6 @@
 import TYPERT_REMOTE from '../remote.js'
 import { createRecallController } from './client-workflow.js'
+import { mountEnhancerSurfaces } from './enhancer/client/index.js'
 import { zh, en } from './client/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
 import { MESSAGE_RECALL_STYLES } from './client/styles/message-recall.js'
@@ -228,10 +229,15 @@ export const inject = ['remote', 'slots', 'locale', 'sessions', 'workspaces', 'u
 export async function apply(ctx) {
   const disposeRemote = await ctx.remote.$mount(TYPERT_REMOTE)
   const ui = ctx.inject(
-    ['remote.chatToolbox', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation'],
+    ['remote.chatToolbox', 'remote.promptEnhancer', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation'],
     (child) => {
       child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh }, en: { ...en, ...settingsEn } }), 'chat-toolbox: dictionaries')
       child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
+
+      // Prompt enhancement: sparkle button, its settings section, and its own
+      // locale namespace. It shares this bundle and this Loader row, so it reads
+      // the same configuration form the toolbox settings page edits.
+      mountEnhancerSurfaces(child, child.remote.promptEnhancer)
 
       // Optional VS Code-style sidebar activity bar, driven by the Host's
       // `sidebarActivityBar` config through the uiOptions Remote endpoint.

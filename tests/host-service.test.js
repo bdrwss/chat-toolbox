@@ -96,6 +96,13 @@ async function createMockHost(overrides = {}) {
     agentDefaultModel: {
       currentSelection: () => overrides.defaultModel ?? { provider: 'deepseek', model: 'deepseek-chat' },
     },
+    // The merged plugin also hosts prompt enhancement, which injects the LLM
+    // service. These recall tests never call it, so a throwing stub is enough.
+    llm: {
+      async listProviders() { throw new Error('llm.listProviders is not part of the recall fixture') },
+      async listModels() { throw new Error('llm.listModels is not part of the recall fixture') },
+      async prepareCall() { throw new Error('llm.prepareCall is not part of the recall fixture') },
+    },
     sessionQuery: {
       async observeSession(sessionId) {
         const obs = observations.get(sessionId)
@@ -226,7 +233,9 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   const manifest = createHostManifest()
   assert.equal(manifest.package, '@local/chat-toolbox')
   assert.equal(manifest.face, 'host')
-  assert.equal(manifest.invocations.length, 9)
+  // The merged bundle publishes one contribution for both services.
+  assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
+  assert.equal(manifest.invocations.length, 12)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
@@ -239,6 +248,9 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
       'chatToolbox/translateSlash',
       'chatToolbox/uiOptions',
       'chatToolbox/undoRecall',
+      'promptEnhancer/enhance',
+      'promptEnhancer/listModels',
+      'promptEnhancer/preview',
     ],
   )
   const recallInput = TYPERT_REMOTE.methods['chatToolbox/recall'].input({ strict: true }).create()
@@ -260,15 +272,17 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
     slashZhOverrides: {},
   }), 'the chat fields stay optional for older clients')
 
-  // Drift guard: every Remote method must have a manifest member and its result
-  // typeSymbol declared in manifest types, so schema/manifest/client cannot diverge.
-  const members = manifest.model.services[0].members.map(m => m.name)
-  const typeNames = manifest.model.services[0].types.map(t => t.name)
+  // Drift guard: every Remote method must have a manifest member in its own
+  // service entry and its result typeSymbol declared there, so schema, manifest,
+  // and client cannot diverge across either merged namespace.
+  const servicesByKey = new Map(manifest.model.services.map(service => [service.key, service]))
   for (const [endpoint, method] of Object.entries(TYPERT_REMOTE.methods)) {
-    const name = endpoint.split('/')[1]
-    assert.ok(members.includes(name), `manifest missing member ${name}`)
+    const [serviceKey, name] = endpoint.split('/')
+    const service = servicesByKey.get(serviceKey)
+    assert.ok(service, `manifest missing service ${serviceKey}`)
+    assert.ok(service.members.some(member => member.name === name), `manifest missing member ${name}`)
     const symbol = method.result.typeSymbol.split('#')[1]
-    assert.ok(typeNames.includes(symbol), `manifest missing type ${symbol}`)
+    assert.ok(service.types.some(type => type.name === symbol), `manifest missing type ${symbol}`)
   }
 })
 
@@ -481,7 +495,7 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 9), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 12), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

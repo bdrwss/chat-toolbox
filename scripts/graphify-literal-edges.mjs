@@ -54,7 +54,6 @@ const links = graph.links ?? graph.edges ?? [];
 
 // Selection must not depend on the graph's current edges: a strip/re-apply
 // cycle would otherwise move owners and emit different pairs each run.
-const byId = new Map(nodes.map((n) => [n.id, n]));
 const byFile = new Map();
 for (const n of nodes) {
   const f = (n.source_file ?? '').replace(/\\/g, '/');

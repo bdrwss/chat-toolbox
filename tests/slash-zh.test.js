@@ -317,13 +317,11 @@ test('two mounted guards both stay live: disposing one keeps the other refreshin
 
   const prevDocument = globalThis.document
   const prevObserver = globalThis.MutationObserver
-  let callback = null
   const menus = [menuA, menuB]
   globalThis.document = {
     body: { querySelectorAll(sel) { return sel === '[data-trigger-menu]' ? menus.slice(0, active) : [] } },
   }
   globalThis.MutationObserver = class {
-    constructor(cb) { callback = cb }
     observe() {}
     disconnect() {}
   }

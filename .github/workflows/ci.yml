@@ -10,17 +10,32 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    name: check + lint + coverage + build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is the primary user platform; the matrix catches path,
+        # line-ending and case-sensitivity differences the Linux run cannot.
+        os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v6
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
         with:
-          version: 10
+          # Pinned to the release that produced the committed pnpm-lock.yaml.
+          version: 12
 
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -29,12 +44,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Syntax check
-        run: pnpm run check
+        run: pnpm check
 
-      - name: Test
-        run: pnpm test
+      - name: Lint
+        run: pnpm lint
 
+      # Coverage runs the whole suite, then enforces the line and branch floors.
+      - name: Tests and coverage
+        run: pnpm coverage
+
+      # A committed client.js that differs from a fresh build fails the job.
       - name: Verify committed client.js matches sources
         run: |
-          pnpm run build
+          pnpm build
           git diff --exit-code -- client.js

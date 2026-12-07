@@ -17,6 +17,7 @@ coverage/
 
 # Local test artifacts
 recall-e2e/
+e2e/artifacts/
 
 # Graphify knowledge graph output (local artifact)
 graphify-out/

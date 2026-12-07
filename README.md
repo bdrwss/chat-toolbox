@@ -4,13 +4,17 @@
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
-Chat toolbox for DeepSeek Harness — one plugin that bundles four independently useful layers: **message recall** (with file restore and undo), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese, live.
+Chat toolbox for DeepSeek Harness — one plugin that bundles five independently useful layers: **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with custom model and prompt profiles), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese, live.
 
-Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro).
+Two packages used to carry these layers: `@local/chat-toolbox` had recall, the activity bar, and the two Chinese layers; `@local/prompt-enhancer` (UI name **PromptCraft**) had prompt enhancement. They are now one package with one Loader row, so installing this plugin gives you all five features and there is no second package to enable.
+
+A task-oriented walkthrough — install, the two settings sections, and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文).
+
+Formerly `@local/message-recall-pro`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
 
 ## Installation
 
-Built for the DSH 0.2.2-rc.5 line. The `client.js` browser bundle is committed, so installing from Git needs no local build.
+Built for the DSH 0.2.2-rc.5 line. One package installs everything — the Host plugin, the merged Remote contract, both settings sections, and the committed `client.js` browser bundle, so installing from Git needs no local build. If you previously installed `@local/prompt-enhancer`, remove that entry first: this package supersedes it (see [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer)).
 
 **From Git (recommended for sharing).** In DSH open **Plugins → Add plugin** and enter:
 
@@ -28,21 +32,22 @@ cd chat-toolbox
 npm install
 ```
 
-Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing `src/client/**`.
+Then choose **Plugins → Add plugin** and select that directory. A local directory install links the checkout, so delete nothing afterwards, and rebuild with `npm run build` after changing anything under `src/`.
 
 **From a release tarball.** Download `local-chat-toolbox-X.Y.Z.tgz` from [Releases](https://github.com/bdrwss/chat-toolbox/releases), then paste its URL or local path into **Plugins → Add plugin**.
 
 ## Using the plugin
 
-![Where the two tools appear: sidebar activity bar, recall on a sent message, recall last message in the header, undo toast](docs/usage.png)
+![Where the toolbox tools appear: sidebar activity bar, recall on a sent message, recall last message in the header, undo toast](docs/usage.png)
 
-Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage.svg)): ① sidebar activity bar ② recall on a sent message ③ recall last message in the session header ④ undo toast.
+Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage.svg)): ① sidebar activity bar ② recall on a sent message ③ recall last message in the session header ④ undo toast. It draws the toolbox surfaces only — the composer's sparkle button and the PromptCraft settings page are not in it.
 
-- **Enable it** in the plugin list after installing and open a new session. If the recall buttons or the activity bar do not appear, restart DSH once — the client bundle is loaded at startup.
+- **Enable it** in the plugin list after installing and open a new session. If the recall buttons, the activity bar, or the composer's sparkle button do not appear, restart DSH once — the client bundle is loaded at startup.
 - **Recall a message**: the recall icon sits next to **Copy** on every user message; the session header offers **Recall last message**; pending steering messages get a compact bar above the composer. Recalling restores the files that message changed and archives the original session.
-- **Undo** a recall from the overlay toast, until you send a new message.
-- **Settings**: **Settings → Chat toolbox** controls both tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`).
-- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. Turning `persist` off deletes that file.
+- **Enhance a prompt**: with text in the composer, click the sparkle button at its right. The rewritten draft replaces what you typed, the button turns into an undo icon, and right-clicking it opens **Configure prompt**.
+- **Undo** a recall from the overlay toast, until you send a new message. A prompt enhancement has its own inline undo on the sparkle button.
+- **Settings**: the plugin ships two sections — **Settings → Chat toolbox** for the toolbox tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), and **Settings → PromptCraft** for the enhancement profiles. Both edit the same plugin configuration.
+- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`; the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file.
 - **Upgrade**: install the newer version the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
 - **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
 - **Check the installed version**: the plugin's row in **Plugins** shows it, and `package.json` in the installed package directory is authoritative. What each version changed is in [CHANGELOG.md](CHANGELOG.md); when each release shipped, and the artifact it carried, is in [docs/RELEASES.md](docs/RELEASES.md).
@@ -51,10 +56,13 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 
 | Tool | Default | Summary |
 | --- | --- | --- |
-| **Message recall** | on | One-click recall of pending or sent user messages from the message action row, the pending-steering strip, or the session header, with file restore, composer backfill, and undo. |
+| **Message recall** | always on | One-click recall of pending or sent user messages from the message action row, the pending-steering strip, or the session header, with file restore, composer backfill, and undo. |
+| **Prompt enhancement** | always on | The composer's sparkle button rewrites the current draft while keeping slash commands and structured reference chips; it never sends automatically, offers inline undo, and uses a model/prompt profile you pick in Settings. |
 | **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
 | **Slash menu Chinese descriptions** | on | Shows skill and command descriptions in the `/` popup in Chinese; names, aliases, and proper nouns stay verbatim. Display-only — skill/command behavior is unchanged. |
 | **Conversation Chinese layer** | on | Shows the English text of chat rows (reasoning previews, tool calls, shell commands, row errors, context producers) in Chinese, live. Display-only: it appends a bilingual line or rewrites the row text, and dictionary identifiers resolve with no request. |
+
+The activity bar, the slash-menu descriptions, and the conversation layer each have an on/off switch on the settings page; message recall and prompt enhancement are always mounted and hide their own affordances where they do not apply (a session without recallable messages, an empty draft).
 
 ## Message recall
 
@@ -94,9 +102,26 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - **Display-only and best-effort**: rows are found through the semantic `data-variant` / `data-context-source` / `data-context-summary` attributes; if a future DSH build drops them the guard stays passive. Translation failures leave the row in its original language and log one console warning — the dictionary keeps working.
 - Optional: turn it off on the plugin's settings page (`chatZh`) or with the header button.
 
+## Prompt enhancement
+
+- **Sparkle button**: sits at the right of the composer and appears only while the draft holds text worth enhancing — an empty draft, or one that is only a slash command or a reference chip, hides it. Clicking it rewrites the draft in place; it never sends the message, never starts a turn, and never sends attachment contents or the conversation history to the model.
+- **Inline undo**: a success toast confirms the change and the sparkle turns into an undo icon; one click restores the original draft. Editing again returns the button to the sparkle, and the editor's native undo keeps working.
+- **Chip-safe**: for a slash command only the arguments are rewritten, and the command chip stays in front of the result; structured references (files, folders, sessions) are sent as numbered markers. Before write-back every marker must appear exactly once, in the original order — one automatic repair is attempted, and a result that still loses, duplicates, reorders, or invents a marker is rejected with a notice while the draft stays unchanged.
+- **Profiles**: the default profile follows the current session model, uses the adapter's default temperature and the least supported reasoning effort, and its built-in prompt is read-only. Each custom profile saves its own provider, model, temperature, reasoning effort, and prompt; the plugin appends the command/reference marker protocol, so a custom prompt only describes the rewriting style.
+- **Manage and preview**: **Settings → General → PromptCraft settings** (or the **PromptCraft** section in the settings navigation) switches the active profile, edits it, exports every custom profile to JSON, imports that format back, and runs **Try the current profile** — one enhancement of sample text whose result stays in the panel. Right-click the sparkle button → **Configure prompt** opens the same section.
+- **Failure is safe**: empty output, truncation, tool calls, timeouts, and model errors never write partial text back. A request waits up to 180 seconds (`timeoutMs`) and can be cancelled by clicking the spinner or by editing the draft.
+- **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries only the command name, the arguments to rewrite, and the references' readable labels and clipboard text.
+
 ## Settings
 
-Open **Settings → Chat toolbox** (also linked from a row in General settings) to control both tools and how much restore data is kept. Values are stored in the DSH profile through the plugin config.
+The plugin ships **two settings sections**, both also linked from rows under General settings, and both edit the same configuration form — the single `chat-toolbox` Loader row:
+
+- **Settings → Chat toolbox** — the toolbox tools and how much recall data is kept.
+- **Settings → PromptCraft** — the enhancement profiles, their import/export, and the sample preview.
+
+Values are stored in the DSH profile through the plugin config; invalid stored values fall back to their defaults individually.
+
+### Chat toolbox settings
 
 | Setting | Default | Range | Description |
 | --- | --- | --- | --- |
@@ -116,28 +141,45 @@ Open **Settings → Chat toolbox** (also linked from a row in General settings) 
 
 Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`.
 
-Invalid stored values fall back to their defaults individually.
+### PromptCraft settings
+
+| Setting | Default | Range | Description |
+| --- | --- | --- | --- |
+| `activeProfile` | `default` | `default` or a custom profile id | The profile the composer enhances with. The default profile follows the session model and cannot be edited; custom profiles are created on the page. |
+| `profiles` | `[]` | list | Custom profiles, each with a name, provider, model, temperature (0–2), reasoning effort, and prompt (≤ 65536 characters). Written by the page. |
+| `maxInputBytes` | 32768 | ≥ 1 | Host cap on the request payload; a longer draft is rejected as too large. Config-only: the page has no field for it. |
+| `maxOutputTokens` | 8192 | ≥ 1 | Token ceiling for one enhancement; hitting it reports truncation instead of applying a cut-off result. Config-only. |
+| `maxOutputBytes` | 65536 | ≥ 1 | Host cap on the streamed output. Config-only. |
+| `timeoutMs` | 180000 | 1–2147483647 | Per-request timeout in milliseconds; a timeout leaves the draft unchanged. Config-only. |
+
+A read-only settings document turns both pages read-only: they still show the current values, but nothing is saved.
 
 ## Layout
 
 ```
-index.js                    Host service (recall / archive / undo / uiOptions RPC)
-remote.js                   Typert Remote descriptors shared by Host and client
+index.js                    Host plugin: ChatToolboxService (recall / archive / undo / uiOptions RPC)
+                            constructs PromptEnhancerService in the same fiber (enhance / preview / listModels)
+remote.js                   Merged Typert Remote descriptors for both services
 client.js                   esbuild bundle of src/client.js (committed; never edit by hand)
-cordis.patch.yml            Loader patch that inserts the chat-toolbox plugin row
+cordis.patch.yml            Loader patch that inserts the single chat-toolbox plugin row
+locale/                     Plugin metadata (title + description) for zh / en / ja / ko
 src/
   recall-plan.js            Pure session-log truncation planner
   file-snapshots.js         Per-message file snapshot store with persistence + rename migration
   retention-settings.js     Shared settings normalization
   client-workflow.js        Client orchestration (switch, backfill, undo)
-  settings-page.js          Tool toggles + retention settings page
-  client.js                 Client entry: slot registration & apply()
+  settings-page.js          Chat toolbox settings page (tool toggles + retention)
+  client.js                 Client entry: slot registration & apply(); mounts both halves
+  host/
+    manifest.js             One Host manifest declaring chatToolbox and promptEnhancer
   client/
     strings.js              zh/en UI dictionaries
     icons.js                Inline SVG icon components
     tooltip.js              Portaled tooltip + icon-button wrapper
     utils.js                Clock, content extraction, DOM helpers
     guards.js               DOM guards for the activity bar
+    panel-menu.js           Right-click unpin menu on the sidebar's panel launchers
+    panel-pins.js           Records unpinned launchers and replays them on the next start
     slash-zh.js             Slash-menu Chinese descriptions facade (re-exports slash/)
     slash/                  Cohesive slash module group: dict / rows / live / guard / settings
     zh/                     Conversation Chinese layer: dict / classify / queue / render / guard / live / settings
@@ -152,13 +194,29 @@ src/
       header-recall.js      HeaderQuickRecallButton
       zh-toggle.js          ChatZhToggleButton (header three-state toggle)
       toast-overlay.js      RecallToastOverlay
+  enhancer/                 Former prompt-enhancer tree, moved with its relative imports intact
+    service.js              PromptEnhancerService (enhance / preview / listModels)
+    profiles.js             Default/custom profile resolution + the built-in prompt
+    workflow.js             Composer workflow: payload, model call, write-back, cancel
+    compat.js               Config-shape and capability tolerance helpers
+    settings-navigation.js  Settings deep link through the sidebar.settings store action
+    settings-page.js        PromptCraft settings page
+    host/                   schema.js / payload.js / stream.js / repair.js / errors.js
+    client/                 Composer button, tooltip, toast, and the settings UI (index.js mounts them)
   vendor/                   Vendored Typert Remote info helper
 scripts/
-  build.mjs                 esbuild bundle build
+  build.mjs                 esbuild bundle build (npm run build:watch adds --watch)
+  check.mjs                 node --check over every .js/.mjs in the repo
+  coverage.mjs              The test suite plus Node coverage, with the line/branch floors
   release.mjs               One-command release: build, verify, test, bump, tag, push
-tests/                      node:test suites (artifact, host service, client UI, workflow, snapshots)
-.github/workflows/          ci.yml (checks + bundle drift) and release.yml (pack + GitHub Release)
-docs/                       Plugin detail documents (DETAIL.md / DETAIL.zh.md), preview image, release history
+  graphify-literal-edges.mjs  Local knowledge-graph edge helper (not shipped)
+tests/                      Toolbox node:test suites (artifact, host service, client UI, workflow, snapshots)
+tests/enhancer/             The former prompt-enhancer suites, with their import paths rewritten
+e2e/                        Advisory browser smoke test (smoke.mjs + a dependency-free CDP helper)
+.github/workflows/          ci.yml (checks, lint, coverage, bundle drift), release.yml (pack + GitHub Release),
+                            e2e.yml (advisory smoke test)
+docs/                       DETAIL.md / DETAIL.zh.md / DETAIL.ja.md / DETAIL.ko.md, GUIDE.md / GUIDE.en.md,
+                            preview image, usage sketch, release history
 AGENTS.md                   Maintainer and agent rules, release procedure
 CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 ```
@@ -167,12 +225,15 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 
 - DeepSeek Harness session logs are append-only, so recalling a sent message creates a truncated replacement session and archives the original session.
 - Subagent sessions and read-only shared sessions do not expose recall actions.
+- Prompt enhancement needs a configured model route. With no usable model the request fails with an error and the draft stays unchanged, and creating a custom profile needs the model catalog to load first (the `+` button stays disabled until it does). The default profile follows the session model, so it needs that route to be configured too.
 - Per-message recall shadows the keyed `conversation.chat.node` (`user` / `steering`) renderer while delegating message body rendering to the `conversation.chat.user.content` factory. Because `SlotCore` prevents duplicate declaration of `conversation.chat.user.before`, optional source headers registered into that slot are omitted while this plugin is active.
 - The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; under 768px (drawer mode) the bar appears with the overlay drawer.
 - The client learns about `sidebarActivityBar` toggles by polling the `uiOptions` RPC every 15 seconds, so toggling the setting applies within one poll cycle.
 - The conversation Chinese layer is a best-effort display layer over the rows the chat renders (virtualized: only visible rows exist in the DOM). Machine translation needs the optional translator plugin; without it, dictionary identifiers still resolve and prose stays as written.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
 - Slash-menu Chinese descriptions is a display-layer DOM swap (like the activity bar), best-effort across DSH upgrades; it only translates entries present in the built-in dictionary or the user override file, and never changes what the model or host sees.
+- Both settings sections share one configuration form (the single `chat-toolbox` Loader row), so they cannot be enabled, disabled, or reset independently: turning the plugin off hides the sparkle button together with the toolbox tools, and a read-only settings document stops saving on both pages.
+- The right-click **Configure prompt** deep link needs the host's settings navigation. When another plugin hosts the settings panel (for example DS Bot's settings dialog), DSH exposes no programmatic section navigation to third-party plugins, so the action asks you to open Settings and choose **PromptCraft** instead; the section and its General-settings row keep working.
 
 ## Upgrading from `message-recall-pro`
 
@@ -182,20 +243,35 @@ The package was renamed from `@local/message-recall-pro` to `@local/chat-toolbox
 - **Restore data**: state now lives in `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. When that file is absent, the plugin reads the old `%USERPROFILE%\.dsh\message-recall-pro\file-snapshots.json` once and saves it under the new path. The old directory is left untouched and can be deleted afterwards.
 - **Config**: plugin config is keyed by the loader entry id, so a renamed entry starts from defaults. Re-apply any non-default retention values you had set.
 
+## Upgrading from `@local/prompt-enhancer`
+
+Prompt enhancement now ships inside this package: one Loader row, one `client.js`, one configuration form.
+
+- **Remove the old plugin**: delete the `@local/prompt-enhancer` entry from the plugin list and enable this one instead. Both halves register the same client surfaces and the same `promptEnhancer` Remote namespace, so they are not meant to run side by side.
+- **Profiles**: plugin config is keyed by the loader entry id, so the enhancement fields start from defaults (`activeProfile: default`, no custom profiles). Re-create your profiles on **Settings → PromptCraft**, or try **Import profiles** with a JSON export from the old plugin.
+- **Settings location**: the enhancement section is now **PromptCraft**, beside **Chat toolbox** in the same settings panel, and the General-settings row is labelled **PromptCraft settings**.
+
 ## Development
 
 Contributor setup, commit conventions, and the PR checklist are in [CONTRIBUTING.md](CONTRIBUTING.md); maintainer and agent rules, including the release procedure, are in [AGENTS.md](AGENTS.md).
 
 ```powershell
 pnpm.cmd install
-npm.cmd run build   # rebuild client.js from src/client.js
-npm.cmd run check
-npm.cmd test
+npm.cmd run build        # rebuild client.js from src/client.js
+npm.cmd run build:watch  # the same build, watching the client sources
+npm.cmd run check        # node --check over every .js/.mjs in the repo
+npm.cmd run lint         # oxlint, zero-warning gate
+npm.cmd test             # tests/*.test.js + tests/enhancer/*.test.js
+npm.cmd run coverage     # the same suite with Node coverage, line/branch floors
 ```
 
 On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`.
 
-**Before committing**, after changing anything under `src/client/**` (or any module it imports), run `npm.cmd run build` first: the committed `client.js` is the browser bundle and must match the sources, and `tests/artifact.test.js` fails when it is stale.
+`npm run coverage` enforces line ≥ 90% and branch ≥ 77%. The floors are the merged tree's measured baseline, not the former enhancement-only 96/90: the toolbox half is DOM-heavy UI code that never had a coverage gate, and the floor exists to stop the merged suite from regressing.
+
+CI (`.github/workflows/ci.yml`) runs the same gates on ubuntu and windows: install → `check` → `lint` → `coverage` → build drift check. The browser smoke test is advisory: `npm.cmd run test:e2e` drives a running DSH Web instance and is documented in [e2e/README.md](e2e/README.md).
+
+**Before committing**, after changing anything under `src/` (either half) or any module the client entry imports, run `npm.cmd run build` first: the committed `client.js` is the browser bundle and must match the sources, and `tests/artifact.test.js` fails when it is stale.
 
 ### Release
 
@@ -205,4 +281,6 @@ Add a `## X.Y.Z` section to `CHANGELOG.md` and commit it, then:
 npm.cmd run release -- patch    # or minor / major / an explicit x.y.z
 ```
 
-The script rebuilds, fails when the committed `client.js` drifted from `src/client.js`, runs `check` and the tests, bumps `package.json`, commits `chore(release): vX.Y.Z`, creates the annotated tag, and pushes `main` plus the tag. Pushing the tag starts the Release workflow, which re-runs the checks, packs the tarball, and publishes the GitHub Release. Flags go after `--` (`npm run release -- patch --dry-run`): `--dry-run`, `--no-push`, `--skip-tests`, `--skip-changelog-check`.
+The script rebuilds, fails when the committed `client.js` drifted from `src/client.js`, runs `check` and the tests, verifies the CHANGELOG section, bumps `package.json`, commits `chore(release): vX.Y.Z`, creates the annotated tag, and pushes `main` plus the tag. Pushing the tag starts the Release workflow, which re-runs `check`, `lint`, and `coverage`, verifies the build, packs the tarball, and publishes the GitHub Release. Flags go after `--` (`npm run release -- patch --dry-run`): `--dry-run`, `--no-push`, `--skip-tests`, `--skip-changelog-check`.
+
+`version` in `package.json` is written by this script only: do not bump it by hand and do not create release tags manually, because the Release workflow fails when the tag and `package.json` disagree. The first release of the merged tree is a `major` bump to `3.0.0` (`npm.cmd run release -- major`).

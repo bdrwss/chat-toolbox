@@ -316,7 +316,141 @@ const saveSlashOverridesResultJsonSchema = {
   additionalProperties: true,
 }
 
-/** Client-callable message recall, archive finalization, undo, and UI options endpoints. */
+// ---------------------------------------------------------------------------
+// Prompt enhancement (`promptEnhancer/*`), merged from `@local/prompt-enhancer`.
+// The registry accepts one contribution per package + face, so both namespaces
+// share this single Remote info; the namespace segment keeps them independent.
+// ---------------------------------------------------------------------------
+
+let enhancerRequestSchemaValue
+let strictEnhancerRequestSchemaValue
+let enhancerResultSchemaValue
+let emptyRequestSchemaValue
+let strictEmptyRequestSchemaValue
+let modelListResultSchemaValue
+let previewRequestSchemaValue
+let strictPreviewRequestSchemaValue
+
+const referenceFields = () => ({
+  marker: z.string().min(1),
+  label: z.string(),
+  clipboardText: z.string().min(1),
+  appearance: z.enum(['session', 'file', 'folder']).optional(),
+})
+
+const commandFields = () => ({ name: z.string().min(1) })
+
+const enhancerRequestFields = () => ({
+  sessionId: z.string().min(1),
+  prompt: z.string().min(1),
+  command: z.object(commandFields()).optional(),
+  references: z.array(z.object(referenceFields())).optional(),
+})
+
+const strictEnhancerRequestFields = () => ({
+  sessionId: z.string().min(1),
+  prompt: z.string().min(1),
+  command: z.strictObject(commandFields()).optional(),
+  references: z.array(z.strictObject(referenceFields())).optional(),
+})
+
+const enhancerRequestSchema = () => (enhancerRequestSchemaValue ??= z.object(enhancerRequestFields()))
+const strictEnhancerRequestSchema = () => (strictEnhancerRequestSchemaValue ??= z.strictObject(strictEnhancerRequestFields()))
+
+const previewRequestSchema = () => (previewRequestSchemaValue ??= z.object({ prompt: z.string().min(1) }))
+const strictPreviewRequestSchema = () => (strictPreviewRequestSchemaValue ??= z.strictObject({ prompt: z.string().min(1) }))
+
+const enhancerResultSchema = () => (enhancerResultSchemaValue ??= z.object({
+  text: z.string().min(1),
+}))
+
+const emptyRequestSchema = () => (emptyRequestSchemaValue ??= z.object({}))
+const strictEmptyRequestSchema = () => (strictEmptyRequestSchemaValue ??= z.strictObject({}))
+
+const reasoningEffortFields = () => ({ id: z.string().min(1), name: z.string().min(1) })
+const routeFields = () => ({
+  provider: z.string().min(1),
+  providerName: z.string().min(1),
+  model: z.string().min(1),
+  name: z.string().min(1),
+  reasoningEfforts: z.array(z.object(reasoningEffortFields())),
+})
+const modelListResultSchema = () => (modelListResultSchemaValue ??= z.object({
+  routes: z.array(z.object(routeFields())),
+}))
+
+const emptyRequestJsonSchema = additionalProperties => ({
+  type: 'object', properties: {}, additionalProperties,
+})
+
+const modelListResultJsonSchema = {
+  type: 'object',
+  properties: {
+    routes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          provider: { type: 'string', minLength: 1 },
+          providerName: { type: 'string', minLength: 1 },
+          model: { type: 'string', minLength: 1 },
+          name: { type: 'string', minLength: 1 },
+          reasoningEfforts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: { id: { type: 'string', minLength: 1 }, name: { type: 'string', minLength: 1 } },
+              required: ['id', 'name'],
+              additionalProperties: true,
+            },
+          },
+        },
+        required: ['provider', 'providerName', 'model', 'name', 'reasoningEfforts'],
+        additionalProperties: true,
+      },
+    },
+  },
+  required: ['routes'],
+  additionalProperties: true,
+}
+
+const referenceJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    marker: { type: 'string', minLength: 1 },
+    label: { type: 'string' },
+    clipboardText: { type: 'string', minLength: 1 },
+    appearance: { type: 'string', enum: ['session', 'file', 'folder'] },
+  },
+  required: ['marker', 'label', 'clipboardText'],
+  additionalProperties,
+})
+
+const enhancerRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    sessionId: { type: 'string', minLength: 1 },
+    prompt: { type: 'string', minLength: 1 },
+    command: {
+      type: 'object',
+      properties: { name: { type: 'string', minLength: 1 } },
+      required: ['name'],
+      additionalProperties,
+    },
+    references: { type: 'array', items: referenceJsonSchema(additionalProperties) },
+  },
+  required: ['sessionId', 'prompt'],
+  additionalProperties,
+})
+
+const previewRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { prompt: { type: 'string', minLength: 1 } },
+  required: ['prompt'],
+  additionalProperties,
+})
+
+/** Client-callable message recall, archive finalization, undo, UI options, and prompt-enhancement endpoints. */
 export const TYPERT_REMOTE = createTypertRemoteInfo({
   package: PACKAGE,
   methods: {
@@ -582,6 +716,114 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         jsonSchema: saveSlashOverridesResultJsonSchema,
       },
       sourceLocation: { file: 'index.js', line: 160, column: 3 },
+    },
+    'promptEnhancer/enhance': {
+      service: 'promptEnhancer',
+      description: 'Rewrite composer arguments while protecting command and reference chips.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          description: 'Session identity, masked command arguments, and readable reference marker metadata.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#EnhanceRequest`,
+            create: enhancerRequestSchema,
+            jsonSchema: enhancerRequestJsonSchema(true),
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#EnhanceRequest`,
+            create: strictEnhancerRequestSchema,
+            jsonSchema: enhancerRequestJsonSchema(false),
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#EnhanceResult`,
+        create: enhancerResultSchema,
+        description: 'A complete, non-empty enhanced prompt with every supplied reference marker preserved.',
+        jsonSchema: {
+          type: 'object',
+          properties: { text: { type: 'string', minLength: 1 } },
+          required: ['text'],
+          additionalProperties: true,
+        },
+      },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 78, column: 3 },
+    },
+    'promptEnhancer/preview': {
+      service: 'promptEnhancer',
+      description: 'Preview the saved active profile against a sample prompt without touching any draft.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'A sample prompt to rewrite; no Session identity is involved.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#PreviewRequest`,
+          create: previewRequestSchema,
+          jsonSchema: previewRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#PreviewRequest`,
+          create: strictPreviewRequestSchema,
+          jsonSchema: previewRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#EnhanceResult`,
+        create: enhancerResultSchema,
+        description: 'A complete, non-empty rewrite of the sample prompt.',
+        jsonSchema: {
+          type: 'object',
+          properties: { text: { type: 'string', minLength: 1 } },
+          required: ['text'],
+          additionalProperties: true,
+        },
+      },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 82, column: 3 },
+    },
+    'promptEnhancer/listModels': {
+      service: 'promptEnhancer',
+      description: 'List available enhancement models and exact reasoning effort identifiers.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Empty model-catalog request.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ModelListRequest`,
+          create: emptyRequestSchema,
+          jsonSchema: emptyRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ModelListRequest`,
+          create: strictEmptyRequestSchema,
+          jsonSchema: emptyRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ModelListResult`,
+        create: modelListResultSchema,
+        description: 'Available provider/model routes and their model-specific reasoning efforts.',
+        jsonSchema: modelListResultJsonSchema,
+      },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 106, column: 3 },
     },
   },
 }, z)

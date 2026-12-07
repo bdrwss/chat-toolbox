@@ -1,45 +1,53 @@
 # Agent and maintainer guide
 
-This repository is a DeepSeek Harness (DSH) plugin package — `@local/chat-toolbox`, built against the DSH `0.2.2-rc.5` line. `README.md` describes what the plugin does and how to install it; this file describes how to change it safely.
+This repository is a DeepSeek Harness (DSH) plugin package — `@local/chat-toolbox`, built against the DSH `0.2.2-rc.5` line. It carries two feature halves that used to ship as two plugins (`chat-toolbox` and `prompt-enhancer`, UI name **PromptCraft**) in one Loader row. `README.md` describes what the plugin does and how to install it; this file describes how to change it safely.
 
 ## Hard rules
 
-1. **`client.js` is generated.** Never edit it by hand. After changing anything under `src/client/**`, or any module it imports, run `npm run build` and commit the rebuilt bundle. `tests/artifact.test.js` rebuilds the bundle in memory and fails on any byte difference.
-2. **`index.js` and `remote.js` are hand-written** ESM entry points (Host service and Typert Remote descriptors). They are not build output.
-3. **Never move, retag, or force-push a published tag.** Fixes ship as a new version. `v2.1.0` and `v2.1.1` are already public.
-4. **Only `scripts/release.mjs` writes `version` in `package.json`.** Do not bump it by hand and do not create release tags manually: the Release workflow fails when the tag and `package.json` disagree.
-5. **Keep the tree clean before releasing.** The release script refuses to run with uncommitted changes.
-6. **`pnpm-lock.yaml` is the only lockfile.** `package-lock.json` and `yarn.lock` are ignored; do not commit them.
-7. **No history rewrites on `main`**: no `git push --force`, no rebase of pushed commits.
-8. **Never commit** `node_modules/`, `.env*`, credentials, keys, or `file-snapshots.json` runtime data.
+1. **`client.js` is generated.** Never edit it by hand. After changing anything under `src/` (both halves) or any module the client entry imports, run `npm run build` and commit the rebuilt bundle. `tests/artifact.test.js` rebuilds the bundle in memory and fails on any byte difference.
+2. **`index.js` and `remote.js` are hand-written** ESM entry points (Host plugin and merged Typert Remote descriptors). They are not build output.
+3. **One Typert contribution per package + face.** `src/host/manifest.js` must stay a single manifest that declares both services (`chatToolbox`, `promptEnhancer`); `ctx.typert.register()` rejects a second contribution for `@local/chat-toolbox#host`. The same rule applies on the client: `src/client.js` mounts one merged Remote info, so both namespaces come from one `$mount`.
+4. **Both services are provided by one fiber.** `index.js` constructs `PromptEnhancerService` with the same Context, which registers `promptEnhancer` beside `chatToolbox` so the Gateway resolves both. Do not mount the enhancement service with `ctx.plugin()` from `apply()`: a child fiber would hide the service from the root-context Gateway.
+5. **One Config schema.** The Loader row is `chat-toolbox`, so there is one configuration form. Enhancement fields are declared once in `src/enhancer/host/schema.js` (`configFields`) and spread into `ConfigSchema` in `index.js`; both services receive the same resolved object, which keeps volatile fields live for both halves.
+6. **Never move, retag, or force-push a published tag.** Fixes ship as a new version. `v2.1.0`, `v2.1.1`, and the `2.2.x` line are already public.
+7. **Only `scripts/release.mjs` writes `version` in `package.json`.** Do not bump it by hand and do not create release tags manually: the Release workflow fails when the tag and `package.json` disagree.
+8. **Keep the tree clean before releasing.** The release script refuses to run with uncommitted changes.
+9. **`pnpm-lock.yaml` is the only lockfile.** `package-lock.json` and `yarn.lock` are ignored; do not commit them.
+10. **No history rewrites on `main`**: no `git push --force`, no rebase of pushed commits.
+11. **Never commit** `node_modules/`, `.env*`, credentials, keys, or `file-snapshots.json` runtime data.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `npm run build` | Rebuild `client.js` from `src/client.js` with esbuild |
-| `npm run check` | `node --check` over every entry file |
-| `npm test` | Full suite (`node --test tests/*.test.js`) |
+| `npm run build:watch` | Same build, watching the client sources |
+| `npm run check` | `node --check` over every `.js`/`.mjs` in the repo (`scripts/check.mjs`) |
+| `npm run lint` | oxlint with a zero-warning gate (`.oxlintrc.json`) |
+| `npm test` | Full suite (`node --test tests/*.test.js tests/enhancer/*.test.js`) |
+| `npm run coverage` | Tests + Node coverage, floors line ≥ 90 / branch ≥ 77 |
+| `npm run test:e2e` | Advisory browser smoke test (needs a running DSH Web instance) |
 | `npm run release -- <bump>` | Release: build, verify, test, bump, commit, tag, push |
 | `npm run release -- <bump> --dry-run` | Print the plan, change nothing |
 
-On Windows PowerShell use `npm.cmd` when the execution policy blocks `npm.ps1`. For releases use `pnpm install --frozen-lockfile` rather than `npm install`: the lockfile pins the esbuild version the committed bundle was built with.
+On Windows PowerShell use `npm.cmd` when the execution policy blocks `npm.ps1`. For releases use `pnpm install --frozen-lockfile` rather than `npm install`: the lockfile pins the esbuild version the committed bundle was built with. CI pins pnpm 12 because that is the release that produced the committed lockfile.
 
 ## Before every commit
 
 ```powershell
 npm.cmd run check
+npm.cmd run lint
 npm.cmd test
 ```
 
-Then confirm the tree contains only intended changes (`git status`). If you touched `src/client/**`, `client.js` must be in the commit and `npm test` must pass, which proves it matches the sources.
+Then confirm the tree contains only intended changes (`git status`). If you touched anything the client entry imports, `client.js` must be in the commit and `npm test` must pass, which proves it matches the sources.
 
 ## Release
 
 1. **Add the CHANGELOG section first** and commit it — the script verifies it exists:
 
    ```markdown
-   ## 2.1.2 (2026-11-30)
+   ## 3.0.0 (2026-12-07)
 
    One line on what changed.
 
@@ -57,27 +65,34 @@ Then confirm the tree contains only intended changes (`git status`). If you touc
 
 3. **What the script does**: rebuild → fail if `client.js` drifted → `check` → tests → verify the CHANGELOG section → bump `package.json` → commit `chore(release): vX.Y.Z` → create the annotated tag `vX.Y.Z` → push `main` and the tag.
 
-4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check` and the tests, verifies build drift, packs `local-chat-toolbox-X.Y.Z.tgz`, and publishes the GitHub Release with that tarball attached.
+4. **What the tag triggers**: `.github/workflows/release.yml` re-checks the tag against `package.json`, re-runs `check`, lint, coverage and the build drift check, packs `local-chat-toolbox-X.Y.Z.tgz`, and publishes the GitHub Release with that tarball attached.
 
-Only the last step publishes anything users can install; a push to `main` alone publishes nothing.
+Only the last step publishes anything users can install; a push to `main` alone publishes nothing. The merge of the two former plugins is a breaking identity change for the enhancement half, so the first release of the merged tree should be a `major` bump.
 
 ## What CI enforces
 
 | Workflow | Trigger | Checks |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | push to `main`, PRs, manual | `pnpm install --frozen-lockfile` → `check` → tests → `build` + `git diff --exit-code -- client.js` |
-| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → tests → drift check → `pnpm pack` → GitHub Release |
+| `.github/workflows/ci.yml` | push to `main`, PRs, manual | ubuntu + windows: `pnpm install --frozen-lockfile` → `check` → `lint` → `coverage` → `build` + `git diff --exit-code -- client.js` |
+| `.github/workflows/release.yml` | `v*` tags, manual | tag vs `package.json` → install → `check` → `lint` → `coverage` → drift check → `pnpm pack` → GitHub Release |
+| `.github/workflows/e2e.yml` | PRs, `main`, nightly, manual | advisory browser smoke test against a fresh DSH web profile; not a required check |
 
-A red CI run blocks a release: fix the cause rather than skipping the check.
+A red CI run blocks a release: fix the cause rather than skipping the check. The coverage floors are the merged tree's measured baseline, not the former enhancement-only 96/90 — the toolbox half is DOM-heavy UI code that never had a coverage gate, and the floor exists to stop the merged suite from regressing.
 
 ## Where things live
 
 `README.md` → **Layout** lists every module. Pointers that matter most when editing:
 
-- Host behavior: `index.js`, `src/recall-plan.js`, `src/file-snapshots.js`, `src/retention-settings.js`
-- Client behavior: `src/client.js`, `src/client-workflow.js`, `src/client/**`
-- Shared RPC contract: `remote.js`, `src/vendor/typert-remote-info.js`
-- Settings page: `src/settings-page.js`
+- Host plugin and merged config: `index.js`
+- Merged RPC contract: `remote.js`; merged Host manifest: `src/host/manifest.js`
+- Toolbox host behavior: `src/recall-plan.js`, `src/file-snapshots.js`, `src/retention-settings.js`
+- Enhancement host behavior: `src/enhancer/service.js`, `src/enhancer/profiles.js`, `src/enhancer/workflow.js`, `src/enhancer/host/**`
+- Client entry and toolbox UI: `src/client.js`, `src/client-workflow.js`, `src/client/**`
+- Enhancement UI: `src/enhancer/client/**` (mounted by `mountEnhancerSurfaces` in `src/enhancer/client/index.js`)
+- Settings pages: `src/settings-page.js` (toolbox) and `src/enhancer/settings-page.js` (PromptCraft)
+- Shared Typert helper: `src/vendor/typert-remote-info.js`
+
+The `src/enhancer/**` tree keeps the former plugin's internal layout on purpose: every relative import inside it resolved the same way before the merge, so a change there is a normal edit rather than a path rewrite. Only three imports crossed the old repository root and were adjusted (`src/enhancer/service.js`, `src/enhancer/host/schema.js`, and the client entry that now lives in `src/enhancer/client/index.js`).
 
 ## Local knowledge graph
 
@@ -103,14 +118,15 @@ the community count; `graphify label` refreshes the curated names if that happen
 
 ## Runtime data
 
-Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. Never commit it, and never point tests at that path — tests use temporary directories.
+Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.
 
 ## Verifying a change by hand
 
 ```powershell
 npm.cmd run build
-npm.cmd test
 npm.cmd run check
+npm.cmd run lint
+npm.cmd test
 ```
 
-For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart.
+For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart. The Plugins list shows one row (`Chat toolbox`); Settings shows two sections (`Chat toolbox` and `PromptCraft`).

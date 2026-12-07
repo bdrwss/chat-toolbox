@@ -132,7 +132,6 @@ export function mountFootActionTooltipPlacement() {
     for (const bubble of document.body.querySelectorAll('[data-side]')) {
       if (bubble === active || bubble.contains(active) || (bubble.textContent?.trim() ?? '') !== label.trim()) continue
       const width = bubble.offsetWidth
-      const height = bubble.offsetHeight
       const margin = 12
       const maxLeft = Math.max(margin, window.innerWidth - width - margin)
       const left = Math.min(Math.max(margin, rect.left), maxLeft)

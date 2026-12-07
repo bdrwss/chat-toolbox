@@ -1,13 +1,38 @@
-![Illustration showing a sent user message being recalled into the composer with an undo toast](preview.svg)
+![Illustration of message recall into the composer and the prompt-enhancement sparkle button](preview.svg)
+
+## Message recall
+
+Every user and steering message row carries a recall action; the pending-steering strip above the composer and the session-header button recall the latest one.
+
+- **Pending messages** are removed in place — no new session, no navigation.
+- **Sent messages** are replaced by a clean session whose history is cut before that message, keeping the sidebar position, pin state, and model selection. The original session is archived and can be restored with **Undo** in the bottom toast.
+- **File changes** made by tools for that turn are restored from snapshots, and the recalled text is backfilled into the composer without overwriting an existing draft.
+
+## Prompt enhancement
+
+The sparkle button at the right of the composer rewrites the current draft.
+
+- **Never sends** — the result only replaces the draft, and one click restores the original.
+- **Chip-safe** — slash commands and structured reference chips are preserved verbatim; an output that loses one is repaired once and then rejected instead of applied.
+- **Profiles** — the default profile follows the session model and is read-only; custom profiles pin their own provider, model, temperature, reasoning effort, and prompt.
+- **Settings → General → PromptCraft** manages profiles, imports/exports them as JSON, and previews a sample prompt against the saved profile.
+
+## Sidebar activity bar
+
+Optional (on by default). Turns the expanded left sidebar into a VS Code-style 46px icon column that stays visible and usable when collapsed, including the panel right-click menu and pin persistence.
+
+## Slash-menu Chinese descriptions
+
+Optional (on by default). Shows skill and command descriptions in the `/` popup in Chinese while keeping names and proper nouns verbatim. Display-only: skill and command behavior is unchanged, and unlisted entries keep English.
 
 ## Conversation Chinese layer
 
-The conversation area mixes Chinese chrome with English content: collapsed reasoning previews (`思考 · Let me get the recipe…`), tool-call titles and summaries (`工具调用 · image_recipes`), shell command descriptions (`运行命令 · Find images plugin config`), row errors (`Error: No image model is configured`), and context producers (`上下文注入 · runtime-context`).
+Optional (on by default). Shows the English text of chat rows (reasoning previews, tool calls, shell commands, row errors, context producers) in Chinese, live.
 
-The plugin shows that English in Chinese, live, without replacing any shipped chat renderer:
-
-- **Dictionary first** — fixed identifiers (`runtime-context`, `image_recipes`, `builtin:desk-figurine`, …) resolve locally with no request; user entries live in `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json`.
-- **Machine translation for prose** — the Host's optional translator service, called in debounced batches of at most 20 fragments, cached per fragment, two batches in flight and eight per minute. One failed fragment never drops the rest of the batch.
+- **Dictionary first** — fixed identifiers resolve locally with no request; user entries live in `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json`.
+- **Machine translation for prose** — debounced batches of at most 20 fragments, cached per fragment; one failed fragment never drops the rest.
 - **Bilingual by default** — one grey line under the row; `zh` mode replaces the row text and restores it on switch-back, disable, or unmount.
-- **Header toggle** — 双语 → 仅中文 → 关, persisted through `chatZh` / `chatZhMode`.
-- **Best-effort anchors** — rows are found through `data-variant`, `data-context-source`, and `data-context-summary`; if a future DSH build drops them the guard stays passive.
+
+## Limitations
+
+File edits or shell commands already executed outside the file tools are not rolled back. Disabling the plugin hides these affordances and restores the default sidebar layout without touching existing sessions. Prompt enhancement needs a configured model route; the conversation layer needs the Host translator service, and degrades to the dictionary without it.

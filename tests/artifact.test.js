@@ -27,10 +27,25 @@ test('browser artifact is a self-contained loader with only baseline externals',
     'conversation.chat.node',
     'conversation.chat.user.content',
     'conversation.input.dock',
+    'conversation.input.right',
     'conversation.session.header.utilities',
     'shell.overlay',
+    'settings.general.item',
+    'settings.section',
   ]) {
     assert.ok(artifact.includes(slot), `expected slot reference: ${slot}`)
+  }
+  // Both merged feature halves must survive minification into the one bundle.
+  for (const marker of [
+    'promptEnhancer',
+    'chatToolbox',
+    'prompt-enhancer.button',
+    'dsh-pe-spinner',
+    'dsh-pe-button',
+    'dsh-mr-toast',
+    'DSH_REF_',
+  ]) {
+    assert.ok(artifact.includes(marker), `expected merged bundle marker: ${marker}`)
   }
 })
 
@@ -61,8 +76,10 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
     '@deepseek-ai/dsh-client-locale',
     '@deepseek-ai/dsh-client-ui-conversation',
     '@deepseek-ai/dsh-client-ui-chat',
+    '@deepseek-ai/dsh-client-ui-context-menu',
     '@deepseek-ai/dsh-client-ui-sidebar',
     '@deepseek-ai/dsh-client-ui-workspace',
+    '@deepseek-ai/dsh-client-ui-settings',
   ]) {
     assert.ok(manifest.dsh.client.inject.includes(dep), `missing client inject: ${dep}`)
   }
@@ -71,8 +88,18 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
   // planning artifact must not ride along in the published tarball.
   assert.equal(manifest.files.includes('docs'), false, 'list docs entries explicitly, not the directory')
   for (const entry of manifest.files.filter(f => f.startsWith('docs/'))) {
-    assert.ok(['docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/RELEASES.md', 'docs/preview.svg', 'docs/usage.png', 'docs/usage.svg'].includes(entry),
-      `unexpected shipped doc: ${entry}`)
+    assert.ok([
+      'docs/DETAIL.md',
+      'docs/DETAIL.zh.md',
+      'docs/DETAIL.ja.md',
+      'docs/DETAIL.ko.md',
+      'docs/GUIDE.md',
+      'docs/GUIDE.en.md',
+      'docs/RELEASES.md',
+      'docs/preview.svg',
+      'docs/usage.png',
+      'docs/usage.svg',
+    ].includes(entry), `unexpected shipped doc: ${entry}`)
   }
 
   for (const rel of [
@@ -109,7 +136,7 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
     }
   }
 
-  for (const locale of ['zh.json', 'en.json']) {
+  for (const locale of ['zh.json', 'en.json', 'ja.json', 'ko.json']) {
     const dictionary = JSON.parse(await read(`locale/${locale}`))
     assert.equal(typeof dictionary.meta.title, 'string')
     assert.equal(typeof dictionary.meta.description, 'string')
@@ -127,12 +154,18 @@ test('patch inserts the toolbox plugin row with the manifest name', async () => 
 test('locale titles name the toolbox, not a single feature', async () => {
   const zh = JSON.parse(await read('locale/zh.json'))
   const en = JSON.parse(await read('locale/en.json'))
+  const ja = JSON.parse(await read('locale/ja.json'))
+  const ko = JSON.parse(await read('locale/ko.json'))
   assert.equal(zh.meta.title, '会话工具箱')
   assert.equal(en.meta.title, 'Chat toolbox')
-  // Both tools must stay discoverable from the description text.
+  assert.equal(ja.meta.title, 'チャットツールボックス')
+  assert.equal(ko.meta.title, '채팅 도구 상자')
+  // Both merged halves must stay discoverable from the description text.
   for (const [locale, dictionary, words] of [
-    ['zh', zh, ['撤回', '活动栏']],
-    ['en', en, ['recall', 'activity bar']],
+    ['zh', zh, ['撤回', '活动栏', '提示词增强']],
+    ['en', en, ['recall', 'activity bar', 'Prompt enhancement']],
+    ['ja', ja, ['撤回', 'プロンプト強化']],
+    ['ko', ko, ['되돌리기', '프롬프트 강화']],
   ]) {
     for (const word of words) {
       assert.ok(dictionary.meta.description.includes(word), `${locale} description should mention "${word}"`)

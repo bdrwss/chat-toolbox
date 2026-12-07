@@ -1,6 +1,8 @@
 import { Service } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import TYPERT_REMOTE from './remote.js'
+import { createHostManifest } from './src/host/manifest.js'
+import { PromptEnhancerService } from './src/enhancer/service.js'
+import { configFields as ENHANCER_CONFIG_FIELDS } from './src/enhancer/host/schema.js'
 import {
   computeRecallPlan,
   extractMessageContentSummary,
@@ -23,6 +25,12 @@ import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync } from
  * sidebar activity bar and slash-menu Chinese-description toggles. Fields are
  * volatile so the page can change them without reloading the plugin; the host
  * re-reads them before every snapshot, recall, cleanup pass, and `uiOptions` query.
+ *
+ * The prompt-enhancement half (`maxInputBytes` to `profiles`) is spread in from
+ * `src/enhancer/host/schema.js`: the merged plugin owns one Loader row, so one
+ * Config schema must validate every field both settings sections edit. Both
+ * services receive this same resolved object, which keeps volatile fields live
+ * for both halves.
  */
 export const ConfigSchema = z.object({
   sidebarActivityBar: z.boolean().default(true).volatile(),
@@ -43,6 +51,7 @@ export const ConfigSchema = z.object({
   pruneOnStartup: z.boolean().default(D.pruneOnStartup).volatile(),
   pruneIntervalMinutes: z.number().step(1).min(L.pruneIntervalMinutes.min).max(L.pruneIntervalMinutes.max).default(D.pruneIntervalMinutes).volatile(),
   persist: z.boolean().default(D.persist).volatile(),
+  ...ENHANCER_CONFIG_FIELDS,
 })
 
 /** Persisted snapshot state so recall/undo survive plugin reloads and DSH restarts. */
@@ -63,8 +72,6 @@ const CHAT_ZH_MAX_CHARS = 1200
 /** State written before the plugin was renamed, read once so existing restore data survives. */
 const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
 
-const PACKAGE = '@local/chat-toolbox'
-
 function failure(code, message, details = {}) {
   return new RemoteError(`chatToolbox/${code}`, message, details)
 }
@@ -79,90 +86,7 @@ export function markRemote(instance, name) {
   })
 }
 
-export function createHostManifest() {
-  return {
-    package: PACKAGE,
-    face: 'host',
-    schemas: [],
-    model: {
-      services: [{
-        key: 'chatToolbox',
-        exportName: 'default',
-        tags: [],
-        description: 'Chat toolbox host service: recall pending or sent user messages and expose the live UI feature toggles.',
-        members: [{
-          kind: 'method',
-          name: 'recall',
-          signature: '@Remote recall(request: RecallRequest, signal: AbortSignal): Promise<RecallResult>',
-          summary: 'Recall a pending inbox message in place or build a truncated replacement session.',
-        }, {
-          kind: 'method',
-          name: 'finalizeArchive',
-          signature: '@Remote finalizeArchive(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
-          summary: 'Archive the original session after the client switches to the replacement session.',
-        }, {
-          kind: 'method',
-          name: 'undoRecall',
-          signature: '@Remote undoRecall(request: UndoRecallRequest, signal: AbortSignal): Promise<UndoRecallResult>',
-          summary: 'Unarchive the original session and restore its pinned state when undoing a recall.',
-        }, {
-          kind: 'method',
-          name: 'archiveChild',
-          signature: '@Remote archiveChild(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
-          summary: 'Archive the temporary replacement session after navigating back to the restored original.',
-        }, {
-          kind: 'method',
-          name: 'uiOptions',
-          signature: '@Remote uiOptions(signal: AbortSignal): Promise<UiOptionsResult>',
-          summary: 'Read the live UI feature toggles derived from the plugin configuration.',
-        }, {
-          kind: 'method',
-          name: 'scanSlash',
-          signature: '@Remote scanSlash(request: ScanSlashRequest, signal: AbortSignal): Promise<ScanSlashResult>',
-          summary: 'List every slash-menu row (commands + skills) for a session with its source description.',
-        }, {
-          kind: 'method',
-          name: 'translateSlash',
-          signature: '@Remote translateSlash(request: TranslateSlashRequest, signal: AbortSignal): Promise<TranslateSlashResult>',
-          summary: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
-        }, {
-          kind: 'method',
-          name: 'translateChat',
-          signature: '@Remote translateChat(request: TranslateChatRequest, signal: AbortSignal): Promise<TranslateChatResult>',
-          summary: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
-        }, {
-          kind: 'method',
-          name: 'saveSlashOverrides',
-          signature: '@Remote saveSlashOverrides(request: SaveSlashOverridesRequest, signal: AbortSignal): Promise<SaveSlashOverridesResult>',
-          summary: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
-        }],
-        types: [
-          { name: 'RecallRequest', declaration: '{ sessionId: string; targetSeq?: number; itemId?: string; latest?: boolean }' },
-          { name: 'RecallResult', declaration: '{ mode: "pending" | "replaced"; originalSessionId: string; newSessionId?: string; strategy: "pending" | "fresh-blank" | "fork"; boundarySeq?: number | null; recalledText: string; attachmentCount: number; recalledAttachments?: Array<{ type: "image" | "file"; mediaType?: string; data?: string; name?: string; error?: boolean }>; hadToolCalls: boolean; removedMessageCount: number; wasPinned?: boolean; workspaceId?: string }' },
-          { name: 'ArchiveSessionRequest', declaration: '{ sessionId: string }' },
-          { name: 'ArchiveSessionResult', declaration: '{ archived: boolean }' },
-          { name: 'UndoRecallRequest', declaration: '{ originalSessionId: string; newSessionId: string; restorePinned?: boolean }' },
-          { name: 'UndoRecallResult', declaration: '{ restored: boolean }' },
-          { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string>; chatZh: boolean; chatZhMode: "bilingual" | "zh"; chatZhTarget: string; chatZhDict: Record<string, string> }' },
-          { name: 'ScanSlashRequest', declaration: '{ sessionId?: string }' },
-          { name: 'SlashRow', declaration: '{ source: "command" | "skill"; name: string; description: string }' },
-          { name: 'ScanSlashResult', declaration: '{ rows: SlashRow[]; overrides: Record<string, string> }' },
-          { name: 'TranslateSlashRequest', declaration: '{ items: SlashRow[] }' },
-          { name: 'SlashTranslation', declaration: '{ source: "command" | "skill"; name: string; zh: string }' },
-          { name: 'TranslateSlashResult', declaration: '{ translations: SlashTranslation[]; skipped: number }' },
-          { name: 'SaveSlashOverridesRequest', declaration: '{ entries: Record<string, string> }' },
-          { name: 'SaveSlashOverridesResult', declaration: '{ overrides: Record<string, string> }' },
-          { name: 'TranslateChatRequest', declaration: '{ texts: string[]; target?: string }' },
-          { name: 'ChatTranslation', declaration: '{ text: string; zh: string | null; error?: "timeout" | "unavailable" | "failed" }' },
-          { name: 'TranslateChatResult', declaration: '{ translations: ChatTranslation[]; skipped: number }' },
-        ],
-      }],
-      events: [],
-      objects: [],
-    },
-    invocations: TYPERT_REMOTE.descriptors,
-  }
-}
+export { createHostManifest }
 
 function modelSelectionsEqual(left, right) {
   if (!left && !right) return true
@@ -266,6 +190,8 @@ export default class ChatToolboxService extends TypertRemoteService {
     'agentDefaultModel',
     'workspaceRegistry',
     'remoteAccess',
+    // Required by the prompt-enhancement half: model catalog and one-shot rewrite calls.
+    'llm',
   ]
 
   static Config = ConfigSchema
@@ -275,6 +201,21 @@ export default class ChatToolboxService extends TypertRemoteService {
     this.inFlight = new Set()
     // Raw or Loader-resolved config; invalid fields fall back to defaults field by field.
     this.config = config ?? {}
+    // The enhancement half registers `promptEnhancer` in this same fiber, so the
+    // Typert Gateway resolves it exactly like this service and one unload disposes
+    // both. It reads the same live config object, keeping volatile fields live.
+    // A leftover install of the standalone `@local/prompt-enhancer` already owns
+    // that service key; degrade to the toolbox half instead of refusing to load.
+    let enhancer = null
+    try {
+      enhancer = new PromptEnhancerService(ctx, this.config)
+    } catch (error) {
+      ctx.logger?.warn?.(
+        'chat-toolbox: prompt enhancement unavailable, another plugin already provides the promptEnhancer service: %s',
+        error?.message ?? error,
+      )
+    }
+    this.enhancer = enhancer
     const { settings, issues } = normalizeRetention(this.config)
     for (const issue of issues) ctx.logger?.warn?.('chat-toolbox: setting %s', issue)
     this.appliedSettings = JSON.stringify(settings)
@@ -304,10 +245,14 @@ export default class ChatToolboxService extends TypertRemoteService {
   }
 
   [Service.init]() {
+    // One contribution per package + face: the manifest declares both services.
     this.ctx.effect(
       () => this.ctx.typert.register(createHostManifest()),
       'chat-toolbox: strict Remote metadata',
     )
+
+    // The enhancement half owns its own abort/drain effect; it runs in this fiber.
+    this.enhancer?.init()
 
     this.scheduleCleanup()
     this.ctx.effect(() => () => { this.stopCleanupTimer() }, 'chat-toolbox: periodic cleanup timer')

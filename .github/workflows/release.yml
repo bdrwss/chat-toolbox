@@ -12,14 +12,18 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v6
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
         with:
-          version: 10
+          version: 12
 
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -38,14 +42,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Syntax check
-        run: pnpm run check
+        run: pnpm check
 
-      - name: Test
-        run: pnpm test
+      - name: Lint
+        run: pnpm lint
+
+      - name: Tests and coverage
+        run: pnpm coverage
 
       - name: Verify committed client.js matches sources
         run: |
-          pnpm run build
+          pnpm build
           git diff --exit-code -- client.js
 
       - name: Pack installable tarball

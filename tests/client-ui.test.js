@@ -36,6 +36,18 @@ import { RetentionSettingsPage, settingsZh } from '../src/settings-page.js'
 
 const { act } = renderer
 
+/**
+ * Poll until `predicate` holds, so a test that waits on a real timer cannot fail
+ * just because the machine was busy for longer than its fixed sleep.
+ */
+async function waitFor(predicate, timeoutMs = 4000) {
+  const started = Date.now()
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
 function createTranslator(dict) {
   return (key, params = {}) => {
     let text = dict[key] ?? key
@@ -1421,17 +1433,20 @@ test('mountPanelPins records an unpin, replays it after the next start, and forg
     const second = installPanelPinsDocument(restarted)
     try {
       const replay = createPinForm(['Bots'])
+      const observersBeforeReplay = observers.length
       const disposeReplay = mountPanelPins(replay.form)
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await waitFor(() => restarted.rows.get('Bots').pin.clicks === 1)
       assert.equal(restarted.rows.get('Bots').pin.clicks, 1, 'the recorded launcher is unpinned again')
       assert.equal(restarted.rows.get('插件市场').pin.clicks, 0, 'other launchers stay pinned')
       assert.equal(replay.writes.length, 0, 'replaying does not rewrite the stored list')
 
       // 3. The host re-pins it through its own "更多" list -> the entry is dropped.
-      await new Promise(resolve => setTimeout(resolve, 400))
+      // The re-pin watcher is installed one settle window after the last replay
+      // step, so wait for it instead of guessing how long that takes.
+      await waitFor(() => observers.length > observersBeforeReplay)
       restarted.show('Bots')
       observers.at(-1).callback()
-      await new Promise(resolve => setTimeout(resolve, 200))
+      await waitFor(() => replay.writes.length > 0)
       assert.deepEqual(replay.writes.at(-1), [{ op: 'set', path: ['panelPins'], value: [] }])
       assert.deepEqual(replay.value().panelPins, [])
       disposeReplay()
