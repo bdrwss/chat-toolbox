@@ -66,13 +66,28 @@ jobs:
             exit 0
           fi
           # A re-run of a tag whose version is already on the registry must not
-          # fail the job: the publish it would repeat already happened, and the
-          # tarball it would upload is byte-identical by tag identity.
+          # fail the job: the publish it would repeat already happened, so the
+          # only outcome left to observe is "this version is taken". The pre-check
+          # is best effort — the registry read sits behind a CDN that may not have
+          # the version yet — so the publish itself is also inspected.
           if npm view "dsh-chat-toolbox@$VERSION" version >/dev/null 2>&1; then
             echo "dsh-chat-toolbox@$VERSION is already on the registry; skipping publish"
             exit 0
           fi
-          npm publish --access public
+          set +e
+          LOG="$(npm publish --access public 2>&1)"
+          STATUS=$?
+          set -e
+          printf '%s\n' "$LOG"
+          if [ "$STATUS" -ne 0 ]; then
+            # Only a version conflict counts as satisfied. A bare E403 is an auth
+            # failure and must stay red, so match the conflict wording precisely.
+            if printf '%s' "$LOG" | grep -qE 'EPUBLISHCONFLICT|cannot publish over the previously published versions|previously published version|That version is already published'; then
+              echo "dsh-chat-toolbox@$VERSION is already published; treating the re-run as satisfied"
+              exit 0
+            fi
+            exit "$STATUS"
+          fi
 
       - name: Pack installable tarball
         run: pnpm pack
