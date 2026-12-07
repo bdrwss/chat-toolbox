@@ -60,8 +60,16 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "::warning::NPM_TOKEN is not set; skipping npm publish"
+            exit 0
+          fi
+          # A re-run of a tag whose version is already on the registry must not
+          # fail the job: the publish it would repeat already happened, and the
+          # tarball it would upload is byte-identical by tag identity.
+          if npm view "dsh-chat-toolbox@$VERSION" version >/dev/null 2>&1; then
+            echo "dsh-chat-toolbox@$VERSION is already on the registry; skipping publish"
             exit 0
           fi
           npm publish --access public
@@ -74,6 +82,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -l ./*.tgz
+          # A re-run finds the release this tag already produced; keep its tarball
+          # rather than failing on "release already exists".
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists; skipping creation"
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" ./*.tgz \
             --verify-tag \
             --title "chat-toolbox $GITHUB_REF_NAME" \
