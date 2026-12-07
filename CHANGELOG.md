@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.3 (2026-12-08)
+
+Re-running a release no longer fails on work the earlier run already finished.
+
+### Fixed
+
+- **The Release workflow is idempotent.** Re-running `v4.0.2` failed at `Publish to npm` with `E403 You cannot publish over the previously published versions`, and would then have failed again at `gh release create`. Both steps now check first: a version already on the registry skips the publish, and an existing GitHub Release keeps its tarball. Since the tag is the only source of the version, a re-run can only reproduce what the first run published.
+
 ## 4.0.2 (2026-12-08)
 
 ### Changed
