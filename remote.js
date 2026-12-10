@@ -12,6 +12,9 @@ let archiveResultSchemaValue
 let undoRequestSchemaValue
 let strictUndoRequestSchemaValue
 let undoResultSchemaValue
+let purgeResiduesRequestSchemaValue
+let strictPurgeResiduesRequestSchemaValue
+let purgeResiduesResultSchemaValue
 let uiOptionsResultSchemaValue
 
 const recallRequestFields = () => ({
@@ -41,8 +44,26 @@ const recallResultSchema = () => (recallResultSchemaValue ??= z.object({
   })).optional(),
   hadToolCalls: z.boolean(),
   removedMessageCount: z.number().int().min(1),
+  untracked: z.object({
+    created: z.array(z.string()),
+    modified: z.array(z.string()),
+    deleted: z.array(z.string()),
+  }).optional(),
+  cleanedCount: z.number().int().min(0).optional(),
   wasPinned: z.boolean().optional(),
   workspaceId: z.string().min(1).optional(),
+}))
+
+const purgeResiduesRequestFields = () => ({
+  sessionId: z.string().min(1),
+  paths: z.array(z.string().min(1)).max(1000),
+})
+
+const purgeResiduesRequestSchema = () => (purgeResiduesRequestSchemaValue ??= z.object(purgeResiduesRequestFields()))
+const strictPurgeResiduesRequestSchema = () => (strictPurgeResiduesRequestSchemaValue ??= z.strictObject(purgeResiduesRequestFields()))
+const purgeResiduesResultSchema = () => (purgeResiduesResultSchemaValue ??= z.object({
+  removed: z.array(z.string()),
+  failed: z.array(z.object({ path: z.string(), message: z.string() })),
 }))
 
 const archiveRequestFields = () => ({
@@ -121,10 +142,49 @@ const recallResultJsonSchema = {
     },
     hadToolCalls: { type: 'boolean' },
     removedMessageCount: { type: 'integer', minimum: 1 },
+    untracked: {
+      type: 'object',
+      properties: {
+        created: { type: 'array', items: { type: 'string' } },
+        modified: { type: 'array', items: { type: 'string' } },
+        deleted: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['created', 'modified', 'deleted'],
+      additionalProperties: true,
+    },
+    cleanedCount: { type: 'integer', minimum: 0 },
     wasPinned: { type: 'boolean' },
     workspaceId: { type: 'string', minLength: 1 },
   },
   required: ['mode', 'originalSessionId', 'strategy', 'recalledText', 'attachmentCount', 'hadToolCalls', 'removedMessageCount'],
+  additionalProperties: true,
+}
+
+const purgeResiduesRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    sessionId: { type: 'string', minLength: 1 },
+    paths: { type: 'array', maxItems: 1000, items: { type: 'string', minLength: 1 } },
+  },
+  required: ['sessionId', 'paths'],
+  additionalProperties,
+})
+
+const purgeResiduesResultJsonSchema = {
+  type: 'object',
+  properties: {
+    removed: { type: 'array', items: { type: 'string' } },
+    failed: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { path: { type: 'string' }, message: { type: 'string' } },
+        required: ['path', 'message'],
+        additionalProperties: true,
+      },
+    },
+  },
+  required: ['removed', 'failed'],
   additionalProperties: true,
 }
 
@@ -318,6 +378,291 @@ const saveSlashOverridesResultJsonSchema = {
   type: 'object',
   properties: { overrides: { type: 'object', additionalProperties: { type: 'string' } } },
   required: ['overrides'],
+  additionalProperties: true,
+}
+
+// ---------------------------------------------------------------------------
+// MCP server management (`chatToolbox/mcp*`). The page edits the `servers` map
+// of the profile's `@deepseek-ai/dsh-mcp-manager` row; `{ js }` marks a value
+// the profile stores as a Loader `!!js` expression, so a literal string and an
+// expression never collide on the wire.
+// ---------------------------------------------------------------------------
+
+let mcpOverviewSchemaValue
+let mcpStatusesResultSchemaValue
+let mcpSaveRequestSchemaValue
+let strictMcpSaveRequestSchemaValue
+let mcpSaveResultSchemaValue
+let mcpRemoveRequestSchemaValue
+let strictMcpRemoveRequestSchemaValue
+let mcpRemoveResultSchemaValue
+let mcpProbeRequestSchemaValue
+let strictMcpProbeRequestSchemaValue
+let mcpProbeResultSchemaValue
+let mcpRestartRequestSchemaValue
+let strictMcpRestartRequestSchemaValue
+let mcpRestartResultSchemaValue
+
+/** A transport string: literal text or a Loader `!!js` expression marker. */
+const mcpValueFields = () => z.union([z.string(), z.object({ js: z.string() })])
+
+const mcpDraftFields = () => ({
+  transport: z.enum(['stdio', 'streamable-http']),
+  command: mcpValueFields().optional(),
+  args: z.array(mcpValueFields()).optional(),
+  env: z.record(z.string(), mcpValueFields()).optional(),
+  cwd: mcpValueFields().optional(),
+  url: mcpValueFields().optional(),
+  headers: z.record(z.string(), mcpValueFields()).optional(),
+  enabled: z.boolean().optional(),
+  startupTimeoutMs: z.number().optional(),
+  toolCallTimeoutMs: z.number().optional(),
+  closeTimeoutMs: z.number().optional(),
+  reconnect: z.object({
+    enabled: z.boolean().optional(),
+    initialDelayMs: z.number().optional(),
+    maxDelayMs: z.number().optional(),
+    maxAttempts: z.number().optional(),
+  }).optional(),
+})
+
+const mcpStatusFields = () => ({
+  state: z.enum(['connected', 'connecting', 'reconnecting', 'waiting-credentials', 'disabled', 'failed', 'closed', 'unknown']),
+  toolCount: z.number().optional(),
+  attempt: z.number().optional(),
+  maxAttempts: z.number().optional(),
+  nextRetryAtMs: z.number().optional(),
+  lastError: z.string().optional(),
+  reason: z.string().optional(),
+  closeConfirmed: z.boolean().optional(),
+})
+
+const mcpServerViewFields = () => ({
+  name: z.string(),
+  source: z.enum(['configured', 'registered', 'retained']),
+  origin: z.enum(['user', 'inherited']).optional(),
+  overridden: z.boolean().optional(),
+  toolNamespace: z.string(),
+  draft: z.object(mcpDraftFields()).optional(),
+  status: z.object(mcpStatusFields()),
+})
+
+const mcpOverviewFields = () => ({
+  available: z.boolean(),
+  writable: z.boolean(),
+  entryId: z.string().optional(),
+  documentPath: z.string().optional(),
+  unavailableReason: z.enum(['manager-missing', 'editor-missing', 'entry-missing']).optional(),
+  detail: z.string().optional(),
+  servers: z.array(z.object(mcpServerViewFields())),
+})
+
+const mcpStatusesResultFields = () => ({
+  servers: z.array(z.object({
+    name: z.string(),
+    configured: z.boolean(),
+    status: z.object(mcpStatusFields()),
+  })),
+})
+
+const mcpSaveRequestFields = () => ({
+  name: z.string().min(1),
+  originalName: z.string().min(1).optional(),
+  draft: z.object(mcpDraftFields()),
+})
+
+const mcpRemoveRequestFields = () => ({
+  name: z.string().min(1),
+  restore: z.boolean().optional(),
+})
+
+const mcpProbeRequestFields = () => ({ name: z.string().min(1) })
+
+const mcpRestartRequestFields = () => ({ name: z.string().min(1) })
+
+const mcpOverviewSchema = () => (mcpOverviewSchemaValue ??= z.object(mcpOverviewFields()))
+const mcpStatusesResultSchema = () => (mcpStatusesResultSchemaValue ??= z.object(mcpStatusesResultFields()))
+const mcpSaveRequestSchema = () => (mcpSaveRequestSchemaValue ??= z.object(mcpSaveRequestFields()))
+const strictMcpSaveRequestSchema = () => (strictMcpSaveRequestSchemaValue ??= z.strictObject(mcpSaveRequestFields()))
+const mcpSaveResultSchema = () => (mcpSaveResultSchemaValue ??= z.object({ name: z.string(), entryId: z.string() }))
+const mcpRemoveRequestSchema = () => (mcpRemoveRequestSchemaValue ??= z.object(mcpRemoveRequestFields()))
+const strictMcpRemoveRequestSchema = () => (strictMcpRemoveRequestSchemaValue ??= z.strictObject(mcpRemoveRequestFields()))
+const mcpRemoveResultSchema = () => (mcpRemoveResultSchemaValue ??= z.object({ removed: z.literal(true) }))
+const mcpProbeRequestSchema = () => (mcpProbeRequestSchemaValue ??= z.object(mcpProbeRequestFields()))
+const strictMcpProbeRequestSchema = () => (strictMcpProbeRequestSchemaValue ??= z.strictObject(mcpProbeRequestFields()))
+const mcpProbeResultSchema = () => (mcpProbeResultSchemaValue ??= z.object({
+  ok: z.boolean(),
+  stage: z.enum(['connect', 'list']).optional(),
+  message: z.string().optional(),
+  durationMs: z.number(),
+  serverInfo: z.object({ name: z.string(), version: z.string() }).optional(),
+  toolNames: z.array(z.string()),
+  truncated: z.boolean(),
+  closeConfirmed: z.boolean(),
+  cleanupError: z.string().optional(),
+}))
+const mcpRestartRequestSchema = () => (mcpRestartRequestSchemaValue ??= z.object(mcpRestartRequestFields()))
+const strictMcpRestartRequestSchema = () => (strictMcpRestartRequestSchemaValue ??= z.strictObject(mcpRestartRequestFields()))
+const mcpRestartResultSchema = () => (mcpRestartResultSchemaValue ??= z.object({ restarted: z.literal(true) }))
+
+const mcpValueJsonSchema = { type: ['string', 'object'] }
+const mcpStringMapJsonSchema = { type: 'object', additionalProperties: mcpValueJsonSchema }
+const mcpDraftJsonSchema = {
+  type: 'object',
+  properties: {
+    transport: { type: 'string', enum: ['stdio', 'streamable-http'] },
+    command: mcpValueJsonSchema,
+    args: { type: 'array', items: mcpValueJsonSchema },
+    env: mcpStringMapJsonSchema,
+    cwd: mcpValueJsonSchema,
+    url: mcpValueJsonSchema,
+    headers: mcpStringMapJsonSchema,
+    enabled: { type: 'boolean' },
+    startupTimeoutMs: { type: 'number' },
+    toolCallTimeoutMs: { type: 'number' },
+    closeTimeoutMs: { type: 'number' },
+    reconnect: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean' },
+        initialDelayMs: { type: 'number' },
+        maxDelayMs: { type: 'number' },
+        maxAttempts: { type: 'number' },
+      },
+      additionalProperties: true,
+    },
+  },
+  required: ['transport'],
+  additionalProperties: true,
+}
+const mcpStatusJsonSchema = {
+  type: 'object',
+  properties: {
+    state: { type: 'string', enum: ['connected', 'connecting', 'reconnecting', 'waiting-credentials', 'disabled', 'failed', 'closed', 'unknown'] },
+    toolCount: { type: 'number' },
+    attempt: { type: 'number' },
+    maxAttempts: { type: 'number' },
+    nextRetryAtMs: { type: 'number' },
+    lastError: { type: 'string' },
+    reason: { type: 'string' },
+    closeConfirmed: { type: 'boolean' },
+  },
+  required: ['state'],
+  additionalProperties: true,
+}
+const mcpServerViewJsonSchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    source: { type: 'string', enum: ['configured', 'registered', 'retained'] },
+    origin: { type: 'string', enum: ['user', 'inherited'] },
+    overridden: { type: 'boolean' },
+    toolNamespace: { type: 'string' },
+    draft: mcpDraftJsonSchema,
+    status: mcpStatusJsonSchema,
+  },
+  required: ['name', 'source', 'toolNamespace', 'status'],
+  additionalProperties: true,
+}
+const mcpOverviewJsonSchema = {
+  type: 'object',
+  properties: {
+    available: { type: 'boolean' },
+    writable: { type: 'boolean' },
+    entryId: { type: 'string' },
+    documentPath: { type: 'string' },
+    unavailableReason: { type: 'string', enum: ['manager-missing', 'editor-missing', 'entry-missing'] },
+    detail: { type: 'string' },
+    servers: { type: 'array', items: mcpServerViewJsonSchema },
+  },
+  required: ['available', 'writable', 'servers'],
+  additionalProperties: true,
+}
+const mcpStatusesResultJsonSchema = {
+  type: 'object',
+  properties: {
+    servers: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          configured: { type: 'boolean' },
+          status: mcpStatusJsonSchema,
+        },
+        required: ['name', 'configured', 'status'],
+        additionalProperties: true,
+      },
+    },
+  },
+  required: ['servers'],
+  additionalProperties: true,
+}
+const mcpSaveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    name: { type: 'string', minLength: 1 },
+    originalName: { type: 'string', minLength: 1 },
+    draft: mcpDraftJsonSchema,
+  },
+  required: ['name', 'draft'],
+  additionalProperties,
+})
+const mcpSaveResultJsonSchema = {
+  type: 'object',
+  properties: { name: { type: 'string' }, entryId: { type: 'string' } },
+  required: ['name', 'entryId'],
+  additionalProperties: true,
+}
+const mcpRemoveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { name: { type: 'string', minLength: 1 }, restore: { type: 'boolean' } },
+  required: ['name'],
+  additionalProperties,
+})
+const mcpRemoveResultJsonSchema = {
+  type: 'object',
+  properties: { removed: { type: 'boolean' } },
+  required: ['removed'],
+  additionalProperties: true,
+}
+const mcpProbeRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { name: { type: 'string', minLength: 1 } },
+  required: ['name'],
+  additionalProperties,
+})
+const mcpProbeResultJsonSchema = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    stage: { type: 'string', enum: ['connect', 'list'] },
+    message: { type: 'string' },
+    durationMs: { type: 'number' },
+    serverInfo: {
+      type: 'object',
+      properties: { name: { type: 'string' }, version: { type: 'string' } },
+      required: ['name', 'version'],
+      additionalProperties: true,
+    },
+    toolNames: { type: 'array', items: { type: 'string' } },
+    truncated: { type: 'boolean' },
+    closeConfirmed: { type: 'boolean' },
+    cleanupError: { type: 'string' },
+  },
+  required: ['ok', 'durationMs', 'toolNames', 'truncated', 'closeConfirmed'],
+  additionalProperties: true,
+}
+const mcpRestartRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { name: { type: 'string', minLength: 1 } },
+  required: ['name'],
+  additionalProperties,
+})
+const mcpRestartResultJsonSchema = {
+  type: 'object',
+  properties: { restarted: { type: 'boolean' } },
+  required: ['restarted'],
   additionalProperties: true,
 }
 
@@ -595,6 +940,38 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
       },
       sourceLocation: { file: 'index.js', line: 135, column: 3 },
     },
+    'chatToolbox/purgeResidues': {
+      service: 'chatToolbox',
+      description: 'Delete untracked file residues listed by a recall toast (created files the automatic rollback could not remove), confined to the session workspace.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Session whose workspace scopes the deletion, and the absolute paths to remove.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#PurgeResiduesRequest`,
+          create: purgeResiduesRequestSchema,
+          jsonSchema: purgeResiduesRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#PurgeResiduesRequest`,
+          create: strictPurgeResiduesRequestSchema,
+          jsonSchema: purgeResiduesRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#PurgeResiduesResult`,
+        create: purgeResiduesResultSchema,
+        description: 'Paths removed from disk and per-path failures.',
+        jsonSchema: purgeResiduesResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 620, column: 3 },
+    },
     'chatToolbox/uiOptions': {
       service: 'chatToolbox',
       description: 'Read the live UI feature toggles derived from the plugin configuration, including the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, chatZhDict).',
@@ -721,6 +1098,164 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         jsonSchema: saveSlashOverridesResultJsonSchema,
       },
       sourceLocation: { file: 'index.js', line: 160, column: 3 },
+    },
+    'chatToolbox/mcpOverview': {
+      service: 'chatToolbox',
+      description: 'Read the profile MCP manager row: configured servers with editable drafts and origins, plus plugin-registered and retained servers with runtime status.',
+      invocation: { kind: 'direct' },
+      parameters: [],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpOverview`,
+        create: mcpOverviewSchema,
+        description: 'Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.',
+        jsonSchema: mcpOverviewJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1040, column: 3 },
+    },
+    'chatToolbox/mcpStatuses': {
+      service: 'chatToolbox',
+      description: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile document.',
+      invocation: { kind: 'direct' },
+      parameters: [],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpStatusesResult`,
+        create: mcpStatusesResultSchema,
+        description: 'One normalized runtime status per server the manager reports.',
+        jsonSchema: mcpStatusesResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1055, column: 3 },
+    },
+    'chatToolbox/mcpSaveServer': {
+      service: 'chatToolbox',
+      description: 'Add, edit, rename, enable, or disable one configured MCP server in the manager row.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Server name, the name it replaces when renaming, and the transport-shaped draft.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpSaveRequest`,
+          create: mcpSaveRequestSchema,
+          jsonSchema: mcpSaveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpSaveRequest`,
+          create: strictMcpSaveRequestSchema,
+          jsonSchema: mcpSaveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpSaveResult`,
+        create: mcpSaveResultSchema,
+        description: 'The stored server name and the owning manager row id.',
+        jsonSchema: mcpSaveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1070, column: 3 },
+    },
+    'chatToolbox/mcpRemoveServer': {
+      service: 'chatToolbox',
+      description: 'Delete a user-added MCP server, or restore an inherited one to its base entry when restore is true.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Server to remove, and whether to restore the inherited entry instead of deleting it.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpRemoveRequest`,
+          create: mcpRemoveRequestSchema,
+          jsonSchema: mcpRemoveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpRemoveRequest`,
+          create: strictMcpRemoveRequestSchema,
+          jsonSchema: mcpRemoveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpRemoveResult`,
+        create: mcpRemoveResultSchema,
+        description: 'Removal confirmation.',
+        jsonSchema: mcpRemoveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1085, column: 3 },
+    },
+    'chatToolbox/mcpProbeServer': {
+      service: 'chatToolbox',
+      description: 'Probe one saved MCP server without touching its live instance: connect, list tools, close.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'The saved server to probe.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpProbeRequest`,
+          create: mcpProbeRequestSchema,
+          jsonSchema: mcpProbeRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpProbeRequest`,
+          create: strictMcpProbeRequestSchema,
+          jsonSchema: mcpProbeRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpProbeResultView`,
+        create: mcpProbeResultSchema,
+        description: 'Stage-classified probe outcome with tool names and independent cleanup result.',
+        jsonSchema: mcpProbeResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1100, column: 3 },
+    },
+    'chatToolbox/mcpRestartServer': {
+      service: 'chatToolbox',
+      description: 'Rebuild one MCP server with a fresh reconnect budget.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'The server to restart.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpRestartRequest`,
+          create: mcpRestartRequestSchema,
+          jsonSchema: mcpRestartRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#McpRestartRequest`,
+          create: strictMcpRestartRequestSchema,
+          jsonSchema: mcpRestartRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#McpRestartResult`,
+        create: mcpRestartResultSchema,
+        description: 'Restart confirmation.',
+        jsonSchema: mcpRestartResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1115, column: 3 },
     },
     'promptEnhancer/enhance': {
       service: 'promptEnhancer',

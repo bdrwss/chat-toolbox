@@ -33,6 +33,7 @@ import {
   zh,
 } from '../src/client.js'
 import { RetentionSettingsPage, settingsZh } from '../src/settings-page.js'
+import { RETENTION_DEFAULTS } from '../src/retention-settings.js'
 
 const { act } = renderer
 
@@ -376,7 +377,7 @@ test('RecallToastOverlay displays side-effect note, draft replace button, undo b
 
   const text = JSON.stringify(tree.toJSON())
   assert.match(text, /已撤回该消息及后续 2 条消息/)
-  assert.match(text, /已执行的文件修改或命令不会自动回滚/)
+  assert.match(text, /工具已执行的就地修改不会自动还原/)
   assert.match(text, /原消息含 2 个附件/)
 
   const buttons = tree.root.findAllByType('button')
@@ -390,6 +391,60 @@ test('RecallToastOverlay displays side-effect note, draft replace button, undo b
   const progress = tree.root.findAll(el => el.props.className === 'dsh-mr-toast-progress')
   assert.equal(progress.length, 1)
   assert.equal(progress[0].props.style.animationDuration, '12000ms')
+
+  act(() => { tree.unmount() })
+})
+
+test('RecallToastOverlay lists untracked changes and offers a cleanup action', () => {
+  const t = createTranslator(zh)
+  const actions = []
+  const store = createStore({
+    busySessionId: null,
+    busyTargetKey: null,
+    undoing: false,
+    purging: false,
+    pendingUndo: { originalSessionId: 's-1', newSessionId: 's-2', restorePinned: false },
+    toast: {
+      id: 2,
+      tone: 'warning',
+      kind: 'replaced-recalled',
+      draftStatus: 'filled',
+      attachmentCount: 0,
+      hadToolCalls: true,
+      removedMessageCount: 1,
+      archiveWarning: false,
+      canUndo: true,
+      durationMs: 8000,
+      cleanedCount: 2,
+      untracked: { created: ['C:\\ws\\left.png'], modified: ['C:\\ws\\edited.txt'], deleted: [] },
+    },
+  })
+
+  let tree
+  act(() => {
+    tree = renderer.create(React.createElement(RecallToastOverlay, {
+      recallStore: store,
+      onUndo: () => { actions.push('undo') },
+      onReplaceDraft: () => { actions.push('replace') },
+      onPurgeResidues: () => { actions.push('purge') },
+      onDismiss: () => { actions.push('dismiss') },
+      t,
+    }))
+  })
+
+  const text = JSON.stringify(tree.toJSON())
+  assert.match(text, /已自动清理 2 个新建文件/)
+  assert.match(text, /还有 1 个新建文件未清理/)
+  assert.match(text, /left\.png/)
+  assert.match(text, /另有 1 个文件被非文件工具改动/)
+  assert.match(text, /edited\.txt/)
+
+  const buttons = tree.root.findAllByType('button')
+  assert.equal(buttons.length, 3, 'cleanup + undo + close (no replace for a filled draft)')
+  act(() => { buttons[0].props.onClick() })
+  act(() => { buttons[1].props.onClick() })
+  act(() => { buttons[2].props.onClick() })
+  assert.deepEqual(actions, ['purge', 'undo', 'dismiss'])
 
   act(() => { tree.unmount() })
 })
@@ -1004,6 +1059,140 @@ test('settings scan counts untranslated rows and translate saves them to the dic
   assert.deepEqual(savedEntries, [{ 'command:bots': '译:bots' }])
 
   tree.unmount()
+})
+
+test('settings page splits the controls into three tabs without unmounting any of them', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    const tabs = () => tree.root.findAll(node => node.props.role === 'tab')
+    const panels = () => tree.root.findAll(node => node.props.role === 'tabpanel')
+    const control = id => tree.root.find(node => node.props.id === id)
+
+    assert.equal(tabs().length, 3)
+    assert.equal(panels().length, 3)
+    assert.deepEqual(tabs().map(tab => tab.props.id), ['dsh-mr-tab-tools', 'dsh-mr-tab-data', 'dsh-mr-tab-cleanup'])
+    assert.deepEqual(panels().map(panel => panel.props.id), ['dsh-mr-panel-tools', 'dsh-mr-panel-data', 'dsh-mr-panel-cleanup'])
+    assert.equal(tabs()[0].props['aria-selected'], true)
+    assert.equal(tabs()[0].props.tabIndex, 0)
+    assert.equal(tabs()[1].props.tabIndex, -1)
+    assert.equal(panels()[0].props.hidden, false)
+    assert.equal(panels()[1].props.hidden, true)
+
+    // Every persisted control stays mounted in every tab; only the panel is hidden.
+    const ids = [
+      'dsh-mr-sidebarActivityBar', 'dsh-mr-slashMenuZh', 'dsh-mr-chatZh',
+      'dsh-mr-chatZhMode-bilingual', 'dsh-mr-chatZhMode-zh', 'dsh-mr-chatZhTarget',
+      'dsh-mr-maxMessages', 'dsh-mr-maxRedo', 'dsh-mr-maxAgeDays',
+      'dsh-mr-pruneOnLimit', 'dsh-mr-pruneOnStartup', 'dsh-mr-pruneIntervalMinutes',
+      'dsh-mr-persist',
+    ]
+    const assertMounted = () => {
+      for (const id of ids) assert.equal(tree.root.findAll(node => node.props.id === id).length, 1, `${id} is mounted once`)
+    }
+    assertMounted()
+    assert.equal(control('dsh-mr-sidebarActivityBar').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-slashMenuZh').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-chatZh').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-pruneOnLimit').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-pruneOnStartup').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-persist').props.type, 'checkbox')
+    assert.equal(control('dsh-mr-chatZhMode-bilingual').props.type, 'radio')
+    assert.equal(control('dsh-mr-chatZhMode-zh').props.name, 'dsh-mr-chatZhMode')
+    assert.equal(control('dsh-mr-maxMessages').props.type, 'number')
+    assert.equal(control('dsh-mr-maxRedo').props.type, 'number')
+    assert.equal(control('dsh-mr-maxAgeDays').props.type, 'number')
+    assert.equal(control('dsh-mr-pruneIntervalMinutes').props.type, 'number')
+    assert.equal(control('dsh-mr-chatZhTarget').props.type, 'text')
+
+    await act(async () => { tabs()[1].props.onClick() })
+    assert.equal(tabs()[1].props['aria-selected'], true)
+    assert.equal(panels()[1].props.hidden, false)
+    assert.equal(panels()[0].props.hidden, true)
+    assertMounted()
+
+    await act(async () => { tabs()[1].props.onKeyDown({ key: 'End', preventDefault() {} }) })
+    assert.equal(tabs()[2].props['aria-selected'], true)
+    assert.equal(panels()[2].props.hidden, false)
+    assertMounted()
+
+    await act(async () => { tabs()[2].props.onKeyDown({ key: 'ArrowRight', preventDefault() {} }) })
+    assert.equal(tabs()[0].props['aria-selected'], true, 'arrow navigation wraps')
+    await act(async () => { tabs()[0].props.onKeyDown({ key: 'ArrowLeft', preventDefault() {} }) })
+    assert.equal(tabs()[2].props['aria-selected'], true, 'arrow navigation wraps backwards')
+    await act(async () => { tabs()[2].props.onKeyDown({ key: 'Home', preventDefault() {} }) })
+    assert.equal(tabs()[0].props['aria-selected'], true)
+    assertMounted()
+  } finally {
+    tree.unmount()
+  }
+})
+
+test('settings page saves the nine page keys and restores their defaults without touching chat Chinese', async () => {
+  const calls = []
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = {
+    getSnapshot: store.getSnapshot,
+    subscribe: store.subscribe,
+    async mutate(ops) { calls.push(ops); return true },
+  }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    const control = id => tree.root.find(node => node.props.id === id)
+    const change = async (id, event) => { await act(async () => { control(id).props.onChange(event) }) }
+
+    await change('dsh-mr-maxMessages', { target: { value: '250' } })
+    await change('dsh-mr-maxRedo', { target: { value: '30' } })
+    await change('dsh-mr-maxAgeDays', { target: { value: '7' } })
+    await change('dsh-mr-pruneIntervalMinutes', { target: { value: '60' } })
+    await change('dsh-mr-pruneOnLimit', { target: { checked: false } })
+    await change('dsh-mr-pruneOnStartup', { target: { checked: false } })
+    await change('dsh-mr-persist', { target: { checked: false } })
+    await change('dsh-mr-sidebarActivityBar', { target: { checked: false } })
+    await change('dsh-mr-slashMenuZh', { target: { checked: false } })
+
+    const save = tree.root.findAllByType('button').find(button => button.props.children === settingsZh.save)
+    assert.equal(save.props.disabled, false)
+    await act(async () => { await save.props.onClick() })
+
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], [
+      { op: 'set', path: ['maxMessages'], value: 250 },
+      { op: 'set', path: ['maxRedo'], value: 30 },
+      { op: 'set', path: ['maxAgeDays'], value: 7 },
+      { op: 'set', path: ['pruneIntervalMinutes'], value: 60 },
+      { op: 'set', path: ['pruneOnLimit'], value: false },
+      { op: 'set', path: ['pruneOnStartup'], value: false },
+      { op: 'set', path: ['persist'], value: false },
+      { op: 'set', path: ['sidebarActivityBar'], value: false },
+      { op: 'set', path: ['slashMenuZh'], value: false },
+    ])
+    assert.equal(calls[0].some(op => String(op.path[0]).startsWith('chatZh')), false, 'the card keeps its own save scope')
+
+    const reset = tree.root.findAllByType('button').find(button => button.props.children === settingsZh.reset)
+    await act(async () => { await reset.props.onClick() })
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1], [
+      { op: 'set', path: ['maxMessages'], value: RETENTION_DEFAULTS.maxMessages },
+      { op: 'set', path: ['maxRedo'], value: RETENTION_DEFAULTS.maxRedo },
+      { op: 'set', path: ['maxAgeDays'], value: RETENTION_DEFAULTS.maxAgeDays },
+      { op: 'set', path: ['pruneIntervalMinutes'], value: RETENTION_DEFAULTS.pruneIntervalMinutes },
+      { op: 'set', path: ['pruneOnLimit'], value: RETENTION_DEFAULTS.pruneOnLimit },
+      { op: 'set', path: ['pruneOnStartup'], value: RETENTION_DEFAULTS.pruneOnStartup },
+      { op: 'set', path: ['persist'], value: RETENTION_DEFAULTS.persist },
+      { op: 'set', path: ['sidebarActivityBar'], value: true },
+      { op: 'set', path: ['slashMenuZh'], value: true },
+    ])
+  } finally {
+    tree.unmount()
+  }
 })
 
 // --- sidebar launcher context menu ---------------------------------------------

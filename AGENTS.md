@@ -109,8 +109,11 @@ A red CI run blocks a release: fix the cause rather than skipping the check. The
 - Enhancement host behavior: `src/enhancer/service.js`, `src/enhancer/profiles.js`, `src/enhancer/workflow.js`, `src/enhancer/host/**`
 - Client entry and toolbox UI: `src/client.js`, `src/client-workflow.js`, `src/client/**`
 - Enhancement UI: `src/enhancer/client/**` (mounted by `mountEnhancerSurfaces` in `src/enhancer/client/index.js`)
-- Settings pages: `src/settings-page.js` (toolbox) and `src/enhancer/settings-page.js` (PromptCraft)
+- Settings pages: `src/settings-page.js` (toolbox), `src/enhancer/settings-page.js` (PromptCraft), and `src/mcp/page.js` (MCP servers)
+- MCP server management: `src/mcp/draft.js` (entry ↔ draft, validation), `src/mcp/console.js` (Host reads/writes + probe/restart), `src/mcp/page.js` (settings page, section registration, locale)
 - Shared Typert helper: `src/vendor/typert-remote-info.js`
+
+The MCP page is scoped to the profile's `@deepseek-ai/dsh-mcp-manager` row: it reads and writes only that row's `servers` map (through `ctx.configEditor`) and delegates connection status, probe, and restart to `ctx.mcpManager`. Both services are optional (`ctx.get`, not `static inject`), the page degrades to read-only without them, and no other plugin's configuration is touched. `src/mcp/draft.js` is shared by both halves, so a field or validation change lands in one place.
 
 The `src/enhancer/**` tree keeps the former plugin's internal layout on purpose: every relative import inside it resolved the same way before the merge, so a change there is a normal edit rather than a path rewrite. Only three imports crossed the old repository root and were adjusted (`src/enhancer/service.js`, `src/enhancer/host/schema.js`, and the client entry that now lives in `src/enhancer/client/index.js`).
 
@@ -138,7 +141,7 @@ the community count; `graphify label` refreshes the curated names if that happen
 
 ## Runtime data
 
-Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.
+Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The turn-start workspace baselines live beside it at `%USERPROFILE%\.dsh\chat-toolbox\workspace-baselines.json` (manifests only — paths and sizes, never file bytes; content pre-images for in-place restore are memory-only). The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.
 
 ## Verifying a change by hand
 
@@ -149,4 +152,4 @@ npm.cmd run lint
 npm.cmd test
 ```
 
-For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart. The Plugins list shows one row (`Chat toolbox`); Settings shows two sections (`Chat toolbox` and `PromptCraft`).
+For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart. The Plugins list shows one row (`Chat toolbox`); Settings shows three sections (`Chat toolbox`, `PromptCraft`, and `MCP servers`).

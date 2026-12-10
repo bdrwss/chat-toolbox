@@ -119,8 +119,50 @@ test('reads the pre-rename state file once and saves it under the new path', asy
   }
 })
 
-test('prunes oldest message snapshots and redo entries beyond limits', async () => {
-  const assertMod = (await import('node:assert/strict')).default
+test('addCreated marks created files for deletion and undo puts them back', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mr-created-'))
+  const created = join(dir, 'shot.png')
+  await writeFile(created, 'bytes')
+  const store = new FileSnapshotStore()
+  store.setActiveMessage('s', 'm1')
+  // Duplicate and empty entries are ignored, so exactly one new path is added.
+  assert.equal(store.addCreated('m1', [created, created, '']), 1)
+  // An unknown message has no record to attach to.
+  assert.equal(store.addCreated('missing', [created]), 0)
+
+  const result = await store.restore(['m1'])
+  assert.deepEqual(result.failed, [])
+  assert.equal(await exists(created), false)
+
+  // Undo re-applies the pre-recall content captured for the created file.
+  assert.deepEqual(await store.reapply(result.redo), [])
+  assert.equal(await readFile(created, 'utf8'), 'bytes')
+})
+
+test('addOriginal writes a pre-image captured outside the file tools', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mr-original-'))
+  const file = join(dir, 'edited.txt')
+  await writeFile(file, 'after')
+  const store = new FileSnapshotStore()
+  store.setActiveMessage('s', 'm1')
+  assert.equal(store.addOriginal('m1', file, Buffer.from('before')), true)
+  assert.equal(store.addOriginal('m1', file, Buffer.from('again')), false, 'first capture wins')
+  const result = await store.restore(['m1'])
+  assert.deepEqual(result.failed, [])
+  assert.equal(await readFile(file, 'utf8'), 'before')
+})
+
+test('addOriginal can recreate a file deleted outside the file tools', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mr-original-del-'))
+  const file = join(dir, 'gone.txt')
+  const store = new FileSnapshotStore()
+  store.setActiveMessage('s', 'm1')
+  assert.equal(store.addOriginal('m1', file, Buffer.from('keep')), true)
+  assert.deepEqual((await store.restore(['m1'])).failed, [])
+  assert.equal(await readFile(file, 'utf8'), 'keep')
+})
+
+test('prunes oldest message snapshots and redo entries beyond limits', async () => {  const assertMod = (await import('node:assert/strict')).default
   const store = new FileSnapshotStore(undefined, { maxMessages: 2, maxRedo: 1 })
   store.setActiveMessage('s1', 'm1')
   store.setActiveMessage('s1', 'm2')

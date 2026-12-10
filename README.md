@@ -54,8 +54,8 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - **Recall a message**: the recall icon sits next to **Copy** on every user message; the session header offers **Recall last message**; pending steering messages get a compact bar above the composer. Recalling restores the files that message changed and archives the original session.
 - **Enhance a prompt**: with text in the composer, click the sparkle button at its right. The rewritten draft replaces what you typed, the button turns into an undo icon, and right-clicking it opens **Configure prompt**.
 - **Undo** a recall from the overlay toast, until you send a new message. A prompt enhancement has its own inline undo on the sparkle button.
-- **Settings**: the plugin ships two sections — **Settings → Chat toolbox** for the toolbox tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), and **Settings → PromptCraft** for the enhancement profiles. Both edit the same plugin configuration.
-- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`; the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
+- **Settings**: the plugin ships three sections — **Settings → Chat toolbox** for the toolbox tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), **Settings → PromptCraft** for the enhancement profiles, and **Settings → MCP servers** for the profile's MCP servers. The first two edit the same plugin configuration; the MCP page edits the `mcp-manager` row of the profile.
+- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json` (snapshots + undo) and `workspace-baselines.json` (turn-start workspace manifests so created-file cleanup survives a restart; it stores paths and sizes, never file bytes — content pre-images for in-place restore stay in memory only); the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
 - **Upgrade**: from npm, click **Update** on the plugin's page (DSH says when a restart is needed); from Git or a tarball, install the newer revision or tarball the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
 - **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
 - **Check the installed version**: the plugin's row in **Plugins** shows it, and `package.json` in the installed package directory is authoritative. What each version changed is in [CHANGELOG.md](CHANGELOG.md); when each release shipped, and the artifact it carried, is in [docs/RELEASES.md](docs/RELEASES.md).
@@ -69,6 +69,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 | **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
 | **Slash menu Chinese descriptions** | on | Shows skill and command descriptions in the `/` popup in Chinese; names, aliases, and proper nouns stay verbatim. Display-only — skill/command behavior is unchanged. |
 | **Conversation Chinese layer** | on | Shows the English text of chat rows (reasoning previews, tool calls, shell commands, row errors, context producers) in Chinese, live. Display-only: it appends a bilingual line or rewrites the row text, and dictionary identifiers resolve with no request. |
+| **MCP server management** | — | **Settings → MCP servers** lists the profile's MCP servers with live status, adds and edits stdio/HTTP entries, toggles them, tests and restarts a server, and removes or restores an entry. It manages only the `servers` map of the `mcp-manager` row. |
 
 The activity bar, the slash-menu descriptions, and the conversation layer each have an on/off switch on the settings page; message recall and prompt enhancement are always mounted and hide their own affordances where they do not apply (a session without recallable messages, an empty draft).
 
@@ -79,7 +80,7 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 - **Session header quick action**: Adds a **Recall last message** button to the right-aligned session header utilities.
 - **Seamless replacement**: Recalling a sent message cancels any active turn, truncates the session right before the target message (or creates a clean blank session when recalling the first message), preserves sidebar order, pin state, and model selection, switches seamlessly, and archives the original session.
 - **Safe composer backfill**: Automatically places the recalled message text back into the composer for quick editing. If the composer already contains an unsent draft, the draft is preserved and the toast offers a **Replace draft** button.
-- **File restore on recall**: Before an agent's file tool writes, edits, or deletes a file, the plugin snapshots the file's original content and attributes it to the running user message. Recalling restores every file changed by it and all later recalled messages; Undo puts the files back to their pre-recall state. Only changes made through DeepSeek Harness file tools are tracked — shell commands are not.
+- **File restore on recall**: Before an agent's file tool writes, edits, or deletes a file, the plugin snapshots the file's original content and attributes it to the running user message. Recalling restores every file changed by it and all later recalled messages; Undo puts the files back to their pre-recall state. Files **created** during a recalled message — including by shell commands, the design workbench (`use_icons` / `preview_page`), or scripts — are detected from a workspace baseline taken at turn start and removed on recall, together with any directories the message created. An in-place edit made *outside* the file tools has no original bytes to restore and is only logged as a warning. The recall toast reports how many newly created files were cleaned up, lists any change it could not roll back, and offers a one-click **Clean up leftovers** action for created files left behind. Small text files edited or deleted in place are also restored byte-for-byte from a turn-start content pre-image kept in memory (size-bounded; lost on restart), so the leftover list only covers binary or oversized files.
 - **One-click undo**: A cross-session toast in `shell.overlay` lets you restore the archived original session until you send a new message. The toast ships with a tone icon, an auto-dismiss progress strip that pauses on hover, and smooth enter transitions.
 
 ## Sidebar activity bar
@@ -124,12 +125,13 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 
 ## Settings
 
-The plugin ships **two settings sections**, both also linked from rows under General settings, and both edit the same configuration form — the single `chat-toolbox` Loader row:
+The plugin ships **three settings sections**. The first two are also linked from rows under General settings and edit the same configuration form — the single `chat-toolbox` Loader row; the third edits the profile's `mcp-manager` row:
 
 - **Settings → Chat toolbox** — the toolbox tools and how much recall data is kept.
 - **Settings → PromptCraft** — the enhancement profiles, their import/export, and the sample preview.
+- **Settings → MCP servers** — the profile's MCP servers: status, enable/disable, connection test, restart, and add/edit/remove.
 
-Values are stored in the DSH profile through the plugin config; invalid stored values fall back to their defaults individually.
+The Chat toolbox and PromptCraft values are stored in the DSH profile through the plugin config; invalid stored values fall back to their defaults individually. The MCP page writes the profile's `mcp-manager` row instead (see below).
 
 ### Chat toolbox settings
 
@@ -162,12 +164,28 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | `maxOutputBytes` | 65536 | ≥ 1 | Host cap on the streamed output. Config-only. |
 | `timeoutMs` | 180000 | 1–2147483647 | Per-request timeout in milliseconds; a timeout leaves the draft unchanged. Config-only. |
 
-A read-only settings document turns both pages read-only: they still show the current values, but nothing is saved.
+### MCP servers settings
+
+**Settings → MCP servers** manages the `servers` map of the profile's `@deepseek-ai/dsh-mcp-manager` row. It has no fields on the plugin's own configuration form; every write goes through DSH's configuration editor to the profile's `cordis.patch.yml`, and the manager rebuilds only the changed server.
+
+| Column / control | Meaning |
+| --- | --- |
+| **Status** | `connected` (with tool count), `connecting`, `reconnecting` (with attempt), `waiting-credentials`, `disabled`, `failed` (with reason), `closed`, or `unknown` when the manager is not mounted. |
+| **Badges** | *Added here* (user layer), *Inherited* / *Overridden* (a lower layer owns the entry), *Plugin-registered* (read-only, owned by a plugin), *Cleanup pending* (removed but its connection did not close). |
+| **Tool namespace** | `mcp__<name>__*` — the prefix of every tool the server contributes. |
+| **Enable switch** | Writes `enabled`; off keeps the entry and withdraws its tools. |
+| **Test connection** | Probes the *saved* entry (connect, list tools, close) without touching the live instance. A draft must be saved first. |
+| **Restart** | Rebuilds the instance with a fresh reconnect budget. |
+| **Add / Edit** | Both open a modal dialog; the whole operation — including validation and save — happens in the dialog. Esc, the close button, or a backdrop click cancels it (a save in progress cannot be cancelled). |
+| **Delete / Restore inherited** | A user-added server can be deleted after a second click; an inherited server offers *Restore inherited* instead of deletion. |
+| **Form** | `stdio`: command, arguments (one per line), environment (`KEY=VALUE` per line), working directory. `HTTP`: URL, headers (`Header: value` per line). Advanced: the three timeouts and the reconnect policy. A value starting with `!!js ` is stored as a Loader expression; everything else is a literal. |
+
+A read-only settings document turns the toolbox and PromptCraft pages read-only; the MCP page is read-only when DSH provides no configuration editor or the profile has no active `mcp-manager` row, and it explains which one is missing.
 
 ## Layout
 
 ```
-index.js                    Host plugin: ChatToolboxService (recall / archive / undo / uiOptions RPC)
+index.js                    Host plugin: ChatToolboxService (recall / archive / undo / uiOptions / mcp* RPC)
                             constructs PromptEnhancerService in the same fiber (enhance / preview / listModels)
 remote.js                   Merged Typert Remote descriptors for both services
 client.js                   esbuild bundle of src/client.js (committed; never edit by hand)
@@ -179,6 +197,10 @@ src/
   retention-settings.js     Shared settings normalization
   client-workflow.js        Client orchestration (switch, backfill, undo)
   settings-page.js          Chat toolbox settings page (tool toggles + retention)
+  mcp/                      MCP server settings: the profile's mcp-manager row only
+    draft.js                Entry <-> draft translation, validation, pair/list editors
+    console.js              Host reads/writes of the `servers` map plus probe and restart
+    page.js                 MCP settings page, section registration, icon, and locale
   client.js                 Client entry: slot registration & apply(); mounts both halves
   host/
     manifest.js             One Host manifest declaring chatToolbox and promptEnhancer
@@ -242,7 +264,11 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - The conversation Chinese layer is a best-effort display layer over the rows the chat renders (virtualized: only visible rows exist in the DOM). Machine translation needs DSH's optional translation plugin (「思考过程机器翻译」); without it, dictionary identifiers still resolve, prose stays as written, and the client sends no request.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
 - Slash-menu Chinese descriptions is a display-layer DOM swap (like the activity bar), best-effort across DSH upgrades; it only translates entries present in the built-in dictionary or the user override file, and never changes what the model or host sees.
-- Both settings sections share one configuration form (the single `chat-toolbox` Loader row), so they cannot be enabled, disabled, or reset independently: turning the plugin off hides the sparkle button together with the toolbox tools, and a read-only settings document stops saving on both pages.
+- Both the Chat toolbox and PromptCraft sections share one configuration form (the single `chat-toolbox` Loader row), so they cannot be enabled, disabled, or reset independently: turning the plugin off hides the sparkle button together with the toolbox tools, and a read-only settings document stops saving on both pages.
+- MCP server management needs an active `@deepseek-ai/dsh-mcp-manager` row and DSH's configuration editor; without either, the page stays visible but read-only and says what is missing. It never installs, removes, or reconfigures the manager row itself.
+- The MCP page edits the profile's `cordis.patch.yml`, so it materializes inherited servers into the profile override on the first write. It cannot delete an inherited server (a lower layer owns it) and cannot edit a plugin-registered server; both are shown read-only with the reason.
+- A connection test probes the *saved* entry, so an unsaved draft must be saved first. Saving a running server rebuilds it, and its tools are briefly unavailable until it reconnects.
+- MCP `env` and header values are stored in the profile in plain text (the same trust boundary as editing the profile by hand); prefer `${credential:name}` templates and keep literal secrets out of the configuration.
 - The right-click **Configure prompt** deep link needs the host's settings navigation. When another plugin hosts the settings panel (for example DS Bot's settings dialog), DSH exposes no programmatic section navigation to third-party plugins, so the action asks you to open Settings and choose **PromptCraft** instead; the section and its General-settings row keep working.
 
 ## Upgrading from `@local/chat-toolbox`
@@ -252,7 +278,7 @@ The package is now published on npm as **`dsh-chat-toolbox`**. The Loader row id
 - **Move to the npm package**: remove the old `@local/chat-toolbox` entry from the plugin list, then **Plugins → Add plugin** → `dsh-chat-toolbox`. From then on the plugin's page offers **Update** for each new release, so this is the last manual reinstall.
 - **Profile dependency** (source checkouts): replace the old `link:` or tarball dependency and the `dsh.profile.bundles` entry with `dsh-chat-toolbox`, then reinstall so `node_modules/dsh-chat-toolbox` resolves to the checkout.
 - **Tarballs**: the packed file is now `dsh-chat-toolbox-X.Y.Z.tgz`.
-- **Settings**: because the row id did not change, the config fields and both dictionaries carry over; confirm the two settings sections once after reinstalling.
+- **Settings**: because the row id did not change, the config fields and both dictionaries carry over; confirm the settings sections once after reinstalling.
 
 ## Upgrading from `message-recall-pro`
 

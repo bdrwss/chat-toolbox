@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Recall restores files changed outside the file tools.** A workspace baseline is captured at the start of every turn, so recalling a message now removes files that turn created — even when they came from shell commands, the design workbench (`use_icons` / `preview_page`), or scripts — and prunes the empty directories it made. Small text files edited or deleted in place are restored byte-for-byte from a memory-only, size-bounded content pre-image. The recall toast reports what was cleaned, lists any change it could not roll back, and offers one-click **Clean up leftovers** via a new `chatToolbox/purgeResidues` Remote. Baseline manifests persist to `%USERPROFILE%\.dsh\chat-toolbox\workspace-baselines.json` (paths and sizes only — never file bytes) so created-file cleanup survives a restart.
+- **MCP server management page.** Settings → MCP servers reads and edits only the profile's `@deepseek-ai/dsh-mcp-manager` row — add, edit, remove, enable/disable, probe, and restart servers through the configuration editor — and degrades to read-only when the manager or editor is absent.
+
 ### Fixed
 
 - **`latest` is not moved onto a version whose tarball cannot be downloaded yet.** When 4.0.7 was released, its version document became readable and moved `latest` onto it minutes before its tarball did, so for that window a plain `npm install dsh-chat-toolbox` failed with `404`. 4.0.7 finished publishing on its own; the tag was moved back to 4.0.6 and later forward again. `.github/workflows/repair-dist-tag.yml` retags from Actions, where the token bypasses 2FA, and refuses to point `latest` at a version whose tarball does not download.

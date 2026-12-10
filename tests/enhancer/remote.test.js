@@ -17,7 +17,7 @@ const valid = { sessionId: 'session-1', prompt: 'Fix the login bug' }
 
 test('Remote exposes cancellable strict enhancement and model catalog endpoints', () => {
   assert.equal(remote.package, PACKAGE)
-  assert.equal(remote.descriptors.length, 12)
+  assert.equal(remote.descriptors.length, 19)
   assert.equal(descriptor.id, `${PACKAGE}#promptEnhancer/enhance`)
   assert.equal(descriptor.namespace, 'promptEnhancer')
   assert.equal(descriptor.method, 'enhance')

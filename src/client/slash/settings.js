@@ -5,6 +5,7 @@
  * own settings surface.
  */
 import React, { useState } from 'react'
+import { Details, Notice, SettingsCard, Switch } from '../settings-ui.js'
 import { isBuiltinCommand, mergeSlashDict } from './dict.js'
 import { getSlashLive, setSlashLive } from './live.js'
 
@@ -78,12 +79,6 @@ export function makeSlashTools(ctx) {
   }
 }
 
-/** One status/error line, matching the page's notice styling. */
-function SectionNotice({ kind, children }) {
-  if (!children) return null
-  return h('div', { className: `dsh-mr-notice dsh-mr-notice-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, children)
-}
-
 /**
  * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a
  * `{ value }` frame, or the bare value. A rejected answer (or no answer) reads
@@ -97,15 +92,17 @@ function answerValue(response) {
 }
 
 /**
- * The dictionary sub-block rendered under the slashMenuZh toggle.
- * @param props - `slashTools` RPC face and the page translator `t`.
+ * The slash-menu card: the page-owned toggle in the card header and the
+ * dictionary Scan / Translate tools behind a collapsed disclosure.
+ * @param props - `slashTools` RPC face, page translator `t`, and the toggle contract.
  */
-export function SlashDictionarySection({ slashTools, t }) {
+export function SlashDictionarySection({
+  slashTools, t, checked = true, disabled = false, onChange = () => {},
+}) {
   const [pendingRows, setPendingRows] = useState([])
   const [busyScan, setBusyScan] = useState(false)
   const [busyTranslate, setBusyTranslate] = useState(false)
   const [notice, setNotice] = useState(undefined)
-  if (!slashTools) return null
 
   const onScan = async () => {
     if (busyScan || busyTranslate) return
@@ -167,12 +164,27 @@ export function SlashDictionarySection({ slashTools, t }) {
     }
   }
 
-  return h('div', { className: 'dsh-mr-subgroup' },
-    h('p', { className: 'dsh-mr-subgroup-title' }, t('slashDictTools')),
-    h('p', { className: 'dsh-mr-hint' }, t('slashScanHint')),
+  return h(SettingsCard, {
+    title: t('slashMenuZh'),
+    hint: t('slashMenuZhShort'),
+    titleId: 'dsh-mr-slashMenuZh-card-title',
+    hintId: 'dsh-mr-slashMenuZh-card-hint',
+    controlId: 'dsh-mr-slashMenuZh',
+    control: h(Switch, {
+      inputId: 'dsh-mr-slashMenuZh',
+      checked: checked !== false,
+      disabled,
+      onChange,
+      labelledBy: 'dsh-mr-slashMenuZh-card-title',
+      describedById: 'dsh-mr-slashMenuZh-card-hint',
+    }),
+  },
+  slashTools === undefined ? undefined : h(Details, { summary: t('slashDictTools') },
+    h('p', { className: 'dsh-mr-details-text' }, t('slashMenuZhHint')),
+    h('p', { className: 'dsh-mr-details-text' }, t('slashScanHint')),
     h('div', { className: 'dsh-mr-actions' },
       h('button', { type: 'button', className: 'dsh-mr-btn', disabled: busyScan || busyTranslate, onClick: onScan }, t('slashScan')),
       h('button', { type: 'button', className: 'dsh-mr-btn', disabled: busyScan || busyTranslate || pendingRows.length === 0, onClick: onTranslate }, t('slashTranslate'))),
-    h('p', { className: 'dsh-mr-hint' }, t('slashTranslateHint')),
-    notice ? h(SectionNotice, { kind: notice.kind }, notice.text) : null)
+    h('p', { className: 'dsh-mr-details-text' }, t('slashTranslateHint')),
+    notice ? h(Notice, { kind: notice.kind }, notice.text) : null))
 }

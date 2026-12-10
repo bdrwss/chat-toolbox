@@ -307,6 +307,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     busySessionId: null,
     busyTargetKey: null,
     undoing: false,
+    purging: false,
     toast: null,
     pendingUndo: null,
   }
@@ -568,6 +569,8 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
         lostDraftAttachmentCount,
         hadToolCalls,
         removedMessageCount: value.removedMessageCount ?? 1,
+        cleanedCount: value.cleanedCount ?? 0,
+        untracked: value.untracked ?? null,
         archiveWarning,
         canUndo: true,
         durationMs: TOAST_DURATION_MS,
@@ -661,6 +664,44 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     }
   }
 
+  /**
+   * Delete the untracked files the recall toast is listing (created files the
+   * automatic rollback could not remove). The Toast's cleanup button calls this;
+   * the removed paths drop out of the toast and the count folds into its note.
+   */
+  const purgeResidues = async () => {
+    const toast = state.toast
+    const sessionId = toast?.targetSessionId
+    const paths = Array.isArray(toast?.untracked?.created)
+      ? toast.untracked.created.filter(path => typeof path === 'string' && path !== '')
+      : []
+    if (paths.length === 0 || state.purging || state.undoing || !sessionId) return false
+    setState({ purging: true })
+    try {
+      const response = await remote.purgeResidues({ sessionId, paths })
+      const removed = Array.isArray(response?.value?.removed) ? response.value.removed : []
+      const removedSet = new Set(removed)
+      const current = state.toast
+      setState({
+        purging: false,
+        toast: current
+          ? {
+            ...current,
+            purgedCount: (current.purgedCount ?? 0) + removedSet.size,
+            untracked: {
+              ...(current.untracked ?? { created: [], modified: [], deleted: [] }),
+              created: (current.untracked?.created ?? []).filter(path => !removedSet.has(path)),
+            },
+          }
+          : null,
+      })
+      return removedSet.size > 0
+    } catch {
+      setState({ purging: false })
+      return false
+    }
+  }
+
   const dispose = () => {
     clearUndoWatcher()
     listeners.clear()
@@ -679,6 +720,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     recallLatest: (sessionId) => executeRecall(sessionId, { latest: true }, 'latest'),
     undoRecall,
     replaceDraftFromToast,
+    purgeResidues,
     dismissToast,
     dispose,
   }

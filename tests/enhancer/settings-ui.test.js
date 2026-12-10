@@ -172,8 +172,8 @@ test('panel header merges profile selection and + button without duplicate statu
   assert.equal(textOf(summaryParagraph), t('profileSummary'))
   assert.equal(summaryParagraph.findAllByType('button').length, 0)
   const styles = textOf(renderer.root.findByType('style'))
-  // The header renders the flat plugin mark inside a light rounded tile (same style as the plugin list).
-  assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2);border-radius:11px;'))
+  // The header renders the flat plugin mark inside a light rounded tile.
+  assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;'))
   const headerTile = renderer.root.findAll(node => node.props?.className === 'dsh-pe-header-icon')[0]
   assert.ok(headerTile, 'settings header renders the icon tile')
   const headerMark = headerTile.findAllByType('svg')[0]

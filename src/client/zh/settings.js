@@ -14,6 +14,7 @@
  * enabled.
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { Details, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../settings-ui.js'
 import { getChatZhLive, setChatZhLive, subscribeChatZh } from './live.js'
 import { normalizeChatZhTarget } from './target.js'
 
@@ -25,6 +26,7 @@ export const CHAT_ZH_SETTINGS_KEYS = Object.freeze(['chatZh', 'chatZhMode', 'cha
 /** Chinese copy for the section. */
 export const chatZhSettingsZh = {
   chatZh: '对话区英文中文化',
+  chatZhShort: '对话行英文实时显示为中文，可保留原文',
   chatZhHint: '把对话行里的英文实时显示为中文：思考折叠预览、工具调用、运行命令、行内报错、上下文来源。固定标识符走本地词典（零延迟、零请求），自由文本走机翻；原文保留（双语模式）。',
   chatZhEnabled: '启用对话区英文中文化',
   chatZhMode: '显示方式',
@@ -34,6 +36,7 @@ export const chatZhSettingsZh = {
   chatZhTargetHint: '传给翻译服务的语言标记，默认 zh-CN。',
   chatZhTargetInvalid: '请输入语言标记，例如 zh-CN、zh-TW、ja。',
   chatZhDictHint: '本地词典在 %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json（键为标识符，值为中文）；文件不存在时只用内置词条。单独成词的英文（如 Running）会当作标识符保留原文，可在词典中收录。',
+  chatZhDictDetails: '词典位置与说明',
   chatZhNoTranslator: '未检测到翻译服务：固定标识符仍显示为中文，自由文本保持原文。机翻由 DSH 的「思考过程机器翻译」插件提供，请在 DSH 的插件管理中启用它。',
   chatZhSave: '保存中文化设置',
   chatZhSaved: '已保存，对话区立即生效',
@@ -44,6 +47,7 @@ export const chatZhSettingsZh = {
 /** English copy for the section. */
 export const chatZhSettingsEn = {
   chatZh: 'Conversation Chinese layer',
+  chatZhShort: 'Show English chat rows in Chinese, optionally keeping the original',
   chatZhHint: 'Shows the English text of chat rows in Chinese, live: reasoning previews, tool calls, shell commands, row errors, and context producers. Fixed identifiers use a local dictionary (instant, no request); prose is machine-translated. In bilingual mode the original stays visible.',
   chatZhEnabled: 'Enable the conversation Chinese layer',
   chatZhMode: 'Display mode',
@@ -53,6 +57,7 @@ export const chatZhSettingsEn = {
   chatZhTargetHint: 'Language tag handed to the translation service; defaults to zh-CN.',
   chatZhTargetInvalid: 'Enter a language tag such as zh-CN, zh-TW, or ja.',
   chatZhDictHint: 'The local dictionary is %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json (identifier to Chinese text). A missing file means built-in entries only. An English word standing alone (such as Running) is kept as an identifier; list it in the dictionary to translate it.',
+  chatZhDictDetails: 'Dictionary and details',
   chatZhNoTranslator: 'No translation service was found: fixed identifiers still show in Chinese, but free text stays as it is. Machine translation comes from the DSH plugin "思考过程机器翻译"; enable it in the DSH plugin manager.',
   chatZhSave: 'Save Chinese-layer settings',
   chatZhSaved: 'Saved; the conversation updates at once',
@@ -83,13 +88,9 @@ export function chatZhConfigOf(rawConfig) {
   return { enabled, mode, target }
 }
 
-function SectionNotice({ kind, children }) {
-  if (!children) return null
-  return h('div', { className: `dsh-mr-notice dsh-mr-notice-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, children)
-}
-
 /**
- * The Chinese-layer sub-block inside the settings page's Tools group.
+ * The Chinese-layer card inside the settings page's Tools tab: the page-owned
+ * toggle in the header and the three-field draft with its own Save.
  * @param {{ form: object, t: (key: string) => string }} props
  */
 export function ChatZhSection({ form, t }) {
@@ -115,9 +116,12 @@ export function ChatZhSection({ form, t }) {
   }, [notice])
 
   if (snapshot?.value === undefined && snapshot?.status !== 'ready') {
-    return h('div', { className: 'dsh-mr-subgroup' },
-      h('p', { className: 'dsh-mr-subgroup-title' }, t('chatZh')),
-      h('p', { className: 'dsh-mr-hint' }, snapshot?.status === 'error' ? t('unavailable') : t('loading')))
+    return h(SettingsCard, {
+      title: t('chatZh'),
+      hint: snapshot?.status === 'error' ? t('unavailable') : t('loading'),
+      titleId: 'dsh-mr-chatZh-card-title',
+      hintId: 'dsh-mr-chatZh-card-hint',
+    })
   }
 
   const disabled = busy || snapshot?.writable === false
@@ -159,62 +163,70 @@ export function ChatZhSection({ form, t }) {
     }
   }
 
-  return h('div', { className: 'dsh-mr-subgroup' },
-    h('p', { className: 'dsh-mr-subgroup-title' }, t('chatZh')),
-    h('p', { className: 'dsh-mr-hint' }, t('chatZhHint')),
-    live.translator === false ? SectionNotice({ kind: 'status', children: t('chatZhNoTranslator') }) : null,
-    h('div', { className: 'dsh-mr-field' },
-      h('label', { className: 'dsh-mr-check', htmlFor: 'dsh-mr-chatZh' },
-        h('input', {
-          id: 'dsh-mr-chatZh',
-          type: 'checkbox',
-          checked: draft.enabled,
-          disabled,
-          onChange: event => update({ enabled: event.target.checked }),
-        }),
-        h('span', null, t('chatZhEnabled')))),
-    h('div', { className: 'dsh-mr-field' },
-      h('span', { className: 'dsh-mr-field-label' }, t('chatZhMode')),
-      h('label', { className: 'dsh-mr-check', htmlFor: 'dsh-mr-chatZhMode-bilingual' },
-        h('input', {
-          id: 'dsh-mr-chatZhMode-bilingual',
-          type: 'radio',
-          name: 'dsh-mr-chatZhMode',
-          checked: draft.mode === 'bilingual',
-          disabled,
-          onChange: () => update({ mode: 'bilingual' }),
-        }),
-        h('span', null, t('chatZhModeBilingual'))),
-      h('label', { className: 'dsh-mr-check', htmlFor: 'dsh-mr-chatZhMode-zh' },
-        h('input', {
-          id: 'dsh-mr-chatZhMode-zh',
-          type: 'radio',
-          name: 'dsh-mr-chatZhMode',
-          checked: draft.mode === 'zh',
-          disabled,
-          onChange: () => update({ mode: 'zh' }),
-        }),
-        h('span', null, t('chatZhModeZh')))),
-    h('div', { className: 'dsh-mr-field' },
-      h('label', { htmlFor: 'dsh-mr-chatZhTarget' }, t('chatZhTarget')),
-      h('input', {
-        id: 'dsh-mr-chatZhTarget',
-        className: 'dsh-mr-input',
-        type: 'text',
-        value: draft.target,
-        disabled,
-        'aria-invalid': targetValid ? undefined : true,
-        onChange: event => update({ target: event.target.value }),
-      }),
-      targetValid ? null : h('p', { className: 'dsh-mr-error', role: 'alert' }, t('chatZhTargetInvalid')),
-      h('p', { className: 'dsh-mr-hint' }, t('chatZhTargetHint'))),
-    h('p', { className: 'dsh-mr-hint' }, t('chatZhDictHint')),
-    h('div', { className: 'dsh-mr-actions' },
-      h('button', {
-        type: 'button',
-        className: 'dsh-mr-btn',
-        disabled: disabled || !dirty || !targetValid,
-        onClick: () => { void save() },
-      }, t('chatZhSave'))),
-    notice ? h(SectionNotice, { kind: notice.kind }, notice.text) : null)
+  return h(SettingsCard, {
+    title: t('chatZh'),
+    hint: t('chatZhShort'),
+    titleId: 'dsh-mr-chatZh-card-title',
+    hintId: 'dsh-mr-chatZh-card-hint',
+    controlId: 'dsh-mr-chatZh',
+    control: h(Switch, {
+      inputId: 'dsh-mr-chatZh',
+      checked: draft.enabled,
+      disabled,
+      onChange: enabled => update({ enabled }),
+      labelledBy: 'dsh-mr-chatZh-card-title',
+      describedById: 'dsh-mr-chatZh-card-hint',
+    }),
+  },
+  h(SettingsRow, {
+    className: 'dsh-mr-row-segment',
+    title: t('chatZhMode'),
+    titleId: 'dsh-mr-chatZhMode-title',
+    titleIsLabel: false,
+    control: h(Segmented, {
+      name: 'dsh-mr-chatZhMode',
+      value: draft.mode,
+      disabled,
+      labelledBy: 'dsh-mr-chatZhMode-title',
+      onChange: mode => update({ mode }),
+      options: [
+        { id: 'dsh-mr-chatZhMode-bilingual', value: 'bilingual', label: t('chatZhModeBilingual') },
+        { id: 'dsh-mr-chatZhMode-zh', value: 'zh', label: t('chatZhModeZh') },
+      ],
+    }),
+  }),
+  h(SettingsRow, {
+    className: 'dsh-mr-row-input',
+    title: t('chatZhTarget'),
+    hint: t('chatZhTargetHint'),
+    titleId: 'dsh-mr-chatZhTarget-title',
+    hintId: 'dsh-mr-chatZhTarget-hint',
+    error: targetValid ? undefined : t('chatZhTargetInvalid'),
+    errorId: 'dsh-mr-chatZhTarget-error',
+    controlId: 'dsh-mr-chatZhTarget',
+    control: h('input', {
+      id: 'dsh-mr-chatZhTarget',
+      className: 'dsh-mr-input dsh-mr-input-text',
+      type: 'text',
+      value: draft.target,
+      disabled,
+      'aria-invalid': targetValid ? undefined : true,
+      'aria-describedby': targetValid
+        ? 'dsh-mr-chatZhTarget-hint'
+        : 'dsh-mr-chatZhTarget-hint dsh-mr-chatZhTarget-error',
+      onChange: event => update({ target: event.target.value }),
+    }),
+  }),
+  h(Details, { summary: t('chatZhDictDetails') },
+    h('p', { className: 'dsh-mr-details-text' }, t('chatZhHint')),
+    h('p', { className: 'dsh-mr-details-text' }, t('chatZhDictHint'))),
+  live.translator === false ? h(Notice, { kind: 'warn' }, t('chatZhNoTranslator')) : null,
+  h('div', { className: 'dsh-mr-card-actions' },
+    h('button', {
+      type: 'button',
+      className: 'dsh-mr-btn',
+      disabled: disabled || !dirty || !targetValid,
+      onClick: () => { void save() },
+    }, t('chatZhSave'))),
+  notice ? h(Notice, { kind: notice.kind === 'error' ? 'error' : 'status' }, notice.text) : null)
 }

@@ -3,6 +3,19 @@ import { useSyncExternalStore } from 'react'
 import { RecallIcon, CheckIcon, WarningIcon, CloseIcon, SpinnerIcon } from '../icons.js'
 import { isEscapeOwnedByActiveControl } from '../utils.js'
 
+/** Basename of a Windows or POSIX path, for compact display in warnings. */
+function baseName(path) {
+  const text = String(path)
+  const cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
+  return cut >= 0 ? text.slice(cut + 1) : text
+}
+
+/** First few basenames joined for a warning, with an ellipsis when there are more. */
+function nameList(paths, max = 3) {
+  const names = paths.slice(0, max).map(baseName)
+  return paths.length > max ? `${names.join('、')}…` : names.join('、')
+}
+
 /** Compose toast title/subtitle/warning from a toast payload and dictionary. */
 export function buildToastCopy(toast, t) {
   if (toast.kind === 'error') {
@@ -34,11 +47,25 @@ export function buildToastCopy(toast, t) {
   if (lostDraftAttachments === 1) notes.push(t('toast.lostDraftAttachmentsOne'))
   else if (lostDraftAttachments > 1) notes.push(t('toast.lostDraftAttachments', { n: lostDraftAttachments }))
   if (toast.archiveWarning) notes.push(t('toast.archiveWarning'))
+  // Files created outside the file tools that were rolled back automatically, plus any
+  // the user cleaned up from the toast, are reported as one "cleaned up" count.
+  const cleaned = (toast.cleanedCount ?? 0) + (toast.purgedCount ?? 0)
+  if (cleaned > 0) notes.push(t('toast.cleanedCreated', { n: cleaned }))
+
+  const warnings = []
+  if (toast.hadToolCalls) warnings.push(t('toast.toolsWarning'))
+  const created = Array.isArray(toast.untracked?.created) ? toast.untracked.created : []
+  const modified = Array.isArray(toast.untracked?.modified) ? toast.untracked.modified : []
+  const deleted = Array.isArray(toast.untracked?.deleted) ? toast.untracked.deleted : []
+  if (created.length > 0) warnings.push(t('toast.untrackedCreated', { n: created.length, names: nameList(created) }))
+  if (modified.length + deleted.length > 0) {
+    warnings.push(t('toast.untrackedChanges', { n: modified.length + deleted.length, names: nameList([...modified, ...deleted]) }))
+  }
 
   return {
     title,
     subtitle: notes.join(' · '),
-    warning: toast.hadToolCalls ? t('toast.toolsWarning') : '',
+    warning: warnings.join(' '),
   }
 }
 
@@ -47,25 +74,29 @@ export function buildToastCopy(toast, t) {
  * Replace-draft / Undo actions, and an auto-dismiss progress strip that pauses
  * while the pointer or focus rests on the toast.
  */
-export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onDismiss, t }) {
+export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onPurgeResidues, onDismiss, t }) {
   const recallState = useSyncExternalStore(
     listener => recallStore.subscribe(listener),
     () => recallStore.getSnapshot(),
   )
-  const { toast, undoing } = recallState
+  const { toast, undoing, purging } = recallState
   const [paused, setPaused] = useState(false)
   const toastId = toast?.id ?? null
   const toastDuration = toast?.durationMs ?? 2000
+  // A toast that reports untracked changes must stay until the user dismisses it,
+  // so the list (and the cleanup affordance) does not vanish before it is read.
+  const hasUntracked = Boolean(toast?.untracked)
+    && ['created', 'modified', 'deleted'].some(key => (toast.untracked[key]?.length ?? 0) > 0)
 
   useEffect(() => {
     setPaused(false)
   }, [toastId])
 
   useEffect(() => {
-    if (toastId === null || paused || undoing) return undefined
+    if (toastId === null || paused || undoing || purging || hasUntracked) return undefined
     const timer = setTimeout(() => { onDismiss() }, toastDuration)
     return () => { clearTimeout(timer) }
-  }, [toastId, toastDuration, paused, undoing, onDismiss])
+  }, [toastId, toastDuration, paused, undoing, purging, hasUntracked, onDismiss])
 
   useEffect(() => {
     if (toastId === null || undoing || typeof window === 'undefined') return undefined
@@ -84,6 +115,7 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onDism
   const tone = toast.tone ?? 'success'
   const showReplaceDraft = toast.draftStatus === 'preserved' && (Boolean(toast.pendingDraftText) || (Array.isArray(toast.pendingAttachments) && toast.pendingAttachments.length > 0))
   const showUndo = Boolean(toast.canUndo)
+  const showCleanup = Array.isArray(toast.untracked?.created) && toast.untracked.created.length > 0
 
   return React.createElement('div', {
     className: 'dsh-mr-overlay',
@@ -118,6 +150,14 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onDism
         onClick: onReplaceDraft,
       }, t('toast.replaceDraft'))
       : null,
+    showCleanup
+      ? React.createElement('button', {
+        type: 'button',
+        className: 'dsh-mr-toast-btn',
+        disabled: undoing || purging,
+        onClick: () => { void onPurgeResidues() },
+      }, purging ? t('toast.cleaning') : t('toast.cleanup'))
+      : null,
     showUndo
       ? React.createElement('button', {
         type: 'button',
@@ -135,7 +175,7 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onDism
       type: 'button',
       className: 'dsh-mr-toast-close',
       'aria-label': t('toast.close'),
-      disabled: undoing,
+      disabled: undoing || purging,
       onClick: onDismiss,
     }, React.createElement(CloseIcon))),
   React.createElement('span', {

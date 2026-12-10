@@ -2,6 +2,20 @@ import React, { useEffect, useState } from 'react'
 
 /** Small shared helpers for the recall client UI. */
 
+/**
+ * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a
+ * `{ value }` frame, or the bare value. Every answer-reading call site goes
+ * through this, so a protocol detail cannot silently turn a good answer into
+ * "rejected".
+ * @param {unknown} response
+ * @returns {any}
+ */
+export function remoteValueOf(response) {
+  if (response === null || typeof response !== 'object') return undefined
+  if ('ok' in response) return response.ok === true ? response.value : undefined
+  return 'value' in response ? response.value : response
+}
+
 function pad2(value) {
   return String(value).padStart(2, '0')
 }

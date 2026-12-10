@@ -1326,6 +1326,28 @@ test('a Host answer that equals the default guess still counts as the answer', a
   }
 })
 
+test('uiOptions is called without a business request (zero-parameter Remote)', async () => {
+  const argCounts = []
+  const value = { sidebarActivityBar: true, slashMenuZh: true, chatZh: true }
+  const dispose = createUiOptionsTracker(
+    {
+      uiOptions(...args) {
+        argCounts.push(args.length)
+        if (args.length > 1) throw new Error('client api: chatToolbox/uiOptions expected 0 business argument(s) plus optional AbortSignal, got 2')
+        return { ok: true, value }
+      },
+    },
+    () => {},
+  )
+  try {
+    await sleep(30)
+    assert.ok(argCounts.length >= 1)
+    assert.deepEqual([...new Set(argCounts)], [1])
+  } finally {
+    dispose()
+  }
+})
+
 test('before the first Host answer the default guess is applied as a guess', async () => {
   const applied = []
   const reported = []

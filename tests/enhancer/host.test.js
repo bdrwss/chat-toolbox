@@ -35,7 +35,7 @@ test('plain JavaScript Remote decoration and Host manifest are valid', () => {
   assert.equal(manifest.face, 'host')
   assert.equal(manifest.model.services.length, 2)
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 12)
+  assert.equal(manifest.invocations.length, 19)
 })
 
 test('Host service activates with the current Cordis root protocol', async () => {

@@ -56,4 +56,4 @@ Code, comments, commit messages, and documentation are English. User-facing stri
 
 ## Reporting a problem
 
-Open an issue with the DSH version, the plugin version (see `package.json`), what you expected, and what happened. For recall problems, mention which tool wrote the file — only changes made through DSH file tools are tracked. For enhancement problems, include the active profile's provider and model (never the credential).
+Open an issue with the DSH version, the plugin version (see `package.json`), what you expected, and what happened. For recall problems, mention which tool wrote the file — the content of files edited in place is only tracked when DSH file tools made the change (files created during the message are removed from a workspace baseline regardless of the tool). For enhancement problems, include the active profile's provider and model (never the credential).

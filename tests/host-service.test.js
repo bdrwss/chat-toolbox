@@ -216,7 +216,7 @@ async function createMockHost(overrides = {}) {
     ctx[name] = impl
   }
 
-  const fork = ctx.plugin(ChatToolboxService)
+  const fork = ctx.plugin(ChatToolboxService, { pruneOnStartup: false, persist: false, ...(overrides.serviceConfig ?? {}) })
   await fork
   const service = ctx.get('chatToolbox')
   assert.ok(service, 'chatToolbox service should be registered on Cordis context')
@@ -250,12 +250,23 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   markRemote(instance, 'translateSlash')
   markRemote(instance, 'translateChat')
   markRemote(instance, 'saveSlashOverrides')
+  markRemote(instance, 'mcpOverview')
+  markRemote(instance, 'mcpStatuses')
+  markRemote(instance, 'mcpSaveServer')
+  markRemote(instance, 'mcpRemoveServer')
+  markRemote(instance, 'mcpProbeServer')
+  markRemote(instance, 'mcpRestartServer')
+  markRemote(instance, 'purgeResidues')
 
   const descriptor = ChatToolboxService.prototype['@deepseek-ai/dsh-typert-protocol/remote-methods']
   assert.equal(descriptor.version, 1)
   assert.deepEqual(
     descriptor.methods.map(m => m.method).sort(),
-    ['archiveChild', 'finalizeArchive', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateChat', 'translateSlash', 'uiOptions', 'undoRecall'],
+    [
+      'archiveChild', 'finalizeArchive', 'mcpOverview', 'mcpProbeServer', 'mcpRemoveServer', 'mcpRestartServer',
+      'mcpSaveServer', 'mcpStatuses', 'purgeResidues', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateChat', 'translateSlash',
+      'uiOptions', 'undoRecall',
+    ],
   )
 
   const manifest = createHostManifest()
@@ -263,12 +274,19 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 12)
+  assert.equal(manifest.invocations.length, 19)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
       'chatToolbox/archiveChild',
       'chatToolbox/finalizeArchive',
+      'chatToolbox/mcpOverview',
+      'chatToolbox/mcpProbeServer',
+      'chatToolbox/mcpRemoveServer',
+      'chatToolbox/mcpRestartServer',
+      'chatToolbox/mcpSaveServer',
+      'chatToolbox/mcpStatuses',
+      'chatToolbox/purgeResidues',
       'chatToolbox/recall',
       'chatToolbox/saveSlashOverrides',
       'chatToolbox/scanSlash',
@@ -913,7 +931,7 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 12), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 19), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })
@@ -1139,5 +1157,137 @@ test('finalizeArchive, undoRecall, and archiveChild delegate to workspaceRegistr
     assert.equal(host.archived.has('s-fork-2'), true)
   } finally {
     await host.dispose()
+  }
+})
+
+test('recall restores untracked content edits/deletes from pre-images, removes created files, and reports the rest', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-baseline-'))
+  const { mkdir, unlink } = await import('node:fs/promises')
+  const { existsSync } = await import('node:fs')
+  try {
+    const keep = join(dir, 'keep.txt')
+    const edited = join(dir, 'edited.txt')
+    const removed = join(dir, 'removed.txt')
+    const logo = join(dir, 'logo.png')
+    await writeFile(keep, 'orig')
+    await writeFile(edited, 'v1')
+    await writeFile(removed, 'keep me')
+    // Binary extension: excluded from content pre-images, so an edit to it is only reported.
+    await writeFile(logo, 'A')
+    const host = await createMockHost({
+      workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
+    })
+    try {
+      const sessionId = 's-1'
+      const msgId = 'm-1'
+      host.service.snapshots.setActiveMessage(sessionId, msgId)
+      // Baseline captures the workspace (with content pre-images for small text files).
+      await host.service.recordBaseline(sessionId, msgId)
+      // A tracked file-tool edit (captured as before-bytes).
+      await host.service.snapshots.capture(sessionId, keep)
+      await writeFile(keep, 'changed')
+      // In-place edits and a deletion made outside the file tools.
+      await writeFile(edited, 'v2-changed') // restorable from the content pre-image
+      await writeFile(logo, 'BB')           // binary: no pre-image, only reported
+      await unlink(removed)                 // deletion restorable from the content pre-image
+      // Files created outside the file tools inside a brand-new directory.
+      const png = join(dir, 'shot.png')
+      await writeFile(png, 'PNG')
+      const gameDir = join(dir, 'game')
+      await mkdir(gameDir)
+      const icon = join(gameDir, 'icons.svg')
+      await writeFile(icon, '<svg/>')
+
+      const events = makeEvents([userMsg(msgId, 'make a game')])
+      const res = await host.service.restoreFilesForRecall(events, 0)
+
+      assert.equal(await readFile(keep, 'utf8'), 'orig', 'tracked edit should be restored')
+      assert.equal(await readFile(edited, 'utf8'), 'v1', 'untracked in-place edit restored from its pre-image')
+      assert.equal(await readFile(removed, 'utf8'), 'keep me', 'untracked deletion recreated from its pre-image')
+      assert.equal(await readFile(logo, 'utf8'), 'BB', 'binary edit has no pre-image and stays')
+      assert.equal(existsSync(png), false, 'shell-created file should be removed')
+      assert.equal(existsSync(icon), false, 'design-tool-created file should be removed')
+      assert.equal(existsSync(gameDir), false, 'created directory should be pruned')
+      assert.equal(res.cleanedCount, 2, 'both auto-created files are counted as cleaned')
+      assert.deepEqual(res.untracked.created, [], 'nothing created is left behind')
+      assert.deepEqual(res.untracked.deleted, [], 'the restorable deletion is not reported')
+      assert.deepEqual(res.untracked.modified, [logo], 'only the binary edit remains untracked')
+    } finally {
+      await host.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('purgeResidues removes in-workspace files and refuses paths outside it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-purge-'))
+  const outside = await mkdtemp(join(tmpdir(), 'chat-toolbox-outside-'))
+  const { existsSync } = await import('node:fs')
+  try {
+    const keep = join(dir, 'keep.txt')
+    const a = join(dir, 'shot.png')
+    const icon = join(dir, 'nested', 'icons.svg')
+    const outFile = join(outside, 'secret.txt')
+    await writeFile(keep, 'keep')
+    await writeFile(a, 'x')
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(join(dir, 'nested'))
+    await writeFile(icon, '<svg/>')
+    await writeFile(outFile, 'secret')
+    const host = await createMockHost({
+      workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
+    })
+    try {
+      const res = await host.service.purgeResidues({ sessionId: 's-1', paths: [a, icon, outFile] })
+      assert.deepEqual([...res.removed].sort(), [a, icon].sort())
+      assert.equal(res.failed.length, 1)
+      assert.equal(res.failed[0].path, outFile)
+      assert.equal(existsSync(a), false)
+      assert.equal(existsSync(icon), false)
+      assert.equal(existsSync(keep), true)
+      assert.equal(existsSync(outFile), true, 'a path outside the workspace is never touched')
+
+      // Empty request is a no-op.
+      assert.deepEqual(await host.service.purgeResidues({ sessionId: 's-1', paths: [] }), { removed: [], failed: [] })
+    } finally {
+      await host.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('the baseline mtime guard never deletes a pre-existing file the scan missed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-baseline-guard-'))
+  const { existsSync } = await import('node:fs')
+  try {
+    const oldFile = join(dir, 'old.txt')
+    await writeFile(oldFile, 'old')
+    utimesSync(oldFile, new Date('2000-01-01T00:00:00Z'), new Date('2000-01-01T00:00:00Z'))
+    const host = await createMockHost({
+      workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
+    })
+    try {
+      const sessionId = 's-1'
+      const msgId = 'm-1'
+      host.service.snapshots.setActiveMessage(sessionId, msgId)
+      await host.service.recordBaseline(sessionId, msgId)
+      // Simulate the baseline having missed old.txt (e.g. an unreadable directory at scan time).
+      host.service.baselines.get(msgId).entries.delete('old.txt')
+      const fresh = join(dir, 'new.png')
+      await writeFile(fresh, 'x')
+
+      const events = makeEvents([userMsg(msgId, 'go')])
+      await host.service.restoreFilesForRecall(events, 0)
+
+      assert.equal(existsSync(oldFile), true, 'old file missed by the baseline must survive the mtime guard')
+      assert.equal(existsSync(fresh), false, 'freshly created file is still removed')
+    } finally {
+      await host.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })

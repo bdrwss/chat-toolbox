@@ -3,6 +3,8 @@ import { createRecallController } from './client-workflow.js'
 import { mountEnhancerSurfaces } from './enhancer/client/index.js'
 import { zh, en } from './client/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
+import { registerMcpSettings, mcpSettingsEn, mcpSettingsZh } from './mcp/page.js'
+import { remoteValueOf } from './client/utils.js'
 import { MESSAGE_RECALL_STYLES } from './client/styles/message-recall.js'
 import { SIDEBAR_ACTIVITY_BAR_STYLES } from './client/styles/activity-bar.js'
 import { RecallableUserNodeView } from './client/components/message-node.js'
@@ -95,20 +97,6 @@ const UI_OPTIONS_DEFAULTS = Object.freeze({
 })
 
 /**
- * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a
- * `{ value }` frame, or the bare value. Every answer-reading call site goes through
- * this, so a protocol detail cannot silently turn a good answer into "rejected".
- *
- * @param {unknown} response
- * @returns {any}
- */
-function remoteValueOf(response) {
-  if (response === null || typeof response !== 'object') return undefined
-  if ('ok' in response) return response.ok === true ? response.value : undefined
-  return 'value' in response ? response.value : response
-}
-
-/**
  * Normalize one `uiOptions` answer.
  *
  * Reading only `response.ok` is how the conversation Chinese layer stayed on its
@@ -166,7 +154,7 @@ function normalizeUiOptions(value) {
  * chat Chinese layer ignores it, because whether that feature is on is exactly
  * what the user may have switched off.
  *
- * @param {{ uiOptions: (request: object, signal: AbortSignal | undefined) => Promise<unknown> }} remote
+ * @param {{ uiOptions: (signal: AbortSignal | undefined) => Promise<unknown> }} remote
  * @param {(value: object, authoritative: boolean) => void} applyOptions
  * @param {(payload: object) => void} [report] diagnostic sink
  */
@@ -198,7 +186,10 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
     // resetting to the on-by-default guess, which would flip a saved-off tool back on.
     let value = lastValue ?? { ...UI_OPTIONS_DEFAULTS }
     try {
-      const answer = uiOptionsAnswerOf(await remote.uiOptions({}, undefined))
+      // `uiOptions` declares no business parameter: the Gateway accepts only an
+      // optional AbortSignal, so pass the signal alone (a `{}` request would be
+      // rejected as "expected 0 business argument(s) ... got 2").
+      const answer = uiOptionsAnswerOf(await remote.uiOptions(undefined))
       if (answer?.value !== undefined) {
         value = normalizeUiOptions(answer.value)
         lastValue = value
@@ -248,13 +239,23 @@ export async function apply(ctx) {
   const ui = ctx.inject(
     ['remote.chatToolbox', 'remote.promptEnhancer', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation'],
     (child) => {
-      child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh }, en: { ...en, ...settingsEn } }), 'chat-toolbox: dictionaries')
+      child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh, ...mcpSettingsZh }, en: { ...en, ...settingsEn, ...mcpSettingsEn } }), 'chat-toolbox: dictionaries')
       child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
 
       // Prompt enhancement: sparkle button, its settings section, and its own
       // locale namespace. It shares this bundle and this Loader row, so it reads
       // the same configuration form the toolbox settings page edits.
       mountEnhancerSurfaces(child, child.remote.promptEnhancer)
+
+      // MCP server management: a settings section that reads and writes only
+      // the profile's mcp-manager row. Both Host services it needs are
+      // optional, so the section stays registered and explains an unavailable
+      // manager instead of disappearing.
+      try {
+        registerMcpSettings(child, child.remote.chatToolbox)
+      } catch (error) {
+        console.warn(`chat-toolbox: MCP settings unavailable: ${error?.message ?? error}`)
+      }
 
       // Optional VS Code-style sidebar activity bar, driven by the Host's
       // `sidebarActivityBar` config through the uiOptions Remote endpoint.
@@ -357,7 +358,7 @@ export async function apply(ctx) {
       }
       child.effect(() => createUiOptionsTracker(
         {
-          uiOptions: (request, signal) => child.remote.chatToolbox.uiOptions(request, signal),
+          uiOptions: signal => child.remote.chatToolbox.uiOptions(signal),
         },
         applyOptions,
         // Diagnostics ride the Host's translateChat probe channel, which already
@@ -379,6 +380,7 @@ export async function apply(ctx) {
           recall: (request, signal) => child.remote.chatToolbox.recall(request, signal),
           finalizeArchive: (request, signal) => child.remote.chatToolbox.finalizeArchive(request, signal),
           undoRecall: (request, signal) => child.remote.chatToolbox.undoRecall(request, signal),
+          purgeResidues: (request, signal) => child.remote.chatToolbox.purgeResidues(request, signal),
           archiveChild: (request, signal) => child.remote.chatToolbox.archiveChild(request, signal),
         },
         sessions: child.sessions,
@@ -460,6 +462,7 @@ export async function apply(ctx) {
         onRecallLatest: controller.recallLatest,
         onUndo: controller.undoRecall,
         onReplaceDraft: controller.replaceDraftFromToast,
+        onPurgeResidues: controller.purgeResidues,
         onDismiss: controller.dismissToast,
       }
 

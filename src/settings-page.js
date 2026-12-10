@@ -4,12 +4,22 @@
  * settings, a section in the settings sidebar, and a section icon. Values are
  * written through the plugin's config form, which persists them in the DSH
  * profile.
+ *
+ * The page is split into three tabs so the twelve persisted settings fit in one
+ * content viewport: Tools, Data retention, and Cleanup timing. Every field stays
+ * mounted (inactive panels are only hidden) so drafts and test ids survive a tab
+ * switch, and the two save scopes stay exactly as they were: the sticky footer
+ * writes the nine retention/tool keys, while the conversation-Chinese card keeps
+ * its own three-key Save.
  */
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, readLive, RETENTION_DEFAULTS, RETENTION_LIMITS,
 } from './retention-settings.js'
 import { getSlashLive, setSlashLive } from './client/slash/live.js'
+import {
+  ChevronIcon, Notice, SETTINGS_STYLES, SettingsCard, SettingsRow, Switch, ToggleCell,
+} from './client/settings-ui.js'
 import {
   SlashDictionarySection,
   makeSlashTools,
@@ -31,15 +41,21 @@ export const settingsZh = {
   settingsNav: '会话工具箱',
   settingsDescription: '会话工具箱把几项小功能装在一起：撤回消息时，插件用消息快照还原文件改动，用撤销撤回数据把文件放回撤回前的状态；侧边栏活动栏把展开的左侧栏改成图标导航栏；斜杠菜单中文说明把 / 弹窗里技能与命令的说明文字显示为中文，名称保持原文；对话区英文中文化把对话行里的英文实时显示为中文（原文保留，可切换为仅中文）。这里控制这些工具是否启用，以及撤回数据保留多少、何时清理。',
   sectionTools: '工具',
+  sectionData: '数据保留',
+  sectionCleanup: '清理时机',
+  sectionAutoCleanup: '自动清理',
+  sectionStorage: '存储',
+  aboutSettings: '功能说明',
+  tabsLabel: '设置分类',
+  saveScopeHint: '保留上限、存储、清理、侧栏与斜杠开关',
   sidebarActivityBar: '侧边栏活动栏',
   sidebarActivityBarHint: '把展开的左侧栏改成 46px 图标导航栏，收起后仍然可见可用。',
   slashMenuZh: '斜杠菜单中文说明',
+  slashMenuZhShort: '把 / 菜单的技能与命令说明显示为中文',
   slashMenuZhHint: '输入 / 时，把弹窗中技能与命令的说明文字显示为中文；名称与专有名词保持原文。未收录的条目保留英文，可在 %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json 中增补翻译（键为 技能名 或 skill:技能名 / command:命令名，值为中文说明）。',
   ...slashSettingsZh,
   ...chatZhSettingsZh,
   sectionLimits: '保留上限',
-  sectionCleanup: '清理时机',
-  sectionStorage: '存储',
   maxMessages: '消息快照保留条数',
   maxMessagesHint: '只为最近这么多条消息保留文件快照（{min}–{max}）。更早的消息仍可撤回对话，但不再还原文件。',
   maxRedo: '撤销撤回保留次数',
@@ -75,15 +91,21 @@ export const settingsEn = {
   settingsNav: 'Chat toolbox',
   settingsDescription: 'The chat toolbox bundles a few small tools. Recalling a message restores its file changes from message snapshots and keeps undo-recall data so undo can put files back; the sidebar activity bar turns the expanded left sidebar into an icon column; the slash-menu tool shows skill and command descriptions in the / popup in Chinese while keeping names verbatim; the conversation Chinese layer shows the English text of chat rows in Chinese, live (original kept, or Chinese only). These settings control whether the tools are enabled and how much recall data is kept and when it is cleaned up.',
   sectionTools: 'Tools',
+  sectionData: 'Data retention',
+  sectionCleanup: 'Cleanup timing',
+  sectionAutoCleanup: 'Automatic cleanup',
+  sectionStorage: 'Storage',
+  aboutSettings: 'About these settings',
+  tabsLabel: 'Settings categories',
+  saveScopeHint: 'Limits, storage, cleanup, sidebar and slash switches',
   sidebarActivityBar: 'Sidebar activity bar',
   sidebarActivityBarHint: 'Turns the expanded left sidebar into a 46px icon column that stays visible and usable when the sidebar collapses.',
   slashMenuZh: 'Slash menu Chinese descriptions',
+  slashMenuZhShort: 'Show / menu skill and command descriptions in Chinese',
   slashMenuZhHint: 'Shows skill and command descriptions in the / popup in Chinese; names and proper nouns stay verbatim. Unlisted entries keep English; add translations in %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json (key: skill name, or skill:name / command:name; value: the Chinese description).',
   ...slashSettingsEn,
   ...chatZhSettingsEn,
   sectionLimits: 'Limits',
-  sectionCleanup: 'Cleanup timing',
-  sectionStorage: 'Storage',
   maxMessages: 'Message snapshots to keep',
   maxMessagesHint: 'Keep file snapshots for this many most recent messages ({min}–{max}). Older messages can still be recalled, but their file changes are not restored.',
   maxRedo: 'Undo-recall entries to keep',
@@ -152,11 +174,6 @@ export function validateRetentionDraft(draft) {
   return { ok: Object.keys(errors).length === 0, value, errors }
 }
 
-function ChevronIcon() {
-  return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
-    h('path', { d: 'm6 3 5 5-5 5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
-
 /** Toolbox glyph (handle + body + seam + latch) for the settings section icon. */
 export function ToolboxSectionIcon({ size = 16 }) {
   return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
@@ -164,42 +181,6 @@ export function ToolboxSectionIcon({ size = 16 }) {
     h('rect', { x: 2.5, y: 5, width: 11, height: 8, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.4 }),
     h('path', { d: 'M2.5 8.5h11', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }),
     h('rect', { x: 6.75, y: 7.25, width: 2.5, height: 2.5, rx: 0.5, stroke: 'currentColor', strokeWidth: 1.2 }))
-}
-
-const STYLES = `
-.dsh-mr-settings-row{display:flex;flex-direction:column;width:100%;border-bottom:.5px solid var(--dsw-alias-border-l2)}
-.dsh-mr-settings-link{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;padding:16px 0;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer;border-radius:8px;transition:background-color 100ms ease}
-.dsh-mr-settings-link:hover{background:var(--dsw-alias-bg-layer-2)}
-.dsh-mr-settings-link:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.dsh-mr-settings-text{display:flex;flex-direction:column;gap:4px;min-width:0}
-.dsh-mr-settings-title{font-size:14px;line-height:20px}
-.dsh-mr-settings-desc,.dsh-mr-hint{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;margin:0}
-.dsh-mr-settings-value{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
-.dsh-mr-settings-page{display:flex;flex-direction:column;gap:20px;width:100%;max-width:680px;color:var(--dsw-alias-label-primary)}
-.dsh-mr-settings-page>p{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
-.dsh-mr-group{display:flex;flex-direction:column;gap:14px;padding-top:16px;border-top:.5px solid var(--dsw-alias-border-l2)}
-.dsh-mr-group h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
-.dsh-mr-subgroup{display:flex;flex-direction:column;gap:8px;margin-left:22px;padding-left:12px;border-left:2px solid var(--dsw-alias-border-l2)}
-.dsh-mr-subgroup-title{margin:0;font-size:13px;line-height:20px;font-weight:600}
-.dsh-mr-field{display:flex;flex-direction:column;gap:6px}
-.dsh-mr-field label{font-size:13px;line-height:20px}
-.dsh-mr-input{width:160px;height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;font:inherit;font-size:13px;transition:border-color 100ms ease}
-.dsh-mr-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-.dsh-mr-input[aria-invalid=true]{border-color:var(--dsw-alias-state-error,#dc2626)}
-.dsh-mr-check{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:20px;cursor:pointer}
-.dsh-mr-check input{margin-top:3px}
-.dsh-mr-error{color:var(--dsw-alias-state-error,#dc2626);font-size:12px;line-height:18px;margin:0}
-.dsh-mr-actions{display:flex;gap:8px;align-items:center}
-.dsh-mr-btn{height:32px;padding:0 14px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2);background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
-.dsh-mr-btn:disabled{opacity:.5;cursor:default}
-.dsh-mr-btn-primary{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff}
-.dsh-mr-notice{font-size:12px;line-height:18px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
-.dsh-mr-notice-error{color:var(--dsw-alias-state-error,#dc2626)}
-`
-
-function Notice({ kind, children }) {
-  if (!children) return null
-  return h('div', { className: `dsh-mr-notice dsh-mr-notice-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, children)
 }
 
 /** One General-settings row linking to the page. */
@@ -215,7 +196,7 @@ export function RetentionSettingsRow({ form, openPage, t }) {
       bar: bar ? t('on') : t('off'),
     })
   return h('div', { className: 'dsh-mr-settings-row' },
-    h('style', null, STYLES),
+    h('style', null, SETTINGS_STYLES),
     h('button', { type: 'button', className: 'dsh-mr-settings-link', onClick: () => { try { openPage() } catch {} } },
       h('span', { className: 'dsh-mr-settings-text' },
         h('span', { className: 'dsh-mr-settings-title' }, t('settingsRow')),
@@ -223,27 +204,14 @@ export function RetentionSettingsRow({ form, openPage, t }) {
       h('span', { className: 'dsh-mr-settings-value' }, value, h(ChevronIcon))))
 }
 
-function IntegerField({ id, label, hint, value, error, disabled, onChange, limits, t }) {
-  const inputId = `dsh-mr-${id}`
-  return h('div', { className: 'dsh-mr-field' },
-    h('label', { htmlFor: inputId }, label),
-    h('input', {
-      id: inputId, className: 'dsh-mr-input', type: 'number', inputMode: 'numeric', step: 1,
-      min: limits.min, max: limits.max, value, disabled,
-      'aria-invalid': error ? true : undefined,
-      onChange: event => onChange(event.target.value),
-    }),
-    error ? h('p', { className: 'dsh-mr-error' }, format(t(error), limits)) : null,
-    h('p', { className: 'dsh-mr-hint' }, format(hint, limits)))
-}
+const TABS = Object.freeze([
+  { id: 'tools', label: 'sectionTools' },
+  { id: 'data', label: 'sectionData' },
+  { id: 'cleanup', label: 'sectionCleanup' },
+])
 
-function CheckField({ id, label, hint, checked, disabled, onChange }) {
-  return h('div', { className: 'dsh-mr-field' },
-    h('label', { className: 'dsh-mr-check', htmlFor: `dsh-mr-${id}` },
-      h('input', { id: `dsh-mr-${id}`, type: 'checkbox', checked, disabled, onChange: event => onChange(event.target.checked) }),
-      h('span', null, label)),
-    h('p', { className: 'dsh-mr-hint' }, hint))
-}
+const tabElementId = id => `dsh-mr-tab-${id}`
+const panelElementId = id => `dsh-mr-panel-${id}`
 
 export function RetentionSettingsPage({ form, t, slashTools }) {
   const snapshot = useConfig(form)
@@ -256,6 +224,9 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState(undefined)
   const [error, setError] = useState(undefined)
+  const [activeTab, setActiveTab] = useState(0)
+  const tabRefs = useRef([])
+  const panelsRef = useRef(null)
 
   // Follow external changes until the user starts editing.
   useEffect(() => { if (!dirty) setDraft(toDraft(view)) }, [storedKey, dirty])
@@ -266,13 +237,13 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   }, [notice])
 
   if (snapshot.value === undefined && snapshot.status !== 'ready') {
-    return h('div', { className: 'dsh-mr-settings-page' }, h('style', null, STYLES),
-      h('p', null, snapshot.status === 'error' ? t('unavailable') : t('loading')))
+    return h('div', { className: 'dsh-mr-settings-page' }, h('style', null, SETTINGS_STYLES),
+      h('p', { className: 'dsh-mr-page-sub' }, snapshot.status === 'error' ? t('unavailable') : t('loading')))
   }
 
   const writable = snapshot.writable !== false
   const validation = validateRetentionDraft(draft)
-  const update = (key, value) => { setDraft(current => ({ ...current, [key]: value })); setDirty(true); setError(undefined) }
+  const update = (key, value) => { setDraft(current => ({ ...current, [key]: value })); setDirty(true); setError(undefined); setNotice(undefined) }
 
   const write = async (value) => {
     if (busy) return
@@ -294,44 +265,182 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   }
 
   const disabled = busy || !writable
-  const intField = key => h(IntegerField, {
-    id: key, label: t(key), hint: t(`${key}Hint`), value: draft[key], error: validation.errors[key],
-    disabled, onChange: value => update(key, value), limits: RETENTION_LIMITS[key], t,
-  })
-  const boolField = key => h(CheckField, {
-    id: key, label: t(key), hint: t(`${key}Hint`), checked: draft[key] === true,
-    disabled, onChange: value => update(key, value),
-  })
-  const toolField = key => h(CheckField, {
-    key, id: key, label: t(key), hint: t(`${key}Hint`), checked: draft[key] !== false,
-    disabled, onChange: value => update(key, value),
+  const summaryText = format(t('summary'), {
+    messages: stored.maxMessages,
+    redo: stored.maxRedo,
+    bar: tools.sidebarActivityBar ? t('on') : t('off'),
   })
 
+  const intRow = key => {
+    const limits = RETENTION_LIMITS[key]
+    const errorKey = validation.errors[key]
+    const hintId = `dsh-mr-${key}-hint`
+    const errorId = `dsh-mr-${key}-error`
+    return h(SettingsRow, {
+      key,
+      title: t(key),
+      hint: format(t(`${key}Hint`), limits),
+      titleId: `dsh-mr-${key}-title`,
+      hintId,
+      error: errorKey === undefined ? undefined : format(t(errorKey), limits),
+      errorId,
+      controlId: `dsh-mr-${key}`,
+      control: h('input', {
+        id: `dsh-mr-${key}`,
+        className: 'dsh-mr-input',
+        type: 'number',
+        inputMode: 'numeric',
+        step: 1,
+        min: limits.min,
+        max: limits.max,
+        value: draft[key],
+        disabled,
+        'aria-invalid': errorKey === undefined ? undefined : true,
+        'aria-describedby': errorKey === undefined ? hintId : `${hintId} ${errorId}`,
+        onChange: event => update(key, event.target.value),
+      }),
+    })
+  }
+
+  const toolCard = key => h(SettingsCard, {
+    key,
+    title: t(key),
+    hint: t(`${key}Hint`),
+    titleId: `dsh-mr-${key}-card-title`,
+    hintId: `dsh-mr-${key}-card-hint`,
+    controlId: `dsh-mr-${key}`,
+    control: h(Switch, {
+      inputId: `dsh-mr-${key}`,
+      checked: draft[key] !== false,
+      disabled,
+      onChange: value => update(key, value),
+      labelledBy: `dsh-mr-${key}-card-title`,
+      describedById: `dsh-mr-${key}-card-hint`,
+    }),
+  })
+
+  const boolRow = key => h(SettingsRow, {
+    key,
+    title: t(key),
+    hint: t(`${key}Hint`),
+    titleId: `dsh-mr-${key}-title`,
+    hintId: `dsh-mr-${key}-hint`,
+    controlId: `dsh-mr-${key}`,
+    control: h(Switch, {
+      inputId: `dsh-mr-${key}`,
+      checked: draft[key] === true,
+      disabled,
+      onChange: value => update(key, value),
+      labelledBy: `dsh-mr-${key}-title`,
+      describedById: `dsh-mr-${key}-hint`,
+    }),
+  })
+
+  const toggleCell = key => h(ToggleCell, {
+    key,
+    title: t(key),
+    hint: t(`${key}Hint`),
+    titleId: `dsh-mr-${key}-title`,
+    hintId: `dsh-mr-${key}-hint`,
+    controlId: `dsh-mr-${key}`,
+    checked: draft[key] === true,
+    disabled,
+    onChange: value => update(key, value),
+  })
+
+  const activateTab = index => {
+    setActiveTab(index)
+    if (panelsRef.current) panelsRef.current.scrollTop = 0
+  }
+
+  const onTabKeyDown = (event, index) => {
+    const last = TABS.length - 1
+    let next
+    if (event.key === 'ArrowRight') next = index === last ? 0 : index + 1
+    else if (event.key === 'ArrowLeft') next = index === 0 ? last : index - 1
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = last
+    else return
+    event.preventDefault()
+    activateTab(next)
+    const node = tabRefs.current[next]
+    if (node && typeof node.focus === 'function') node.focus()
+  }
+
+  const panel = (index, id, ...children) => h('div', {
+    key: id,
+    id: panelElementId(id),
+    className: 'dsh-mr-panel',
+    role: 'tabpanel',
+    'aria-labelledby': tabElementId(id),
+    hidden: activeTab !== index,
+  }, children)
+
   return h('div', { className: 'dsh-mr-settings-page' },
-    h('style', null, STYLES),
-    h('p', null, t('settingsDescription')),
+    h('style', null, SETTINGS_STYLES),
+    h('div', { className: 'dsh-mr-page-head' },
+      h('div', { className: 'dsh-mr-page-icon' }, h(ToolboxSectionIcon, { size: 26 })),
+      h('div', { className: 'dsh-mr-page-head-text' },
+        h('h2', null, t('settingsNav')),
+        h('p', { className: 'dsh-mr-page-sub' }, summaryText))),
+    h('details', { className: 'dsh-mr-about' },
+      h('summary', null,
+        h(ChevronIcon, { className: 'dsh-mr-about-chevron' }),
+        h('span', null, t('aboutSettings'))),
+      h('p', null, t('settingsDescription'))),
     !writable ? h(Notice, { kind: 'error' }, t('readOnly')) : null,
     issues.length > 0 ? h(Notice, { kind: 'error' }, t('invalidStored')) : null,
-    h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionTools')),
-      TOOL_KEYS.map(toolField),
-      h(SlashDictionarySection, { slashTools, t }),
-      h(ChatZhSection, { form, t })),
-    h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionLimits')),
-      intField('maxMessages'), intField('maxRedo'), intField('maxAgeDays')),
-    h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionCleanup')),
-      boolField('pruneOnLimit'), boolField('pruneOnStartup'), intField('pruneIntervalMinutes')),
-    h('section', { className: 'dsh-mr-group' }, h('h3', null, t('sectionStorage')), boolField('persist')),
-    h('div', { className: 'dsh-mr-actions' },
-      h('button', {
-        type: 'button', className: 'dsh-mr-btn dsh-mr-btn-primary',
-        disabled: disabled || !dirty || !validation.ok, onClick: () => write(validation.value),
-      }, t('save')),
-      h('button', {
-        type: 'button', className: 'dsh-mr-btn', disabled,
-        onClick: () => write({ ...RETENTION_DEFAULTS, ...toolState({}) }),
-      }, t('reset'))),
-    h(Notice, { kind: 'error' }, error),
-    h(Notice, { kind: 'status' }, notice))
+    h('div', { className: 'dsh-mr-tabs', role: 'tablist', 'aria-label': t('tabsLabel') },
+      TABS.map((tab, index) => h('button', {
+        key: tab.id,
+        ref: node => { tabRefs.current[index] = node },
+        id: tabElementId(tab.id),
+        type: 'button',
+        role: 'tab',
+        className: 'dsh-mr-tab',
+        'aria-selected': activeTab === index,
+        'aria-controls': panelElementId(tab.id),
+        tabIndex: activeTab === index ? 0 : -1,
+        onClick: () => activateTab(index),
+        onKeyDown: event => onTabKeyDown(event, index),
+      }, t(tab.label)))),
+    h('div', { className: 'dsh-mr-panels', ref: panelsRef },
+      panel(0, 'tools',
+        toolCard('sidebarActivityBar'),
+        h(SlashDictionarySection, {
+          key: 'slash',
+          slashTools,
+          t,
+          checked: draft.slashMenuZh !== false,
+          disabled,
+          onChange: value => update('slashMenuZh', value),
+        }),
+        h(ChatZhSection, { key: 'chatZh', form, t })),
+      panel(1, 'data',
+        h(SettingsCard, { key: 'limits', title: t('sectionLimits'), titleId: 'dsh-mr-limits-card-title' },
+          intRow('maxMessages'), intRow('maxRedo'), intRow('maxAgeDays')),
+        h(SettingsCard, { key: 'storage', title: t('sectionStorage'), titleId: 'dsh-mr-storage-card-title' },
+          boolRow('persist'))),
+      panel(2, 'cleanup',
+        h(SettingsCard, { key: 'cleanup', title: t('sectionAutoCleanup'), titleId: 'dsh-mr-cleanup-card-title' },
+          h('div', { key: 'grid', className: 'dsh-mr-toggle-grid' },
+            toggleCell('pruneOnLimit'), toggleCell('pruneOnStartup')),
+          intRow('pruneIntervalMinutes')))),
+    h('footer', { className: 'dsh-mr-footer' },
+      error !== undefined
+        ? h('span', { className: 'dsh-mr-footer-status dsh-mr-footer-status-error', role: 'alert' }, error)
+        : notice !== undefined
+          ? h('span', { className: 'dsh-mr-footer-status dsh-mr-footer-status-ok', role: 'status' }, notice)
+          : h('span', { className: 'dsh-mr-footer-status' }, t('saveScopeHint')),
+      h('div', { className: 'dsh-mr-footer-actions' },
+        h('button', {
+          type: 'button', className: 'dsh-mr-btn', disabled,
+          onClick: () => write({ ...RETENTION_DEFAULTS, ...toolState({}) }),
+        }, t('reset')),
+        h('button', {
+          type: 'button', className: 'dsh-mr-btn dsh-mr-btn-primary',
+          disabled: disabled || !dirty || !validation.ok, onClick: () => write(validation.value),
+        }, t('save')))))
 }
 
 /** Open a settings section through the shell's store action on the sidebar slot. */

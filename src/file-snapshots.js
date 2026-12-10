@@ -272,6 +272,44 @@ export class FileSnapshotStore {
   }
 
   /**
+   * Mark `paths` as "absent before this message" so `restore` unlinks them.
+   * Used by the workspace-baseline diff to undo files created outside the file
+   * tools (shell commands, the design workbench, scripts). An existing capture
+   * wins, so a path already tracked as edited is never turned into a delete.
+   * @param {string} messageId
+   * @param {readonly string[]} paths Absolute paths.
+   * @returns {number} How many new entries were added.
+   */
+  addCreated(messageId, paths) {
+    const record = this.byMessage.get(messageId)
+    if (!record || !Array.isArray(paths)) return 0
+    let added = 0
+    for (const path of paths) {
+      if (typeof path !== 'string' || path === '' || record.files.has(path)) continue
+      record.files.set(path, null)
+      added += 1
+    }
+    return added
+  }
+
+  /**
+   * Seed a pre-image captured outside the file tools (a workspace-baseline content
+   * snapshot) so `restore` writes it back. Used to undo an in-place edit or a
+   * deletion made by a shell command. An existing capture wins.
+   * @param {string} messageId
+   * @param {string} path Absolute path.
+   * @param {Buffer} content Original bytes (use `null` to mean "did not exist").
+   * @returns {boolean} Whether a new entry was added.
+   */
+  addOriginal(messageId, path, content) {
+    const record = this.byMessage.get(messageId)
+    if (!record || typeof path !== 'string' || path === '' || record.files.has(path)) return false
+    if (content === undefined) return false
+    record.files.set(path, content)
+    return true
+  }
+
+  /**
    * Restore every file touched by `messageIds`, replaying snapshots newest to oldest.
    * Returns `{ restored, failed, redo }`; `redo` holds the pre-restore contents so a
    * later undo can put the files back.

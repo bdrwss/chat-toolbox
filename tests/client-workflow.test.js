@@ -131,6 +131,10 @@ function createHarness(options = {}) {
       log.push({ op: 'archiveChild', sessionId: req.sessionId })
       return { ok: true, value: { archived: true } }
     }),
+    purgeResidues: options.purgeResidues ?? (async (req) => {
+      log.push({ op: 'purgeResidues', req })
+      return { ok: true, value: { removed: req.paths, failed: [] } }
+    }),
   }
 
   const controller = createRecallController({
@@ -437,6 +441,52 @@ test('attachment-only existing draft is preserved instead of silently overwritte
   assert.equal(snap.toast.draftStatus, 'preserved')
   assert.equal(snap.toast.pendingDraftText, 'Old prompt')
   assert.equal(snap.toast.lostDraftAttachmentCount, 2)
+
+  harness.controller.dispose()
+})
+
+test('recall toast carries cleaned/untracked info and purgeResidues clears listed created files', async () => {
+  const harness = createHarness({
+    recall: async () => {
+      setTimeout(() => {
+        harness.sessionsList.set({
+          ids: ['s-1', 's-2'],
+          byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+        })
+      }, 10)
+      return {
+        ok: true,
+        value: {
+          mode: 'replaced',
+          originalSessionId: 's-1',
+          newSessionId: 's-2',
+          strategy: 'fork',
+          boundarySeq: 3,
+          recalledText: 'x',
+          attachmentCount: 0,
+          hadToolCalls: true,
+          removedMessageCount: 1,
+          cleanedCount: 2,
+          untracked: { created: ['C:\\ws\\left.png'], modified: ['C:\\ws\\edited.txt'], deleted: [] },
+        },
+      }
+    },
+  })
+
+  assert.equal(await harness.controller.recallMessage('s-1', 6), true)
+  const snap = harness.controller.store.getSnapshot()
+  assert.equal(snap.toast.cleanedCount, 2)
+  assert.deepEqual(snap.toast.untracked.created, ['C:\\ws\\left.png'])
+  assert.deepEqual(snap.toast.untracked.modified, ['C:\\ws\\edited.txt'])
+
+  assert.equal(await harness.controller.purgeResidues(), true)
+  const after = harness.controller.store.getSnapshot().toast
+  assert.deepEqual(after.untracked.created, [], 'removed paths drop out of the toast')
+  assert.equal(after.purgedCount, 1)
+  const logEntry = harness.log.find(entry => entry.op === 'purgeResidues')
+  assert.ok(logEntry, 'should call remote.purgeResidues')
+  assert.equal(logEntry.req.sessionId, 's-2')
+  assert.deepEqual(logEntry.req.paths, ['C:\\ws\\left.png'])
 
   harness.controller.dispose()
 })
