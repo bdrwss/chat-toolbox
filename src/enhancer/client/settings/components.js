@@ -241,6 +241,27 @@ function CustomEditor({
 }
 
 /**
+ * One title + hint on the left and a pill switch on the right, for the single
+ * enhancement toggle the settings page exposes. The native input keeps its
+ * id/checked/onChange contract; only its appearance changes.
+ */
+export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, disabled, onChange }) {
+  return h('div', { className: 'dsh-pe-context-toggle' },
+    h('div', { className: 'dsh-pe-context-toggle-text' },
+      h('label', { id: titleId, htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, title),
+      h('p', { id: hintId, className: 'dsh-pe-hint' }, hint)),
+    h('label', { className: 'dsh-pe-switch' },
+      h('input', {
+        id: inputId,
+        type: 'checkbox',
+        checked,
+        disabled,
+        onChange: event => onChange(event.target.checked),
+      }),
+      h('span', { className: 'dsh-pe-switch-track', 'aria-hidden': true })))
+}
+
+/**
  * Sandbox for one enhancement with the saved profile. The result is read-only
  * and stays here; nothing is written to the composer and nothing is sent.
  */

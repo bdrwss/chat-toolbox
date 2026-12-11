@@ -190,6 +190,9 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
       // optional AbortSignal, so pass the signal alone (a `{}` request would be
       // rejected as "expected 0 business argument(s) ... got 2").
       const answer = uiOptionsAnswerOf(await remote.uiOptions(undefined))
+      // The RPC may settle after this fiber was disposed. Applying it now would
+      // mount fresh DOM guards/styles whose cleanup effect has already run.
+      if (disposed) return
       if (answer?.value !== undefined) {
         value = normalizeUiOptions(answer.value)
         lastValue = value

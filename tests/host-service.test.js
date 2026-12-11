@@ -485,6 +485,14 @@ test('translateSlash uses the translator service and rejects when unavailable', 
     host.ctx.translator = { resolve: spec => spec, translate: async spec => `中文:${spec.text}` }
     const res = await host.service.translateSlash({ items: [{ source: 'command', name: 'bots', description: 'Open the Bots panel' }] })
     assert.deepEqual(res.translations, [{ source: 'command', name: 'bots', zh: '中文:Open the Bots panel' }])
+
+    const withSkipped = await host.service.translateSlash({ items: [
+      { source: 'command', name: 'ok', description: 'Translate me' },
+      { source: 'command', name: 'blank', description: '' },
+      { source: 'command', description: 'no name' },
+    ] })
+    assert.equal(withSkipped.translations.length, 1)
+    assert.equal(withSkipped.skipped, 2, 'empty and nameless rows are reported as skipped, not silently dropped')
   } finally {
     await host.dispose()
   }
@@ -1160,6 +1168,20 @@ test('finalizeArchive, undoRecall, and archiveChild delegate to workspaceRegistr
   }
 })
 
+test('undoRecall restores the baselines a recall removed so a later recall can clean up again', async () => {
+  const host = await createMockHost()
+  try {
+    const record = { root: 'C:/ws', startedAt: 1, entries: new Map(), dirs: new Set(), content: new Map() }
+    host.service.baselineRedoBySession.set('s-fork', [{ id: 'm-1', record }])
+    assert.equal(host.service.baselines.get('m-1'), undefined)
+    await host.service.undoRecall({ originalSessionId: 's-1', newSessionId: 's-fork' })
+    assert.equal(host.service.baselines.get('m-1'), record, 'the recalled message baseline is available again')
+    assert.equal(host.service.baselineRedoBySession.has('s-fork'), false)
+  } finally {
+    await host.dispose()
+  }
+})
+
 test('recall restores untracked content edits/deletes from pre-images, removes created files, and reports the rest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-baseline-'))
   const { mkdir, unlink } = await import('node:fs/promises')
@@ -1220,6 +1242,39 @@ test('recall restores untracked content edits/deletes from pre-images, removes c
   }
 })
 
+test('recall removes Python __pycache__ bytecode created during the turn', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-pycache-'))
+  const { mkdir } = await import('node:fs/promises')
+  const { existsSync } = await import('node:fs')
+  try {
+    const host = await createMockHost({
+      workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
+    })
+    try {
+      const sessionId = 's-1'
+      const msgId = 'm-1'
+      host.service.snapshots.setActiveMessage(sessionId, msgId)
+      await host.service.recordBaseline(sessionId, msgId)
+      // A `pip --target` install plus Python bytecode, all created outside the file tools.
+      const pkg = join(dir, 'pkg')
+      await mkdir(join(pkg, '__pycache__'), { recursive: true })
+      await writeFile(join(pkg, 'a.py'), 'print(1)')
+      await writeFile(join(pkg, '__pycache__', 'a.cpython-312.pyc'), 'PYC')
+
+      const events = makeEvents([userMsg(msgId, 'convert to pdf')])
+      await host.service.restoreFilesForRecall(events, 0)
+
+      assert.equal(existsSync(join(pkg, '__pycache__', 'a.cpython-312.pyc')), false, 'pycache bytecode removed')
+      assert.equal(existsSync(join(pkg, 'a.py')), false, 'library file removed')
+      assert.equal(existsSync(pkg), false, 'created package dir pruned once pycache is gone')
+    } finally {
+      await host.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('purgeResidues removes in-workspace files and refuses paths outside it', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-purge-'))
   const outside = await mkdtemp(join(tmpdir(), 'chat-toolbox-outside-'))
@@ -1228,23 +1283,27 @@ test('purgeResidues removes in-workspace files and refuses paths outside it', as
     const keep = join(dir, 'keep.txt')
     const a = join(dir, 'shot.png')
     const icon = join(dir, 'nested', 'icons.svg')
+    const dotted = join(dir, '..cache', 'residue.txt')
     const outFile = join(outside, 'secret.txt')
     await writeFile(keep, 'keep')
     await writeFile(a, 'x')
     const { mkdir } = await import('node:fs/promises')
     await mkdir(join(dir, 'nested'))
+    await mkdir(join(dir, '..cache'))
     await writeFile(icon, '<svg/>')
+    await writeFile(dotted, 'residue')
     await writeFile(outFile, 'secret')
     const host = await createMockHost({
       workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
     })
     try {
-      const res = await host.service.purgeResidues({ sessionId: 's-1', paths: [a, icon, outFile] })
-      assert.deepEqual([...res.removed].sort(), [a, icon].sort())
+      const res = await host.service.purgeResidues({ sessionId: 's-1', paths: [a, icon, dotted, outFile] })
+      assert.deepEqual([...res.removed].sort(), [a, icon, dotted].sort())
       assert.equal(res.failed.length, 1)
       assert.equal(res.failed[0].path, outFile)
       assert.equal(existsSync(a), false)
       assert.equal(existsSync(icon), false)
+      assert.equal(existsSync(dotted), false, 'a first segment beginning with ".." is still inside the workspace')
       assert.equal(existsSync(keep), true)
       assert.equal(existsSync(outFile), true, 'a path outside the workspace is never touched')
 

@@ -2,6 +2,7 @@ import { createSettingsNavigation } from '../settings-navigation.js'
 import { registerPromptContextMenu, registerPromptSettings } from './settings/register.js'
 import { en, ja, ko, zh } from './locale.js'
 import { EnhancePromptButton } from './composer/button.js'
+import { collectDraftImages } from './composer/images.js'
 
 export { EnhancePromptButton, en, ja, ko, zh }
 export { registerPromptContextMenu, registerPromptSettings }
@@ -45,6 +46,14 @@ export function mountEnhancerSurfaces(ctx, remote) {
       listModels: (request, signal) => remote.listModels(request, signal),
       preview: (request, signal) => remote.preview(request, signal),
       profileForm: form,
+      // Image collection is resolved at call time so a conversation service that
+      // mounts after this surface still serves the composer images. A build
+      // without the lookup still reports a clean empty result.
+      collectImages: (ids, signal) => collectDraftImages(
+        typeof formCtx.get === 'function' ? formCtx.get('conversation') : undefined,
+        ids,
+        signal,
+      ),
     }
     registerPromptSettings(formCtx, {
       form,

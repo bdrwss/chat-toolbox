@@ -16,6 +16,21 @@ export function enhancementPayload(request) {
   }
 }
 
+/**
+ * The draft-only subset of an assembled payload.
+ *
+ * A repair pass corrects the reference-marker protocol, which lives entirely in
+ * the draft: resending the file text and the conversation would multiply the
+ * cost of the retry without telling the model anything new.
+ */
+export function draftOnlyPayload(payload) {
+  return {
+    prompt: payload.prompt,
+    ...(payload.command === undefined ? {} : { command: payload.command }),
+    ...(payload.references === undefined ? {} : { references: payload.references }),
+  }
+}
+
 /** Apply the standard decorator from plain JavaScript at service construction. */
 export function markRemote(instance, name) {
   Remote(name)(instance[name], {

@@ -3,6 +3,7 @@ import {
   applyEnhancedDraft, canRestoreEnhancement, canUndoEnhancement, createEnhancedSnapshot, createEnhancementRun,
   enhancementBlockReason, enhancementErrorKey, hasDraftText, restoreOriginalDraft,
 } from '../../workflow.js'
+import { describeContextNotes } from './notes.js'
 import { SpinnerIcon, SparkleIcon, UndoIcon } from '../icons.js'
 import { Styles } from '../styles.js'
 import { Tooltip } from './tooltip.js'
@@ -18,11 +19,26 @@ function runMatchesCurrentInput(run, current) {
 }
 
 /**
+ * The composer's images for one enhancement run, in draft order.
+ *
+ * The switch is Host-owned and read from the profile snapshot; an absent value
+ * still sends the attachments, because "not loaded yet" is not "off".
+ */
+function collectRequestAttachments(input, profileSnapshot, collectImages, signal) {
+  const ids = input.attachmentIds
+  if (!Array.isArray(ids) || ids.length === 0) return []
+  if (profileSnapshot.value?.contextEnabled === false) return []
+  if (typeof collectImages !== 'function') return []
+  return collectImages(ids, signal)
+}
+
+/**
  * The sparkle button in the composer tool row. Enhances the draft without
  * sending it, shows inline progress, supports cancellation, inline undo, a
- * right-click deep link into profile settings, and success/error toasts.
+ * right-click deep link into profile settings, success/error toasts, and the
+ * composer images that ride the request for context.
  */
-export function EnhancePromptButton({ sessionId, useSession, useInput, inputActions, enhance, profileForm, useContextMenu, t }) {
+export function EnhancePromptButton({ sessionId, useSession, useInput, inputActions, enhance, profileForm, useContextMenu, t, collectImages }) {
   const input = useInput(state => state)
   const profileSnapshot = useSyncExternalStore(
     listener => profileForm.subscribe(listener),
@@ -130,15 +146,28 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     setToastPaused(false)
     setBusy(true)
     try {
+      // Composer images ride the request so the model can see them; the switch
+      // is decided by the Host, so an unknown setting still sends what exists.
+      const attachments = await collectRequestAttachments(input, profileSnapshot, collectImages, controller.signal)
+      if (runRef.current !== run) return
+      const current = latest.current
+      if (!runMatchesCurrentInput(run, current)) {
+        // A rendered edit or Session change has already cancelled this run; fail quietly.
+        runRef.current = null
+        controller.abort()
+        setBusy(false)
+        return
+      }
       const result = await enhance({
         sessionId,
         prompt: run.prompt,
         ...(run.command === undefined ? {} : { command: { name: run.command.name } }),
         ...(run.requestReferences.length === 0 ? {} : { references: run.requestReferences }),
+        ...(attachments.length === 0 ? {} : { attachments }),
       }, controller.signal)
       if (runRef.current !== run) return
-      const current = latest.current
-      if (!runMatchesCurrentInput(run, current)) {
+      const currentResult = latest.current
+      if (!runMatchesCurrentInput(run, currentResult)) {
         // A rendered edit or Session change has already cancelled this run; fail quietly.
         runRef.current = null
         controller.abort()
@@ -161,7 +190,8 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
         return
       }
       setUndoState({ sessionId, original: run.original, enhanced: enhancedSnapshot })
-      showSuccess(t('applied'))
+      const summary = describeContextNotes(t, result.value.notes)
+      showSuccess(summary === '' ? t('applied') : t('contextApplied', { applied: t('applied'), notes: summary }))
     } catch {
       if (runRef.current !== run) return
       if (!runMatchesCurrentInput(run, latest.current)) {

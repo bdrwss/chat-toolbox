@@ -1326,6 +1326,32 @@ test('a Host answer that equals the default guess still counts as the answer', a
   }
 })
 
+test('a Host answer arriving after dispose is not applied', async () => {
+  const applied = []
+  let resolveAnswer
+  let calls = 0
+  const dispose = createUiOptionsTracker(
+    {
+      uiOptions() {
+        calls += 1
+        if (calls > 1) return Promise.resolve({ ok: false, error: 'offline' })
+        return new Promise(resolve => { resolveAnswer = resolve })
+      },
+    },
+    (value, authoritative) => applied.push({ value, authoritative }),
+  )
+  try {
+    await sleep(30)
+    assert.equal(calls, 1, 'the first poll is in flight')
+    dispose()
+    resolveAnswer({ ok: true, value: { chatZh: false, chatZhMode: 'zh' } })
+    await sleep(30)
+    assert.deepEqual(applied, [], 'no stale answer mounts guards/styles after the fiber was disposed')
+  } finally {
+    dispose()
+  }
+})
+
 test('uiOptions is called without a business request (zero-parameter Remote)', async () => {
   const argCounts = []
   const value = { sidebarActivityBar: true, slashMenuZh: true, chatZh: true }

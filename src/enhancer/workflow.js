@@ -16,6 +16,17 @@ function copyReference(reference, offset = reference.offset) {
 }
 
 /**
+ * A leading slash token in a plain draft: `/<name>` plus its separator, which may
+ * be spaces or a line break (the request often starts on the next line).
+ *
+ * A name never contains a slash, so a Unix path such as `/usr/bin` is prose and
+ * stays rewritable, while `/<skill-name> ` is the literal form DSH inserts when
+ * the `/` menu picks a skill (that pick deliberately lands plain text instead of
+ * a command chip).
+ */
+const LITERAL_COMMAND_PREFIX = /^\/([^\s/]+)([ \t]+|[ \t]*\r?\n)/u
+
+/**
  * Read the public InputState as a semantic draft. Occurrence ids are editor-local
  * and deliberately omitted: a structured write may recreate the same chip nodes.
  */
@@ -24,7 +35,12 @@ function readStructure(input) {
   const draft = input.draft
   let argumentStart = 0
   let command
-  let spellingLength = 0
+  /**
+   * Detect coordinates count a command chip as one character. A literal prefix
+   * (a skill picked from the `/` menu) is ordinary text and occupies its own
+   * length, so the shift is zero for it and `1 - spellingLength` for a chip.
+   */
+  let detectShift = 0
   if (input.claim !== undefined) {
     const { name, token } = input.claim
     if (typeof name !== 'string' || typeof token !== 'string') return null
@@ -33,7 +49,16 @@ function readStructure(input) {
     argumentStart = draft.startsWith(token) ? token.length : draft === spelling ? spelling.length : -1
     if (argumentStart < 0) return null
     command = { name, token }
-    spellingLength = spelling.length
+    detectShift = 1 - spelling.length
+  } else {
+    // Skills are inserted as plain text, so no claim exists to protect the token.
+    // DSH treats a leading slash token as a command attempt; the rewrite must
+    // therefore keep it verbatim instead of sending it to the model as prose.
+    const match = LITERAL_COMMAND_PREFIX.exec(draft)
+    if (match !== null) {
+      command = { name: match[1], token: match[0] }
+      argumentStart = match[0].length
+    }
   }
   const references = []
   let cursor = argumentStart
@@ -67,9 +92,9 @@ function readStructure(input) {
       ...(command === undefined ? {} : { command: { token: command.token } }),
     },
     // A command chip occupies one detect character; each reference chip does too.
-    detectArgumentStart: command === undefined ? 0 : 1 + argumentStart - spellingLength,
-    detectArgumentEnd: command === undefined ? draft.length : 1 + draft.length - spellingLength,
-    detectLength: (command === undefined ? draft.length : 1 + draft.length - spellingLength)
+    detectArgumentStart: command === undefined ? 0 : argumentStart + detectShift,
+    detectArgumentEnd: command === undefined ? draft.length : draft.length + detectShift,
+    detectLength: (command === undefined ? draft.length : draft.length + detectShift)
       - references.reduce((length, reference) => length + reference.length - 1, 0),
   }
 }

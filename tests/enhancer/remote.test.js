@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import remote from '../../remote.js'
 
 // The merged bundle publishes one Remote info for both namespaces, so the
@@ -29,6 +30,26 @@ test('Remote exposes cancellable strict enhancement and model catalog endpoints'
   assert.equal(previewDescriptor.id, `${PACKAGE}#promptEnhancer/preview`)
   assert.equal(previewDescriptor.method, 'preview')
   assert.deepEqual(previewDescriptor.cancellation, { parameter: 'signal' })
+})
+
+test('every sourceLocation still points at its handler declaration', () => {
+  // These locations are hand-maintained next to the hand-written descriptors.
+  // A handler that moves must update them; otherwise stack traces and jump-to-
+  // definition silently land on unrelated code (all 19 once drifted at once).
+  const sources = new Map()
+  for (const d of remote.descriptors) {
+    assert.ok(d.sourceLocation, `${d.id} has no sourceLocation`)
+    const { file, line } = d.sourceLocation
+    if (!sources.has(file)) {
+      sources.set(file, readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').split(/\r?\n/))
+    }
+    const source = sources.get(file)[line - 1] ?? ''
+    assert.match(
+      source,
+      new RegExp(`^  (async )?${d.method}\\s*\\(`),
+      `${d.id}: ${file}:${line} must declare ${d.method}(`,
+    )
+  }
 })
 
 test('strict Remote input accepts a valid request and invokes with the caller signal', () => {

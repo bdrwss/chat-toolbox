@@ -107,7 +107,7 @@
   <circle cx="966" cy="332" r="14" fill="#5B8DEF"/><text class="t" x="961" y="337" font-size="14" fill="#fff" font-weight="700">4</text>
 
   <!-- legend -->
-  <text class="t" x="48" y="664" font-size="14" fill="#E8ECF5" font-weight="700">Where the two tools appear</text>
+  <text class="t" x="48" y="664" font-size="14" fill="#E8ECF5" font-weight="700">Where the recall tools appear</text>
   <text class="t" x="48" y="692" font-size="13.5" fill="#A7AEBF">1  Sidebar activity bar — 46 px icon rail plus a collapsible panel (turn it off in Settings → Chat toolbox)</text>
   <text class="t" x="48" y="712" font-size="13.5" fill="#A7AEBF">2  Recall on a sent message   3  Recall last message in the session header   4  Undo toast above the pending-steering dock</text>
 </svg>

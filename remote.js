@@ -260,20 +260,26 @@ const slashRowJsonSchema = {
 }
 
 let scanSlashRequestSchemaValue
+let strictScanSlashRequestSchemaValue
 let scanSlashResultSchemaValue
 let translateSlashRequestSchemaValue
+let strictTranslateSlashRequestSchemaValue
 let translateSlashResultSchemaValue
 let translateChatRequestSchemaValue
+let strictTranslateChatRequestSchemaValue
 let translateChatResultSchemaValue
 let saveSlashOverridesRequestSchemaValue
+let strictSaveSlashOverridesRequestSchemaValue
 let saveSlashOverridesResultSchemaValue
 
 const scanSlashRequestSchema = () => (scanSlashRequestSchemaValue ??= z.object({ sessionId: z.string().optional() }))
+const strictScanSlashRequestSchema = () => (strictScanSlashRequestSchemaValue ??= z.strictObject({ sessionId: z.string().optional() }))
 const scanSlashResultSchema = () => (scanSlashResultSchemaValue ??= z.object({
   rows: z.array(z.object(slashRowFields())),
   overrides: z.record(z.string(), z.string()),
 }))
 const translateSlashRequestSchema = () => (translateSlashRequestSchemaValue ??= z.object({ items: z.array(z.object(slashRowFields())) }))
+const strictTranslateSlashRequestSchema = () => (strictTranslateSlashRequestSchemaValue ??= z.strictObject({ items: z.array(z.object(slashRowFields())) }))
 const translateSlashResultSchema = () => (translateSlashResultSchemaValue ??= z.object({
   translations: z.array(z.object({ source: z.enum(['command', 'skill']), name: z.string(), zh: z.string() })),
   skipped: z.number().int().min(0),
@@ -290,11 +296,16 @@ const translateChatRequestSchema = () => (translateChatRequestSchemaValue ??= z.
   texts: z.array(z.string().max(1200)).max(40),
   target: z.string().min(1).optional(),
 }))
+const strictTranslateChatRequestSchema = () => (strictTranslateChatRequestSchemaValue ??= z.strictObject({
+  texts: z.array(z.string().max(1200)).max(40),
+  target: z.string().min(1).optional(),
+}))
 const translateChatResultSchema = () => (translateChatResultSchemaValue ??= z.object({
   translations: z.array(z.object(chatTranslationFields())),
   skipped: z.number().int().min(0),
 }))
 const saveSlashOverridesRequestSchema = () => (saveSlashOverridesRequestSchemaValue ??= z.object({ entries: z.record(z.string(), z.string()) }))
+const strictSaveSlashOverridesRequestSchema = () => (strictSaveSlashOverridesRequestSchemaValue ??= z.strictObject({ entries: z.record(z.string(), z.string()) }))
 const saveSlashOverridesResultSchema = () => (saveSlashOverridesResultSchemaValue ??= z.object({ overrides: z.record(z.string(), z.string()) }))
 
 const scanSlashRequestJsonSchema = {
@@ -675,6 +686,7 @@ const mcpRestartResultJsonSchema = {
 let enhancerRequestSchemaValue
 let strictEnhancerRequestSchemaValue
 let enhancerResultSchemaValue
+let contextNotesSchemaValue
 let emptyRequestSchemaValue
 let strictEmptyRequestSchemaValue
 let modelListResultSchemaValue
@@ -690,11 +702,20 @@ const referenceFields = () => ({
 
 const commandFields = () => ({ name: z.string().min(1) })
 
+/** One composer image the Host may attach to the rewrite request. */
+const attachmentFields = () => ({
+  type: z.enum(['image']),
+  mediaType: z.string().min(1),
+  data: z.string().min(1),
+  name: z.string().optional(),
+})
+
 const enhancerRequestFields = () => ({
   sessionId: z.string().min(1),
   prompt: z.string().min(1),
   command: z.object(commandFields()).optional(),
   references: z.array(z.object(referenceFields())).optional(),
+  attachments: z.array(z.object(attachmentFields())).optional(),
 })
 
 const strictEnhancerRequestFields = () => ({
@@ -702,6 +723,7 @@ const strictEnhancerRequestFields = () => ({
   prompt: z.string().min(1),
   command: z.strictObject(commandFields()).optional(),
   references: z.array(z.strictObject(referenceFields())).optional(),
+  attachments: z.array(z.strictObject(attachmentFields())).optional(),
 })
 
 const enhancerRequestSchema = () => (enhancerRequestSchemaValue ??= z.object(enhancerRequestFields()))
@@ -710,8 +732,22 @@ const strictEnhancerRequestSchema = () => (strictEnhancerRequestSchemaValue ??= 
 const previewRequestSchema = () => (previewRequestSchemaValue ??= z.object({ prompt: z.string().min(1) }))
 const strictPreviewRequestSchema = () => (strictPreviewRequestSchemaValue ??= z.strictObject({ prompt: z.string().min(1) }))
 
+/** What one assembly read, skipped, or cut short; omitted when context is off. */
+const contextNotesSchema = () => (contextNotesSchemaValue ??= z.object({
+  historyMessages: z.number(),
+  failed: z.boolean().optional(),
+  files: z.array(z.object({
+    label: z.string(),
+    chars: z.number(),
+    truncated: z.boolean(),
+    reason: z.string().optional(),
+  })),
+  images: z.object({ read: z.number(), skipped: z.number() }),
+}))
+
 const enhancerResultSchema = () => (enhancerResultSchemaValue ??= z.object({
   text: z.string().min(1),
+  notes: contextNotesSchema().optional(),
 }))
 
 const emptyRequestSchema = () => (emptyRequestSchemaValue ??= z.object({}))
@@ -776,6 +812,18 @@ const referenceJsonSchema = additionalProperties => ({
   additionalProperties,
 })
 
+const attachmentJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: ['image'] },
+    mediaType: { type: 'string', minLength: 1 },
+    data: { type: 'string', minLength: 1 },
+    name: { type: 'string' },
+  },
+  required: ['type', 'mediaType', 'data'],
+  additionalProperties,
+})
+
 const enhancerRequestJsonSchema = additionalProperties => ({
   type: 'object',
   properties: {
@@ -788,10 +836,51 @@ const enhancerRequestJsonSchema = additionalProperties => ({
       additionalProperties,
     },
     references: { type: 'array', items: referenceJsonSchema(additionalProperties) },
+    attachments: { type: 'array', items: attachmentJsonSchema(additionalProperties) },
   },
   required: ['sessionId', 'prompt'],
   additionalProperties,
 })
+
+const contextNotesJsonSchema = {
+  type: 'object',
+  properties: {
+    historyMessages: { type: 'number' },
+    failed: { type: 'boolean' },
+    files: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          chars: { type: 'number' },
+          truncated: { type: 'boolean' },
+          reason: { type: 'string' },
+        },
+        required: ['label', 'chars', 'truncated'],
+        additionalProperties: true,
+      },
+    },
+    images: {
+      type: 'object',
+      properties: { read: { type: 'number' }, skipped: { type: 'number' } },
+      required: ['read', 'skipped'],
+      additionalProperties: true,
+    },
+  },
+  required: ['historyMessages', 'files', 'images'],
+  additionalProperties: true,
+}
+
+const enhancerResultJsonSchema = {
+  type: 'object',
+  properties: {
+    text: { type: 'string', minLength: 1 },
+    notes: contextNotesJsonSchema,
+  },
+  required: ['text'],
+  additionalProperties: true,
+}
 
 const previewRequestJsonSchema = additionalProperties => ({
   type: 'object',
@@ -836,7 +925,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Outcome of recalling the targeted message, including replacement session id and recalled text.',
         jsonSchema: recallResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 100, column: 3 },
+      sourceLocation: { file: 'index.js', line: 776, column: 3 },
     },
     'chatToolbox/finalizeArchive': {
       service: 'chatToolbox',
@@ -870,7 +959,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 115, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1037, column: 3 },
     },
     'chatToolbox/undoRecall': {
       service: 'chatToolbox',
@@ -904,7 +993,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restoration confirmation.',
         jsonSchema: undoResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 125, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1052, column: 3 },
     },
     'chatToolbox/archiveChild': {
       service: 'chatToolbox',
@@ -938,7 +1027,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 135, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1096, column: 3 },
     },
     'chatToolbox/purgeResidues': {
       service: 'chatToolbox',
@@ -970,7 +1059,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Paths removed from disk and per-path failures.',
         jsonSchema: purgeResiduesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 620, column: 3 },
+      sourceLocation: { file: 'index.js', line: 715, column: 3 },
     },
     'chatToolbox/uiOptions': {
       service: 'chatToolbox',
@@ -985,7 +1074,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).',
         jsonSchema: uiOptionsResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 826, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1178, column: 3 },
     },
     'chatToolbox/scanSlash': {
       service: 'chatToolbox',
@@ -1003,6 +1092,12 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             create: scanSlashRequestSchema,
             jsonSchema: scanSlashRequestJsonSchema,
           },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#ScanSlashRequest`,
+            create: strictScanSlashRequestSchema,
+            jsonSchema: scanSlashRequestJsonSchema,
+          },
         },
       ],
       cancellation: { parameter: 'signal' },
@@ -1013,7 +1108,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'All slash-menu rows with source group, name, and source description.',
         jsonSchema: scanSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 150, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1205, column: 3 },
     },
     'chatToolbox/translateSlash': {
       service: 'chatToolbox',
@@ -1031,6 +1126,12 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             create: translateSlashRequestSchema,
             jsonSchema: translateSlashRequestJsonSchema,
           },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#TranslateSlashRequest`,
+            create: strictTranslateSlashRequestSchema,
+            jsonSchema: translateSlashRequestJsonSchema,
+          },
         },
       ],
       cancellation: { parameter: 'signal' },
@@ -1041,7 +1142,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Chinese translations keyed by source group and name.',
         jsonSchema: translateSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 155, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1260, column: 3 },
     },
     'chatToolbox/translateChat': {
       service: 'chatToolbox',
@@ -1059,6 +1160,12 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             create: translateChatRequestSchema,
             jsonSchema: translateChatRequestJsonSchema,
           },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#TranslateChatRequest`,
+            create: strictTranslateChatRequestSchema,
+            jsonSchema: translateChatRequestJsonSchema,
+          },
         },
       ],
       cancellation: { parameter: 'signal' },
@@ -1069,7 +1176,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.',
         jsonSchema: translateChatResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 923, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1308, column: 3 },
     },
     'chatToolbox/saveSlashOverrides': {
       service: 'chatToolbox',
@@ -1087,6 +1194,12 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             create: saveSlashOverridesRequestSchema,
             jsonSchema: saveSlashOverridesRequestJsonSchema,
           },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: `${PACKAGE}#SaveSlashOverridesRequest`,
+            create: strictSaveSlashOverridesRequestSchema,
+            jsonSchema: saveSlashOverridesRequestJsonSchema,
+          },
         },
       ],
       cancellation: { parameter: 'signal' },
@@ -1097,7 +1210,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The merged override dictionary after persisting.',
         jsonSchema: saveSlashOverridesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 160, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1361, column: 3 },
     },
     'chatToolbox/mcpOverview': {
       service: 'chatToolbox',
@@ -1112,7 +1225,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.',
         jsonSchema: mcpOverviewJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1040, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1386, column: 3 },
     },
     'chatToolbox/mcpStatuses': {
       service: 'chatToolbox',
@@ -1127,7 +1240,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'One normalized runtime status per server the manager reports.',
         jsonSchema: mcpStatusesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1055, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1401, column: 3 },
     },
     'chatToolbox/mcpSaveServer': {
       service: 'chatToolbox',
@@ -1159,7 +1272,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The stored server name and the owning manager row id.',
         jsonSchema: mcpSaveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1070, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1417, column: 3 },
     },
     'chatToolbox/mcpRemoveServer': {
       service: 'chatToolbox',
@@ -1191,7 +1304,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Removal confirmation.',
         jsonSchema: mcpRemoveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1085, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1433, column: 3 },
     },
     'chatToolbox/mcpProbeServer': {
       service: 'chatToolbox',
@@ -1223,7 +1336,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Stage-classified probe outcome with tool names and independent cleanup result.',
         jsonSchema: mcpProbeResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1100, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1448, column: 3 },
     },
     'chatToolbox/mcpRestartServer': {
       service: 'chatToolbox',
@@ -1255,7 +1368,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restart confirmation.',
         jsonSchema: mcpRestartResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1115, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1463, column: 3 },
     },
     'promptEnhancer/enhance': {
       service: 'promptEnhancer',
@@ -1265,7 +1378,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         {
           name: 'request',
           wire: 'request',
-          description: 'Session identity, masked command arguments, and readable reference marker metadata.',
+          description: 'Session identity, masked command arguments, readable reference marker metadata, and composer images for context.',
           source: 'json',
           codec: {
             mode: 'strict',
@@ -1286,15 +1399,10 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: `${PACKAGE}#EnhanceResult`,
         create: enhancerResultSchema,
-        description: 'A complete, non-empty enhanced prompt with every supplied reference marker preserved.',
-        jsonSchema: {
-          type: 'object',
-          properties: { text: { type: 'string', minLength: 1 } },
-          required: ['text'],
-          additionalProperties: true,
-        },
+        description: 'A complete, non-empty enhanced prompt with every supplied reference marker preserved, plus what context was read, skipped, or truncated.',
+        jsonSchema: enhancerResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 78, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 56, column: 3 },
     },
     'promptEnhancer/preview': {
       service: 'promptEnhancer',
@@ -1324,14 +1432,9 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         typeSymbol: `${PACKAGE}#EnhanceResult`,
         create: enhancerResultSchema,
         description: 'A complete, non-empty rewrite of the sample prompt.',
-        jsonSchema: {
-          type: 'object',
-          properties: { text: { type: 'string', minLength: 1 } },
-          required: ['text'],
-          additionalProperties: true,
-        },
+        jsonSchema: enhancerResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 82, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 60, column: 3 },
     },
     'promptEnhancer/listModels': {
       service: 'promptEnhancer',
@@ -1363,7 +1466,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Available provider/model routes and their model-specific reasoning efforts.',
         jsonSchema: modelListResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 106, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 72, column: 3 },
     },
   },
 }, z)

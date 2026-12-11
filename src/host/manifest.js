@@ -149,7 +149,7 @@ export function createHostManifest() {
           kind: 'method',
           name: 'enhance',
           signature: '@Remote enhance(request: EnhanceRequest, signal: AbortSignal): Promise<EnhanceResult>',
-          summary: 'Rewrite a draft without adding a Session message.',
+          summary: 'Rewrite a draft with the referenced file text, recent conversation, and composer images in view, without adding a Session message.',
         }, {
           kind: 'method',
           name: 'preview',
@@ -162,9 +162,10 @@ export function createHostManifest() {
           summary: 'List selectable enhancement routes and their exact reasoning efforts.',
         }],
         types: [
-          { name: 'EnhanceRequest', declaration: '{ sessionId: string; prompt: string; command?: { name: string }; references?: Array<{ marker: string; label: string; clipboardText: string; appearance?: "session" | "file" | "folder" }> }' },
+          { name: 'EnhanceRequest', declaration: '{ sessionId: string; prompt: string; command?: { name: string }; references?: Array<{ marker: string; label: string; clipboardText: string; appearance?: "session" | "file" | "folder" }>; attachments?: Array<{ type: "image"; mediaType: string; data: string; name?: string }> }' },
           { name: 'PreviewRequest', declaration: '{ prompt: string }' },
-          { name: 'EnhanceResult', declaration: '{ text: string }' },
+          { name: 'ContextNotes', declaration: '{ historyMessages: number; failed?: boolean; files: Array<{ label: string; chars: number; truncated: boolean; reason?: string }>; images: { read: number; skipped: number } }' },
+          { name: 'EnhanceResult', declaration: '{ text: string; notes?: ContextNotes }' },
           { name: 'ModelListResult', declaration: '{ routes: Array<{ provider: string; providerName: string; model: string; name: string; reasoningEfforts: Array<{ id: string; name: string }> }> }' },
         ],
       }],

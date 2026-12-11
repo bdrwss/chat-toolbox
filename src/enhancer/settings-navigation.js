@@ -104,13 +104,13 @@ export function openSettingsSection(ctx, sectionId = SETTINGS_SECTION_ID, { time
 }
 
 /** Open the settings page and ask it to reveal one profile's prompt. */
-export async function openPromptConfiguration(ctx, navigation, profileId) {
+export async function openPromptConfiguration(ctx, navigation, profileId, options = {}) {
   const previousRequest = navigation.request
   const previousProfile = navigation.profileId
   navigation.request += 1
   navigation.profileId = typeof profileId === 'string' && profileId !== '' ? profileId : undefined
   try {
-    const opened = await openSettingsSection(ctx, SETTINGS_SECTION_ID)
+    const opened = await openSettingsSection(ctx, SETTINGS_SECTION_ID, options)
     navigation.notify?.()
     return opened
   } catch (error) {

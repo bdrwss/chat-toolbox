@@ -22,7 +22,13 @@ if (globalThis.window === undefined) {
 }
 
 const { act } = TestRenderer
-const t = key => zh[key] ?? key
+/** The DSH locale interpolates `{name}` placeholders in a template. */
+const t = (key, params) => {
+  const template = zh[key] ?? key
+  return params === undefined
+    ? template
+    : template.replace(/\{(\w+)\}/gu, (match, name) => (name in params ? String(params[name]) : match))
+}
 
 function createHarness({ draft = '请改进这句话', sessionId = 's1' } = {}) {
   const state = {
@@ -50,7 +56,7 @@ function createHarness({ draft = '请改进这句话', sessionId = 's1' } = {}) 
   return { state, actions, profileForm, snapshot }
 }
 
-function renderButton({ harness, enhance, useContextMenu }) {
+function renderButton({ harness, enhance, useContextMenu, collectImages }) {
   let renderer
   act(() => {
     renderer = TestRenderer.create(React.createElement(EnhancePromptButton, {
@@ -62,6 +68,7 @@ function renderButton({ harness, enhance, useContextMenu }) {
       profileForm: harness.profileForm,
       useContextMenu: useContextMenu ?? (() => ({ getTriggerProps: () => () => ({}) })),
       t,
+      collectImages,
     }))
   })
   return { renderer }
@@ -247,6 +254,99 @@ test('a refused write-back reports a conflict instead of claiming success', asyn
   })
   await act(async () => { findMainButton(renderer.root).props.onClick() })
   assert.match(textOf(findToast(renderer.root)[0]), new RegExp(t('conflict')))
+  await act(async () => { renderer.unmount() })
+})
+
+test('composer images ride the request and a context summary joins the success toast', async () => {
+  const harness = createHarness()
+  harness.state.input.attachmentIds = ['img-1', 'img-2']
+  const collected = []
+  const enhance = async request => {
+    collected.push(request)
+    return {
+      ok: true,
+      value: {
+        text: '改进后的内容',
+        notes: {
+          historyMessages: 5,
+          files: [
+            { label: 'a.ts', chars: 42, truncated: true },
+            { label: 'missing.ts', chars: 0, truncated: false, reason: 'not-found' },
+            { label: 'b.ts', chars: 0, truncated: false, reason: 'not-found' },
+          ],
+          images: { read: 1, skipped: 0 },
+        },
+      },
+    }
+  }
+  const { renderer } = await renderButton({
+    harness,
+    enhance,
+    collectImages: async (ids, signal) => {
+      collected.push({ ids, signal })
+      return ids.length > 1
+        ? [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }]
+        : []
+    },
+  })
+  await act(async () => { findMainButton(renderer.root).props.onClick() })
+  assert.equal(collected[0].ids.length, 2)
+  assert.equal(collected[1].attachments.length, 1)
+  assert.equal(collected[1].attachments[0].mediaType, 'image/png')
+
+  const successToast = renderer.root.findAll(node => String(node.props?.className ?? '').includes('dsh-pe-toast-success'))[0]
+  const text = textOf(successToast)
+  assert.match(text, new RegExp(t('applied')))
+  assert.match(text, new RegExp(t('contextFiles', { n: 1 })))
+  assert.match(text, new RegExp(t('contextHistory', { n: 5 })))
+  assert.match(text, new RegExp(t('contextImages', { n: 1 })))
+  assert.match(text, new RegExp(t('contextTruncated', { label: 'a.ts', n: 42 })))
+  assert.match(text, new RegExp(t('contextMissing', { label: 'missing.ts', reason: t('contextReason.not-found') })))
+  assert.match(text, new RegExp(t('contextReason.not-found')))
+  // Two listed problems cap the line; the third collapses into a count.
+  assert.match(text, new RegExp(t('contextMore', { n: 1 })))
+  await act(async () => { renderer.unmount() })
+})
+
+test('the context switch decides whether the composer images are collected at all', async () => {
+  const harness = createHarness()
+  harness.state.input.attachmentIds = ['img-1']
+  harness.snapshot.value = { activeProfile: 'default', contextEnabled: false }
+  let called = false
+  const enhance = async request => {
+    assert.equal(request.attachments, undefined)
+    return { ok: true, value: { text: '改进后的内容' } }
+  }
+  const { renderer } = await renderButton({
+    harness,
+    enhance,
+    collectImages: () => { called = true; return [] },
+  })
+  await act(async () => { findMainButton(renderer.root).props.onClick() })
+  assert.equal(called, false)
+  // With the switch unknown (still loading), the collector still runs and the
+  // Host owns the decision.
+  harness.snapshot.value = { activeProfile: 'default' }
+  const second = await renderButton({
+    harness,
+    enhance,
+    collectImages: () => { called = true; return [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }] },
+  })
+  await act(async () => { findMainButton(second.renderer.root).props.onClick() })
+  assert.equal(called, true)
+  await act(async () => { renderer.unmount() })
+  await act(async () => { second.renderer.unmount() })
+})
+
+test('an empty context report leaves the success toast exactly as it was', async () => {
+  const harness = createHarness()
+  const { renderer } = await renderButton({
+    harness,
+    enhance: async () => ({ ok: true, value: { text: '改进后的内容', notes: { historyMessages: 0, files: [], images: { read: 0, skipped: 0 } } } }),
+  })
+  await act(async () => { findMainButton(renderer.root).props.onClick() })
+  const toast = renderer.root.findAll(node => String(node.props?.className ?? '').includes('dsh-pe-toast-success'))[0]
+  assert.equal(textOf(toast).trim(), t('applied'))
   await act(async () => { renderer.unmount() })
 })
 

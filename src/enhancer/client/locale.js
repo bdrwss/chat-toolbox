@@ -22,6 +22,24 @@ const composerZh = {
   'error.structure-mismatch': '模型未完整保留命令或引用，草稿未修改，请重试',
   'error.invalid-output': '模型未返回有效的纯文本结果，草稿未修改，请重试',
   'error.failed': '增强失败，请检查模型服务后重试',
+  contextApplied: '{applied} · {notes}',
+  contextFailed: '上下文读取失败，本次只改写了草稿',
+  contextFiles: '读取 {n} 个引用文件',
+  contextHistory: '最近 {n} 条对话',
+  contextImages: '{n} 张输入框图片',
+  contextImagesSkipped: '跳过 {n} 张图片',
+  contextMissing: '{label}：{reason}',
+  contextTruncated: '{label} 只读取了前 {n} 个字符',
+  contextMore: '等 {n} 项',
+  contextSeparator: ' · ',
+  contextReasonUnknown: '未说明原因',
+  'contextReason.not-found': '文件不存在',
+  'contextReason.binary': '二进制文件',
+  'contextReason.too-large': '文件过大',
+  'contextReason.unreadable': '无法读取',
+  'contextReason.outside-workspace': '路径越出工作区',
+  'contextReason.limit': '超出文件数量上限',
+  'contextReason.budget': '超出上下文预算',
 }
 
 const composerEn = {
@@ -42,6 +60,24 @@ const composerEn = {
   'error.structure-mismatch': 'The model did not preserve every command or reference. Your draft is unchanged; try again.',
   'error.invalid-output': 'The model did not return a valid plain-text prompt. Your draft is unchanged; try again.',
   'error.failed': 'Enhancement failed. Check the model service and try again.',
+  contextApplied: '{applied} — {notes}',
+  contextFailed: 'The context could not be read, so only the draft was rewritten',
+  contextFiles: 'read {n} referenced files',
+  contextHistory: 'last {n} conversation turns',
+  contextImages: '{n} composer images',
+  contextImagesSkipped: 'skipped {n} image(s)',
+  contextMissing: '{label}: {reason}',
+  contextTruncated: '{label}: read only the first {n} characters',
+  contextMore: '{n} more',
+  contextSeparator: ' · ',
+  contextReasonUnknown: 'unknown reason',
+  'contextReason.not-found': 'not found',
+  'contextReason.binary': 'binary file',
+  'contextReason.too-large': 'too large',
+  'contextReason.unreadable': 'unreadable',
+  'contextReason.outside-workspace': 'outside the workspace',
+  'contextReason.limit': 'exceeded the file count limit',
+  'contextReason.budget': 'exceeded the context budget',
 }
 
 const composerJa = {
@@ -62,6 +98,24 @@ const composerJa = {
   'error.structure-mismatch': 'モデルがすべてのコマンドまたは参照を保持していません。下書きは変更されていません。再試行してください',
   'error.invalid-output': 'モデルが有効なプレーンテキストを返しませんでした。下書きは変更されていません。再試行してください',
   'error.failed': '強化に失敗しました。モデルサービスを確認して再試行してください',
+  contextApplied: '{applied} · {notes}',
+  contextFailed: 'コンテキストを読み取れませんでした。今回は下書きだけを書き換えました',
+  contextFiles: '{n} 個の参照ファイルを読み込みました',
+  contextHistory: '最近 {n} 件の会話',
+  contextImages: '入力欄の画像 {n} 枚',
+  contextImagesSkipped: '画像 {n} 枚を読み取りませんでした',
+  contextMissing: '{label}：{reason}',
+  contextTruncated: '{label} は先頭 {n} 文字のみ読み込みました',
+  contextMore: '他 {n} 件',
+  contextSeparator: ' · ',
+  contextReasonUnknown: '原因不明',
+  'contextReason.not-found': 'ファイルが存在しない',
+  'contextReason.binary': 'バイナリファイル',
+  'contextReason.too-large': 'ファイルが大きすぎる',
+  'contextReason.unreadable': '読み取れません',
+  'contextReason.outside-workspace': '作業区外のパス',
+  'contextReason.limit': 'ファイル数の上限を超えています',
+  'contextReason.budget': 'コンテキストの容量を超えています',
 }
 
 const composerKo = {
@@ -82,6 +136,24 @@ const composerKo = {
   'error.structure-mismatch': '모델이 모든 명령 또는 참조를 유지하지 않았습니다. 초안은 변경되지 않았습니다. 다시 시도하세요',
   'error.invalid-output': '모델이 유효한 일반 텍스트를 반환하지 않았습니다. 초안은 변경되지 않았습니다. 다시 시도하세요',
   'error.failed': '개선에 실패했습니다. 모델 서비스를 확인한 후 다시 시도하세요',
+  contextApplied: '{applied} · {notes}',
+  contextFailed: '컨텍스트를 읽을 수 없어서 초안만 개선했습니다',
+  contextFiles: '{n}개의 참조 파일을 읽었습니다',
+  contextHistory: '최근 대화 {n}개',
+  contextImages: '입력창 이미지 {n}장',
+  contextImagesSkipped: '이미지 {n}장을 건너뛰었습니다',
+  contextMissing: '{label}: {reason}',
+  contextTruncated: '{label}은(는) 앞 {n}자만 읽었습니다',
+  contextMore: '외 {n}건',
+  contextSeparator: ' · ',
+  contextReasonUnknown: '원인 미상',
+  'contextReason.not-found': '파일이 없음',
+  'contextReason.binary': '이진 파일',
+  'contextReason.too-large': '파일이 너무 큼',
+  'contextReason.unreadable': '읽을 수 없음',
+  'contextReason.outside-workspace': '작업 공간 밖의 경로',
+  'contextReason.limit': '파일 개수 제한 초과',
+  'contextReason.budget': '컨텍스트 예산 초과',
 }
 
 const settingsZh = {
@@ -175,6 +247,9 @@ const settingsZh = {
   details: '详情',
   collapseDetails: '收起',
   customProfileName: '自定义档',
+  contextToggleTitle: '读取上下文',
+  contextToggleHint: '自动读取被 @ 引用的文件全文、最近的对话和输入框图片参与改写；关掉后只改写草稿本身。',
+  contextSaved: '上下文设置已保存',
 }
 
 const settingsEn = {
@@ -268,6 +343,9 @@ const settingsEn = {
   details: 'Details',
   collapseDetails: 'Collapse',
   customProfileName: 'Custom profile',
+  contextToggleTitle: 'Read context',
+  contextToggleHint: 'Automatically read the full text of @-referenced files, the recent conversation, and composer images into the rewrite. Off: only the draft itself is rewritten.',
+  contextSaved: 'Context setting saved',
 }
 
 const settingsJa = {
@@ -361,6 +439,9 @@ const settingsJa = {
   details: '詳細',
   collapseDetails: '折りたたむ',
   customProfileName: 'カスタムプロファイル',
+  contextToggleTitle: 'コンテキストを読み取る',
+  contextToggleHint: '@ で参照したファイルの全文、最近の会話、入力欄の画像を自動的に読み込んで書き換えに使います。オフの場合は下書きのみを書き換えます。',
+  contextSaved: 'コンテキスト設定を保存しました',
 }
 
 const settingsKo = {
@@ -454,6 +535,9 @@ const settingsKo = {
   details: '자세히',
   collapseDetails: '접기',
   customProfileName: '사용자 지정 프로필',
+  contextToggleTitle: '컨텍스트 읽기',
+  contextToggleHint: '@로 참조한 파일의 전체 내용, 최근 대화, 입력창 이미지를 자동으로 읽어 개선에 사용합니다. 꺼지면 초안만 개선합니다.',
+  contextSaved: '컨텍스트 설정이 저장되었습니다',
 }
 
 export const zh = { ...composerZh, ...settingsZh }

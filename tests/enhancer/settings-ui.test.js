@@ -1393,6 +1393,37 @@ test('exporting without custom profiles is a no-op', async () => {
   await act(async () => { renderer.unmount() })
 })
 
+test('the context switch reflects, writes, and refuses an unwritable document', async () => {
+  const { renderer, form } = await renderPage({
+    value: { activeProfile: 'default', profiles: [], contextEnabled: true },
+  })
+  const toggle = () => renderer.root.findByProps({ id: 'dsh-pe-context-enabled' })
+  assert.equal(toggle().props.checked, true)
+  assert.ok(textOf(renderer.root.findByProps({ id: 'dsh-pe-context-title' })).includes(t('contextToggleTitle')))
+  assert.ok(textOf(renderer.root.findByProps({ id: 'dsh-pe-context-hint' })).includes(t('contextToggleHint')))
+
+  await act(async () => {
+    toggle().props.onChange({ target: { checked: false } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.deepEqual(form.mutations[0], [{ op: 'set', path: ['contextEnabled'], value: false }])
+  assert.equal(toggle().props.checked, false)
+
+  const readOnly = await renderPage({
+    value: { activeProfile: 'default', profiles: [], contextEnabled: true },
+    form: createForm({ activeProfile: 'default', profiles: [], contextEnabled: true }, { writable: false }),
+  })
+  assert.equal(readOnly.renderer.root.findByProps({ id: 'dsh-pe-context-enabled' }).props.disabled, true)
+})
+
+test('the context switch is absent until the configuration form has loaded', async () => {
+  const { renderer } = await renderPage({
+    value: { activeProfile: 'default', profiles: [] },
+    form: createForm({ activeProfile: 'default', profiles: [] }, { status: 'loading' }),
+  })
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-context-enabled' }).length, 0)
+})
+
 test('the General settings row shows loading and reports open failures', async () => {
   let renderer
   await act(async () => {

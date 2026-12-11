@@ -339,6 +339,99 @@ test('command undo replaces only the arguments and session identity is enforced'
   assert.equal(canUndoEnhancement({ sessionId: 'session-B', enhanced }, current, 'session-A'), false)
 })
 
+// A skill picked from the `/` menu is inserted as plain text (`/<name> `) rather
+// than a command chip, so it carries no claim. The rewrite must still treat that
+// leading token as the command and keep it verbatim; otherwise the model rewrites
+// the whole line and the invocation disappears from the draft.
+const skillInput = () => baseInput({ draft: '/skill-name 帮我把这个文件重构一下' })
+
+test('a skill picked as plain text is admitted and prepared as a command', () => {
+  const input = skillInput()
+  assert.equal(enhancementBlockReason(input), null)
+  assert.equal(hasDraftText(input), true)
+  const run = createEnhancementRun(input)
+  assert.equal(run.prompt, '帮我把这个文件重构一下')
+  assert.deepEqual(run.command, { name: 'skill-name', token: '/skill-name ' })
+  assert.equal(run.argumentStart, '/skill-name '.length)
+  assert.deepEqual(run.original, { text: input.draft, references: [], command: { token: '/skill-name ' } })
+})
+
+test('a plain-text command prefix stays in the draft and only the arguments change', () => {
+  const input = skillInput()
+  const actions = actionSpy(true, input)
+  const run = createEnhancementRun(input)
+  assert.equal(applyEnhancedDraft(actions, input, run, '把这段代码重构成更清晰的模块'), true)
+  // No chip exists, so the replacement starts at the literal prefix length.
+  assert.deepEqual(actions.calls, [
+    {
+      type: 'insertText', text: '把这段代码重构成更清晰的模块',
+      span: { start: '/skill-name '.length, end: input.draft.length, draftRev: 7 },
+    },
+    { type: 'persistDraft' },
+  ])
+  assert.equal(actions.detectText, '/skill-name 把这段代码重构成更清晰的模块')
+})
+
+test('a plain-text command prefix survives a result that drops it, and undo restores the arguments', () => {
+  const input = skillInput()
+  const run = createEnhancementRun(input)
+  const enhanced = createEnhancedSnapshot(run, '把这段代码重构成更清晰的模块')
+  assert.equal(enhanced.text, '/skill-name 把这段代码重构成更清晰的模块')
+  assert.equal(enhanced.command.token, '/skill-name ')
+
+  // A result that repeats the prefix would leave two invocations behind.
+  assert.equal(validateEnhancedStructure({ command: { name: 'skill-name' } }, '/skill-name 又写一遍').reason, 'command-prefix')
+  // A similarly named successor token is ordinary prose.
+  assert.equal(validateEnhancedStructure({ command: { name: 'skill' } }, '/skill-name 正常参数').ok, true)
+
+  const current = { ...skillInput(), draft: enhanced.text, draftRev: 9 }
+  const actions = actionSpy(true, current)
+  assert.equal(restoreOriginalDraft(actions, current, run.original, enhanced), true)
+  assert.equal(actions.calls[0].text, '帮我把这个文件重构一下')
+  assert.equal(actions.detectText, input.draft)
+  assert.equal(canUndoEnhancement({ sessionId: 's1', enhanced }, current, 's1'), true)
+})
+
+test('a plain-text command prefix and a reference chip are both preserved', () => {
+  const draft = '/skill-name @report 分析这个文件'
+  const input = baseInput({ draft, occurrences: [occurrence('@report', '/skill-name '.length)] })
+  const run = createEnhancementRun(input)
+  assert.deepEqual(run.command, { name: 'skill-name', token: '/skill-name ' })
+  assert.equal(run.prompt, '{{DSH_REF_1}} 分析这个文件')
+
+  const enhanced = '请分析 {{DSH_REF_1}}，说明它的用途。'
+  const actions = actionSpy(true, input)
+  assert.equal(applyEnhancedDraft(actions, input, run, enhanced), true)
+  // Only the prose gaps change; neither the literal prefix nor the chip is rebuilt.
+  assert.equal(actions.calls.some(call => call.type === 'setDraft'), false)
+  assert.deepEqual(actions.calls.at(-1), { type: 'persistDraft' })
+  assert.match(actions.detectText, /^\/skill-name /)
+  const snapshot = createEnhancedSnapshot(run, enhanced)
+  assert.equal(snapshot.text.startsWith('/skill-name '), true)
+  assert.equal(snapshot.references.length, 1)
+})
+
+
+test('a bare skill prefix has nothing to enhance and a path is not a command', () => {
+  // Picking a skill inserts only `/name `: there is no prose to rewrite yet.
+  assert.equal(hasDraftText(baseInput({ draft: '/skill-name ' })), false)
+  assert.equal(enhancementBlockReason(baseInput({ draft: '/skill-name ' })), 'empty')
+
+  // A Unix path is prose, not an invocation: the whole line is rewritable.
+  const path = baseInput({ draft: '/usr/bin 里的脚本有什么用' })
+  const run = createEnhancementRun(path)
+  assert.equal(run.command, undefined)
+  assert.equal(run.prompt, '/usr/bin 里的脚本有什么用')
+
+  // A shared prefix is not a command either.
+  assert.equal(createEnhancementRun(baseInput({ draft: '// 这是一个注释' })).command, undefined)
+
+  // A request written on the next line keeps the prefix on its own line.
+  const multiline = createEnhancementRun(baseInput({ draft: '/skill-name\n帮我写一个脚本' }))
+  assert.deepEqual(multiline.command, { name: 'skill-name', token: '/skill-name\n' })
+  assert.equal(multiline.prompt, '帮我写一个脚本')
+})
+
 test('errors map to stable localized keys without provider details', () => {
   for (const code of ['empty-input', 'input-too-large', 'unavailable', 'timeout', 'truncated', 'structure-mismatch', 'invalid-output']) {
     assert.equal(enhancementErrorKey({ code: `promptEnhancer/${code}` }), `error.${code}`)

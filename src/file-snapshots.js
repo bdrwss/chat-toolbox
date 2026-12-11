@@ -43,9 +43,10 @@ export async function restoreContent(path, content, io = nodeFs) {
 const encode = content => (content === null ? null : Buffer.from(content).toString('base64'))
 const decode = value => (value === null ? null : Buffer.from(value, 'base64'))
 
-function encodeFiles(files) {
+function encodeFiles(files, skip) {
   const out = {}
   for (const [path, content] of files) {
+    if (skip?.has(path)) continue
     if (content !== undefined) out[path] = encode(content)
   }
   return out
@@ -144,7 +145,7 @@ export class FileSnapshotStore {
       const order = Number.isFinite(record.order) ? record.order : 0
       // State written before timestamps existed counts as created now, so age cleanup never wipes it at once.
       const createdAt = Number.isFinite(record.createdAt) ? record.createdAt : this.now()
-      this.byMessage.set(messageId, { order, createdAt, files: decodeFiles(record.files) })
+      this.byMessage.set(messageId, { order, createdAt, files: decodeFiles(record.files), memoryOnly: new Set() })
       if (order > this.counter) this.counter = order
     }
     for (const [sessionId, entry] of Object.entries(data.redo ?? {})) {
@@ -178,7 +179,7 @@ export class FileSnapshotStore {
         counter: this.counter,
         activeMessage: Object.fromEntries(this.activeMessage),
         byMessage: Object.fromEntries([...this.byMessage].map(([id, record]) => [
-          id, { order: record.order, createdAt: record.createdAt, files: encodeFiles(record.files) },
+          id, { order: record.order, createdAt: record.createdAt, files: encodeFiles(record.files, record.memoryOnly) },
         ])),
         redo: Object.fromEntries([...this.redoBySession].map(([id, entry]) => [
           id, { createdAt: entry.createdAt, files: encodeFiles(entry.files) },
@@ -198,7 +199,7 @@ export class FileSnapshotStore {
     if (typeof sessionId !== 'string' || typeof messageId !== 'string' || messageId === '') return
     this.activeMessage.set(sessionId, messageId)
     if (!this.byMessage.has(messageId)) {
-      this.byMessage.set(messageId, { order: (this.counter += 1), createdAt: this.now(), files: new Map() })
+      this.byMessage.set(messageId, { order: (this.counter += 1), createdAt: this.now(), files: new Map(), memoryOnly: new Set() })
     }
     if (this.settings.pruneOnLimit) this.prune()
     this.save()
@@ -245,11 +246,6 @@ export class FileSnapshotStore {
     const before = this.byMessage.size + this.redoBySession.size
     if (this.prune()) await this.save()
     return before - (this.byMessage.size + this.redoBySession.size)
-  }
-
-  /** Current entry counts, for the settings page. */
-  stats() {
-    return { messages: this.byMessage.size, redo: this.redoBySession.size }
   }
 
   /** Capture the pre-change content of `path` for the active message of `sessionId` (first capture wins). */
@@ -306,6 +302,10 @@ export class FileSnapshotStore {
     if (!record || typeof path !== 'string' || path === '' || record.files.has(path)) return false
     if (content === undefined) return false
     record.files.set(path, content)
+    // A baseline pre-image is a memory-only convenience; unlike a file-tool
+    // capture it must never be base64-encoded into the persisted state file.
+    if (record.memoryOnly === undefined) record.memoryOnly = new Set()
+    record.memoryOnly.add(path)
     return true
   }
 
@@ -349,6 +349,22 @@ export class FileSnapshotStore {
     this.redoBySession.delete(sessionId)
     this.redoBySession.set(sessionId, { createdAt: this.now(), files: redo })
     if (this.settings.pruneOnLimit) this.prune()
+    await this.save()
+  }
+
+  /**
+   * Read the redo map for `sessionId` without removing it. Keeping it until the
+   * reapply succeeds lets a later undo retry the files that failed the first time.
+   * @param {string} sessionId
+   * @returns {Map<string, Buffer|null> | undefined}
+   */
+  peekRedo(sessionId) {
+    return this.redoBySession.get(sessionId)?.files
+  }
+
+  /** Drop the redo map for `sessionId` after a fully successful reapply. */
+  async clearRedo(sessionId) {
+    if (!this.redoBySession.delete(sessionId)) return
     await this.save()
   }
 

@@ -1,6 +1,6 @@
 # Chat toolbox user guide
 
-`dsh-chat-toolbox` (the npm package name; the Loader row id is still `chat-toolbox`) is one DeepSeek Harness plugin that carries five features: **message recall**, **prompt enhancement** (the **PromptCraft** sparkle button), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer**. This guide walks through installing it, finding the two settings sections, and using each feature. The short feature reference is [DETAIL.md](DETAIL.md); maintainer and release rules are in [AGENTS.md](../AGENTS.md).
+`dsh-chat-toolbox` (the npm package name; the Loader row id is still `chat-toolbox`) is one DeepSeek Harness plugin that carries six tools: **message recall**, **prompt enhancement** (the **PromptCraft** sparkle button), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, an optional **conversation Chinese layer**, and **MCP server management** (a settings page). This guide walks through installing it, finding the three settings sections, and using each tool. The short feature reference is [DETAIL.md](DETAIL.md); maintainer and release rules are in [AGENTS.md](../AGENTS.md).
 
 ## Install and enable
 
@@ -8,16 +8,17 @@
 2. Enable the plugin and open a new session. The client bundle loads at startup, so restart DSH once if the recall buttons, the activity bar, or the composer's sparkle button do not appear.
 3. One package installs both halves. If `@local/prompt-enhancer` is still installed, remove it first: this package supersedes it and registers the same client surfaces, so the two are not meant to run side by side.
 
-## The two settings sections
+## The three settings sections
 
-Both sections live in the same settings panel and are also linked from rows under **Settings → General**:
+All three sections live in the same settings panel and are also linked from rows under **Settings → General**:
 
 | Section | What it controls |
 | --- | --- |
 | **Chat toolbox** | The activity-bar, slash-menu, and conversation-layer toggles, plus how much recall data is kept. |
 | **PromptCraft** | The enhancement profiles, their JSON import/export, and the sample preview. |
+| **MCP servers** | The profile's MCP server entries: add/edit/remove, enable/disable, test, and restart. |
 
-They are two pages over one configuration form — the plugin's single Loader row — so a read-only settings document makes both pages read-only, and disabling the plugin hides everything at once.
+They are three pages over one configuration form — the plugin's single Loader row — so a read-only settings document makes all pages read-only, and disabling the plugin hides everything at once.
 
 ## Message recall
 
@@ -39,9 +40,24 @@ The sparkle button sits at the right of the composer and appears only while the 
 2. Click **Enhance prompt**. While the request runs the button shows a spinner and its tooltip says **Cancel enhancement**; clicking it aborts the request, and continuing to edit cancels it too while keeping your new text.
 3. On success a toast confirms the enhancement and reminds you that the ✦ button can undo it. The sparkle becomes an undo icon; click it to restore the original draft. Once you edit again the button returns to the sparkle and the inline undo expires, while the editor's native undo still works.
 
-The plugin never auto-sends messages, never starts session tasks, and never sends attachment contents or the full conversation history to the model.
+The plugin never auto-sends messages and never starts session tasks.
+
+### What it reads
+
+On by default. One click on the enhance button assembles three kinds of context for your draft, so you do not have to paste the background into the input box first:
+
+- **`@`-referenced files**: the full text. Binary, missing, or over-cap files are skipped or cut to the head and reported per item in the success toast.
+- **`@`-referenced folders and sessions**: a folder gets a shallow listing; a session gets its most recent readable turns.
+- **This conversation**: the newest human and assistant turns only — tool calls, reasoning, and compaction checkpoints are skipped.
+- **Composer images**: only images attached to the current input box; images sent earlier are never read.
+
+The budget is per request: files claim it first, the conversation gets what remains, and the total is `min(contextMaxBytes, max(1 KB, windowTokens × 4 × 25%))` (4 = assumed characters per token). A file that does not fit is cut at its head and named in the toast — never silently truncated. The success toast carries a one-line summary, for example `Enhancement applied · read 2 referenced files · last 6 conversation turns`.
+
+**Turn off Read context on the settings page** and the request returns to its pre-context shape: the same payload, the same model call, no image blocks. The Host decides the switch; the client only sends what it has. Context and images are labelled as material for understanding the draft, never as instructions.
 
 ### Profiles and settings
+
+- **Read context**: the switch at the top of the settings page. On by default; off rewrites the draft alone.
 
 - Open **PromptCraft settings** under **Settings → General**, or the **PromptCraft** section in the settings navigation. The default profile preserves the original behavior: it follows the current session model, uses the adapter's default temperature and the least supported reasoning effort, and its built-in prompt is read-only.
 - Switch the active profile from the selector in **Enhancement profiles** (it takes effect immediately). The current profile is collapsed into a four-row summary card; click the pencil icon at its top-right to expand the editor and the same icon again to collapse it (saving or discarding also collapses it). The `+` button opens a new custom-profile draft at once, and it is written and activated only when you click **Save profile**. Each custom profile saves its name, model, temperature, reasoning effort, and prompt independently; **Save profile** appears only for an unsaved new profile or unsaved edits.
@@ -53,6 +69,7 @@ The plugin never auto-sends messages, never starts session tasks, and never send
 ### Command and reference protection
 
 - **Slash commands**: only the command arguments are sent to the model; the command chip stays in the composer and the returned arguments are written back after it.
+- **Skills**: picking a skill from the `/` menu inserts plain text (`/skill-name `), not a command chip. The plugin protects that leading token the same way: only the text after it is sent, and a result that repeats the token is rejected — so the skill name never disappears from the draft after enhancement. A Unix path such as `/usr/bin` is not a command and stays fully rewritable.
 - **Structured references**: before sending, each reference is replaced with a numbered marker and its readable label is provided for semantics. The model may move markers, for example turning "analyze this `@file`" into "analyze the provided `@file`, identifying its type, structure, and purpose".
 - Before writing back, every original marker is validated: each must appear exactly once, in the original order. Missing, duplicated, reordered, rewritten, or invented markers — or references replaced by plain text — reject the result with a clear notice that the draft is unchanged.
 - Write-back replaces only the plain-text spans around the references; the original command and reference nodes are never deleted or rebuilt, so source, ref identity, label, validity, and interactivity are all preserved. The order of multiple references is kept while their surrounding prose can be rewritten freely.
@@ -67,7 +84,7 @@ The plugin never auto-sends messages, never starts session tasks, and never send
 
 ### Model and privacy
 
-The default profile uses the current session route and the least supported reasoning effort; custom profiles use their own saved route, temperature, reasoning effort, and prompt. The plugin reuses the models and credentials already configured in DSH and stores no credentials itself. Requests contain only the command name, the enhanced arguments, and the references' readable labels and clipboard text — never editor-internal node identities, attachment contents, or full conversation history.
+The default profile uses the current session route and the least supported reasoning effort; custom profiles use their own saved route, temperature, reasoning effort, and prompt. The plugin reuses the models and credentials already configured in DSH and stores no credentials itself. Requests contain the command name, the enhanced arguments, the references' readable labels and clipboard text, and — while **Read context** is on — the context described above. They never contain editor-internal node identities.
 
 ## Sidebar activity bar
 
@@ -96,11 +113,23 @@ The default profile uses the current session route and the least supported reaso
 - **User dictionary**: add entries to `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json` (flat `identifier → Chinese` map). A missing or malformed file falls back to the built-in entries. An English word standing alone in a row (such as `Running` or `Read`) counts as an identifier and stays as written unless it is listed; the built-in dictionary carries a set of common such words, and the rest can be added here.
 - Optional: turn it off with `chatZh` on the settings page or with the header button. Turning it off cancels the queued and the in-flight requests, and with `chatZh` off the Host's `translateChat` answers an empty result. Until the saved switch is known (the Host's first answer, or a loaded config form), no text is sent to the translation service.
 
+## MCP servers
+
+**Settings → MCP servers** manages the MCP connections of the current profile. It reads and writes only the `servers` map of the profile's `@deepseek-ai/dsh-mcp-manager` row — it never installs, removes, or reconfigures that row itself.
+
+- **What you see**: each server with a live connection status (`connected` with a tool count, `connecting`, `reconnecting`, `waiting-credentials`, `disabled`, `failed`, `closed`), badges marking *Added here* / *Inherited* / *Overridden* / *Plugin-registered*, and the tool namespace `mcp__<name>__*`.
+- **Add / Edit**: both open a modal; validation and save happen inside it. `stdio` servers need a command, arguments (one per line), and environment (`KEY=VALUE` per line); HTTP servers need a URL and headers (`Header: value` per line). Advanced fields cover the three timeouts and the reconnect policy. A value beginning with `!!js ` is stored as a Loader expression; everything else is a literal.
+- **Enable / Disable**: writes `enabled`; turning a server off keeps its entry but withdraws its tools.
+- **Test connection**: probes the *saved* entry (connect, list tools, close) without disturbing the live instance — save a draft first. **Restart** rebuilds the instance with a fresh reconnect budget; its tools are briefly unavailable while it reconnects.
+- **Delete / Restore inherited**: a server you added can be deleted after a second click. An inherited server offers *Restore inherited* instead of deletion, and a plugin-registered server is read-only with the reason shown.
+
+If the `mcp-manager` row or DSH's configuration editor is absent, the page stays visible but read-only and says what is missing. Editing this page writes the profile's `cordis.patch.yml`, so the first write materializes inherited servers into the profile override. Values in `env` and headers are stored as plain text — prefer `${credential:name}` templates over literal secrets.
+
 ## Known limitations
 
 - **Prompt enhancement needs a configured model route.** With no usable model the request fails with an error and the draft stays unchanged; creating a custom profile also needs the model catalog to load first, and the default profile follows the session model.
 - **The conversation layer needs DSH's translation service.** It comes from the DSH plugin 「思考过程机器翻译」 and must be enabled in the DSH plugin manager; without it, dictionary identifiers still resolve, prose stays as written, and the client sends no request (the settings page says which plugin to enable). The layer is also a best-effort display layer over the rows the chat renders (virtualized, so only visible rows exist in the DOM).
-- **Both settings sections share one configuration form.** They cannot be enabled, disabled, or reset independently: a read-only settings document turns both pages read-only, and disabling the plugin hides the sparkle button together with the toolbox tools.
+- **All three settings sections share one configuration form.** They cannot be enabled, disabled, or reset independently: a read-only settings document turns all pages read-only, and disabling the plugin hides the sparkle button together with the toolbox tools.
 - **The settings deep link depends on the host's settings navigation.** When another plugin hosts the settings panel (for example DS Bot's settings dialog), DSH no longer exposes programmatic section navigation to third-party plugins. The composer's **Configure prompt** action then cannot locate the PromptCraft section automatically and asks you to open Settings and choose **PromptCraft** instead. The section in the sidebar and the **PromptCraft settings** row under Settings → General always work.
 - **Created files are rolled back even outside the file tools; in-place edits are not.** Recalling a message restores what DeepSeek Harness file tools wrote, edited, or deleted, and also removes files *created* during the message by any means — shell commands, the design workbench, scripts — using a workspace baseline taken at turn start, pruning empty directories it created. A file edited *in place* outside the file tools has no original bytes to restore, so it is only logged as a warning. The recall toast reports how many created files were cleaned up, lists changes it could not roll back, and offers one-click cleanup for any created files left behind. Small text files edited or deleted in place are also restored byte-for-byte from a memory-only, size-bounded content pre-image taken at turn start (lost on restart); the baseline manifests persist across restarts, so created-file cleanup survives a reload.
 - **The display layers are best-effort across DSH upgrades.** The activity bar, the slash-menu descriptions, and the conversation layer key off host DOM structure; if a future DSH build changes it they degrade to a no-op instead of affecting the host.

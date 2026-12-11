@@ -3,11 +3,12 @@ import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protoc
 import { buildUserInstruction, resolveEnhancementProfile, SYSTEM_PROMPT } from './profiles.js'
 import { readProfileConfig } from './compat.js'
 import { validateEnhancedStructure } from './workflow.js'
+import { assembleContext, contextEnabled, isEmptyNotes } from './host/context.js'
 import { failure, UNAVAILABLE_CODES } from './host/errors.js'
 import { ConfigSchema } from './host/schema.js'
 import { collectEnhancedText, normalizeEnhancedText } from './host/stream.js'
 import { buildRepairPayload } from './host/repair.js'
-import { enhancementPayload, markRemote } from './host/payload.js'
+import { draftOnlyPayload, enhancementPayload, markRemote } from './host/payload.js'
 import { createHostManifest, PACKAGE } from '../host/manifest.js'
 
 /** Synthetic Session identity for settings-page previews (never persisted). */
@@ -113,7 +114,10 @@ export class PromptEnhancerService extends TypertRemoteService {
       throw failure('input-too-large', 'The draft exceeds the enhancement input limit')
     }
     const profile = this.resolveProfile(request.sessionId, id => this.routeFor(id))
-    return await this.rewrite(payload, profile, request.sessionId, callerSignal)
+    return await this.rewrite(payload, profile, request.sessionId, callerSignal, {
+      references: request.references,
+      images: request.attachments,
+    })
   }
 
   /**
@@ -152,10 +156,47 @@ export class PromptEnhancerService extends TypertRemoteService {
     throw failure('unavailable', 'No model is selected for this Session')
   }
 
-  async rewrite(payload, profile, sessionId, callerSignal) {
+  /**
+   * Assemble the material one rewrite may carry besides the draft.
+   *
+   * The switch is decided here, not on the client: the Host always holds the
+   * resolved configuration, while a browser may still be loading it. A failure
+   * to read the context never fails the rewrite — the draft is what the user
+   * asked to improve, and a note reports the degraded run.
+   */
+  async readContext(material, profile, sessionId, signal) {
+    if (!contextEnabled(this.config) || material === undefined) {
+      return { context: undefined, images: [], notes: undefined }
+    }
+    try {
+      const assembled = await assembleContext(this.ctx, {
+        sessionId,
+        references: material.references,
+        images: material.images,
+        config: this.config,
+        route: profile.route,
+        signal,
+      })
+      // An enabled but empty assembly reports nothing: the toast stays as quiet
+      // as it was before context existed.
+      return isEmptyNotes(assembled.notes) ? { ...assembled, notes: undefined } : assembled
+    } catch (error) {
+      if (signal?.aborted) throw error
+      this.ctx.logger?.warn?.('prompt-enhancer: context assembly failed: %s', error?.message ?? error)
+      return {
+        context: undefined,
+        images: [],
+        notes: { historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, failed: true },
+      }
+    }
+  }
+
+  async rewrite(payload, profile, sessionId, callerSignal, material) {
     const route = profile.route
     let timedOut = false
     const timeout = new AbortController()
+    // The timer starts before context assembly: reading a large file is part of
+    // the wait the user experiences, so it has to be inside the deadline.
     const timer = setTimeout(() => {
       timedOut = true
       timeout.abort(new Error('Prompt enhancement timed out'))
@@ -167,8 +208,7 @@ export class PromptEnhancerService extends TypertRemoteService {
     // below the channel's own identity and the model may execute the draft
     // instead of rewriting it. Sending the instruction inside the user turn
     // keeps it adjacent to the payload on every wire.
-    const instruction = buildUserInstruction(profile, payload)
-    const invoke = async userText => {
+    const invoke = async (options) => {
       signal.throwIfAborted()
       const call = await this.ctx.llm.prepareCall({
         provider: route.provider,
@@ -187,7 +227,10 @@ export class PromptEnhancerService extends TypertRemoteService {
         ...call.config,
         messages: [{
           role: 'user',
-          content: [{ type: 'text', text: `${instruction}\n\n${userText}` }],
+          content: [
+            { type: 'text', text: `${options.instruction}\n\n${options.userText}` },
+            ...options.images,
+          ],
         }],
         sessionId,
         purpose: 'prompt-enhancer',
@@ -195,11 +238,22 @@ export class PromptEnhancerService extends TypertRemoteService {
       }), { maxOutputBytes: this.config.maxOutputBytes, signal, originalPrompt: payload.prompt })
     }
     try {
-      let text = await invoke(JSON.stringify(payload))
+      const assembled = await this.readContext(material, profile, sessionId, signal)
+      const modelPayload = assembled.context === undefined ? payload : { ...payload, context: assembled.context }
+      const instruction = buildUserInstruction(profile, modelPayload, {
+        hasImages: assembled.images.length > 0,
+      })
+      let text = await invoke({ instruction, userText: JSON.stringify(modelPayload), images: assembled.images })
       const validation = validateEnhancedStructure(payload, text)
       if (!validation.ok) {
         this.ctx.logger?.warn?.('prompt-enhancer: output failed structure check (%s); attempting one repair pass', validation.reason)
-        text = await invoke(buildRepairPayload(payload, text, validation))
+        // A repair fixes the marker protocol, which only the draft describes.
+        const repairPayload = draftOnlyPayload(modelPayload)
+        text = await invoke({
+          instruction: buildUserInstruction(profile, repairPayload),
+          userText: buildRepairPayload(repairPayload, text, validation),
+          images: [],
+        })
         const retryValidation = validateEnhancedStructure(payload, text)
         if (!retryValidation.ok) {
           this.ctx.logger?.warn?.('prompt-enhancer: output failed structure check after retry (%s)', retryValidation.reason)
@@ -207,7 +261,10 @@ export class PromptEnhancerService extends TypertRemoteService {
         }
       }
       signal.throwIfAborted()
-      return { text }
+      return {
+        text,
+        ...(assembled.notes === undefined ? {} : { notes: assembled.notes }),
+      }
     } catch (error) {
       if (callerSignal.aborted || this.lifetime.signal.aborted) throw error
       if (timedOut) throw failure('timeout', 'Prompt enhancement timed out')

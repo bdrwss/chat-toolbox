@@ -1,11 +1,12 @@
 import { MESSAGE_RECALL_STYLES } from './styles/message-recall.js'
-import { SIDEBAR_ACTIVITY_BAR_STYLES } from './styles/activity-bar.js'
 import { CHAT_ZH_STYLES } from './styles/chat-zh.js'
 
 const STYLE_ELEMENT_ATTR = 'data-dsh-message-recall-styles'
 
-/** Combined recall styles (recall UI + sidebar activity bar + chat Chinese line) in one stylesheet. */
-export const COMBINED_STYLES = `${MESSAGE_RECALL_STYLES}${SIDEBAR_ACTIVITY_BAR_STYLES}${CHAT_ZH_STYLES}`
+/** Always-on styles: recall UI + chat Chinese line.
+ *  The activity-bar stylesheet is NOT here: it is injected and removed by
+ *  `applyActivityBar` so turning that setting off restores the host sidebar. */
+export const COMBINED_STYLES = `${MESSAGE_RECALL_STYLES}${CHAT_ZH_STYLES}`
 
 /** Inject the combined stylesheet into document.head; returns its disposer. */
 export function mountStylesheet() {

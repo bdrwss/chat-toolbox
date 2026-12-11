@@ -20,7 +20,7 @@ import { createMcpConsole } from './src/mcp/console.js'
 import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
-import { dirname, join, relative, resolve, isAbsolute } from 'node:path'
+import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path'
 import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
 import { stat as statAsync, unlink as unlinkAsync, readFile as readFileAsync } from 'node:fs/promises'
 
@@ -93,10 +93,14 @@ const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro',
  * Directory names the workspace baseline never walks. They are large, generated, or
  * version-control internals, and none of them is a place a recalled message should
  * clean up. Matching is by basename or relative-path prefix (see workspace-baseline.js).
+ *
+ * `__pycache__` is deliberately NOT ignored: Python writes it as a side effect of the
+ * turn (e.g. a `pip --target .pdflibs` + import), so ignoring it would leave the
+ * bytecode behind and keep the created directory non-empty (and therefore unpruned).
  */
 const WORKSPACE_SCAN_IGNORES = Object.freeze([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', '.next', '.turbo',
-  '.cache', '.tmp', '.venv', 'venv', '__pycache__', '.dsh',
+  '.cache', '.tmp', '.venv', 'venv', '.dsh',
 ])
 /**
  * Upper bound on files per baseline scan. A workspace that exceeds it is skipped
@@ -119,6 +123,7 @@ const BASELINE_CONTENT_SKIP_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.pdf', '.zip', '.gz', '.tgz',
   '.tar', '.7z', '.rar', '.mp3', '.mp4', '.mov', '.wav', '.woff', '.woff2', '.ttf', '.otf',
   '.eot', '.wasm', '.exe', '.dll', '.so', '.dylib', '.node', '.bin', '.class', '.jar',
+  '.pyc', '.pyo',
 ])
 
 function failure(code, message, details = {}) {
@@ -192,10 +197,19 @@ function bytesToBase64(bytes) {
 }
 
 /**
+ * Per-attachment byte ceiling when restoring a recalled message's files into the
+ * composer. Without it one large attachment is read fully into memory and base64-
+ * expanded (~4/3) into a single RPC payload; an oversized attachment is instead
+ * reported as `{ error: true }` so the count/order still reaches the client.
+ */
+const RECALL_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024
+
+/**
  * Load every image/file attachment of a recalled message, in original content order, as
  * base64 payloads the client can turn back into composer draft attachments.
- * An attachment that cannot be read is reported as `{ type, name, error: true }` so the
- * client keeps count/order information and can warn instead of silently dropping it.
+ * An attachment that cannot be read or exceeds {@link RECALL_ATTACHMENT_MAX_BYTES}
+ * is reported as `{ type, name, error: true }` so the client keeps count/order
+ * information and can warn instead of silently dropping it.
  */
 export async function loadRecalledAttachments(store, content, signal) {
   const blocks = Array.isArray(content) ? content : []
@@ -210,6 +224,10 @@ export async function loadRecalledAttachments(store, content, signal) {
       if (!store || !ref) throw new Error('attachment store unavailable')
       if (block.type === 'image') {
         const stored = await store.readImage(ref, signal)
+        if (stored?.data && stored.data.byteLength > RECALL_ATTACHMENT_MAX_BYTES) {
+          out.push({ type: 'image', ...(name === undefined ? {} : { name }), error: true })
+          continue
+        }
         out.push({
           type: 'image',
           mediaType: stored?.ref?.mediaType ?? ref.mediaType,
@@ -218,7 +236,18 @@ export async function loadRecalledAttachments(store, content, signal) {
         })
       } else {
         const chunks = []
-        for await (const chunk of store.readFileStream(ref, signal)) chunks.push(Buffer.from(chunk))
+        let bytes = 0
+        let tooLarge = false
+        for await (const chunk of store.readFileStream(ref, signal)) {
+          const buf = Buffer.from(chunk)
+          bytes += buf.byteLength
+          if (bytes > RECALL_ATTACHMENT_MAX_BYTES) { tooLarge = true; break }
+          chunks.push(buf)
+        }
+        if (tooLarge) {
+          out.push({ type: 'file', ...(name === undefined ? {} : { name }), error: true })
+          continue
+        }
         out.push({
           type: 'file',
           data: Buffer.concat(chunks).toString('base64'),
@@ -323,6 +352,15 @@ export default class ChatToolboxService extends TypertRemoteService {
   constructor(ctx, config) {
     super(ctx, 'chatToolbox')
     this.inFlight = new Set()
+    /**
+     * newSessionId -> [{ id, record }] of the workspace baselines removed by a
+     * recall. Undo restores them so recalling the same message a second time can
+     * still detect files created outside the file tools. Kept in memory only:
+     * the matching file redo is persisted, but a baseline is a lightweight
+     * manifest and a restart before undo simply degrades like any other missing
+     * baseline (created-file cleanup is skipped, never guessed).
+     */
+    this.baselineRedoBySession = new Map()
     // Raw or Loader-resolved config; invalid fields fall back to defaults field by field.
     this.config = config ?? {}
     // The enhancement half registers `promptEnhancer` in this same fiber, so the
@@ -648,7 +686,12 @@ export default class ChatToolboxService extends TypertRemoteService {
     const { createdInfo, untrackedModified, untrackedDeleted } = await this.collectCreatedFiles(ids)
     const result = await this.snapshots.restore(ids)
     await this.pruneCreatedDirs(createdInfo)
-    for (const id of ids) this.baselines.delete(id)
+    const removedBaselines = []
+    for (const id of ids) {
+      const record = this.baselines.get(id)
+      if (record !== undefined) removedBaselines.push({ id, record })
+      this.baselines.delete(id)
+    }
     for (const failed of result.failed) {
       this.ctx.logger?.warn?.('chat-toolbox: restoring %s failed: %s', failed.path, failed.message)
     }
@@ -659,6 +702,7 @@ export default class ChatToolboxService extends TypertRemoteService {
       ...result,
       cleanedCount: createdInfo.length - remainingCreated.length,
       untracked: { created: remainingCreated, modified: untrackedModified, deleted: untrackedDeleted },
+      baselines: removedBaselines,
     }
   }
 
@@ -682,7 +726,11 @@ export default class ChatToolboxService extends TypertRemoteService {
       if (typeof raw !== 'string' || raw === '') continue
       const abs = resolve(raw)
       const rel = relative(root, abs)
-      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      // Only a leading parent segment (`..` or `../…`) leaves the workspace.
+      // A first segment that merely starts with two dots (`..cache/x`) is a
+      // perfectly valid in-workspace path, so the bare startsWith check was
+      // both too strict and a false "outside" report to the user.
+      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
         failed.push({ path: raw, message: 'path is outside the workspace' })
         continue
       }
@@ -962,6 +1010,9 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
 
     await this.snapshots.setRedo(newSessionId, fileRestore.redo)
+    if (Array.isArray(fileRestore.baselines) && fileRestore.baselines.length > 0) {
+      this.baselineRedoBySession.set(newSessionId, fileRestore.baselines)
+    }
 
     // Do NOT archive sessionId here: the client switches to newSessionId first and then calls finalizeArchive(),
     // preventing clearArchivedCurrent() from flashing an empty screen.
@@ -1004,11 +1055,26 @@ export default class ChatToolboxService extends TypertRemoteService {
     this.assertSessionAccess(request.newSessionId)
     try {
       await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
-      const redo = await this.snapshots.takeRedo(request.newSessionId)
+      const redo = this.snapshots.peekRedo(request.newSessionId)
+      const baselines = this.baselineRedoBySession.get(request.newSessionId)
       if (redo) {
-        for (const failed of await this.snapshots.reapply(redo)) {
-          this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', failed.path, failed.message)
+        const failed = await this.snapshots.reapply(redo)
+        if (failed.length === 0) {
+          // Only drop the redo once every file was restored; a partial failure
+          // keeps the entry so a later undo can retry the remaining paths.
+          await this.snapshots.clearRedo(request.newSessionId)
+          if (baselines) {
+            for (const { id, record } of baselines) this.baselines.set(id, record)
+            this.baselineRedoBySession.delete(request.newSessionId)
+          }
+        } else {
+          for (const item of failed) {
+            this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
+          }
         }
+      } else if (baselines) {
+        for (const { id, record } of baselines) this.baselines.set(id, record)
+        this.baselineRedoBySession.delete(request.newSessionId)
       }
       if (request.restorePinned === true) {
         try {
@@ -1199,12 +1265,15 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
     const all = Array.isArray(request?.items) ? request.items : []
     const items = all.slice(0, 60)
-    const skipped = Math.max(0, all.length - items.length)
+    // Count every item that will not be translated: those beyond the batch cap
+    // plus empty-description / nameless rows dropped below. This matches
+    // translateChat's "skipped = everything not sent" convention.
+    let skipped = Math.max(0, all.length - items.length)
     const translations = []
     for (const item of items) {
       signal?.throwIfAborted()
       const text = typeof item?.description === 'string' ? item.description : ''
-      if (text === '' || typeof item?.name !== 'string') continue
+      if (text === '' || typeof item?.name !== 'string') { skipped += 1; continue }
       const spec = translator.resolve({ text, targetLanguage: 'zh-CN' })
       const zh = await translator.translate(spec, signal)
       translations.push({ source: item.source === 'skill' ? 'skill' : 'command', name: item.name, zh: String(zh ?? '') })

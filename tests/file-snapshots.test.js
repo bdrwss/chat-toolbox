@@ -162,6 +162,37 @@ test('addOriginal can recreate a file deleted outside the file tools', async () 
   assert.equal(await readFile(file, 'utf8'), 'keep')
 })
 
+test('baseline pre-images added by addOriginal stay memory-only when persisting', async () => {
+  const { mkdtemp, readFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'mr-memoryonly-'))
+  try {
+    const statePath = join(dir, 'snap.json')
+    const store = new FileSnapshotStore(undefined, { statePath })
+    store.setActiveMessage('s1', 'm1')
+    await store.capture('s1', join(dir, 'tool-captured.txt')).catch(() => {})
+    store.addOriginal('m1', join(dir, 'preimage.txt'), Buffer.from('SECRET_PREIMAGE'))
+    await store.save()
+    const onDisk = await readFile(statePath, 'utf8')
+    assert.equal(onDisk.includes('SECRET_PREIMAGE'), false, 'content pre-image bytes must never be persisted')
+    assert.equal(onDisk.includes(Buffer.from('SECRET_PREIMAGE').toString('base64')), false)
+    const memPaths = [...store.byMessage.get('m1').files.keys()]
+    assert.equal(memPaths.filter(p => p.endsWith('preimage.txt')).length, 1, 'the pre-image is still usable in memory')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('peekRedo keeps the entry until clearRedo, so a failed reapply can be retried', async () => {
+  const store = new FileSnapshotStore(undefined, {})
+  const redo = new Map([['x', Buffer.from('original')]])
+  await store.setRedo('s1', redo)
+  assert.deepEqual([...store.peekRedo('s1').keys()], ['x'])
+  await store.clearRedo('s1')
+  assert.equal(store.peekRedo('s1'), undefined)
+})
+
 test('prunes oldest message snapshots and redo entries beyond limits', async () => {  const assertMod = (await import('node:assert/strict')).default
   const store = new FileSnapshotStore(undefined, { maxMessages: 2, maxRedo: 1 })
   store.setActiveMessage('s1', 'm1')

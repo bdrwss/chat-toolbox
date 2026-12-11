@@ -2,7 +2,7 @@ import React from 'react'
 import { DEFAULT_PROFILE_ID } from '../../profiles.js'
 import { ChevronDownIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, PromptLogoIcon, TrashIcon, UploadIcon } from '../icons.js'
 import { Styles } from '../styles.js'
-import { CustomEditor, DefaultEditor, Notice, ProfilePreviewPanel, ProfileSummaryCard } from './components.js'
+import { CustomEditor, ContextToggle, DefaultEditor, Notice, ProfilePreviewPanel, ProfileSummaryCard } from './components.js'
 import { profileName } from './helpers.js'
 import { downloadTextFile } from './transfer.js'
 import { usePreviewRunner } from './use-preview.js'
@@ -24,6 +24,13 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
     actions,
   } = useProfileEditor({ form, navigation, draftStore, listModels, t })
   const previewRunner = usePreviewRunner({ preview, t, resetKey: active })
+
+  // The context switch is the one setting the settings page owns directly. It
+  // rides the same configuration form, so one write persists it in the profile.
+  const setContextEnabled = value => {
+    void actions.write([{ op: 'set', path: ['contextEnabled'], value }], t('contextSaved'), t('saveFailed'))
+  }
+  const contextOn = value?.contextEnabled === true
 
   const importInput = React.useRef(null)
   const onExport = () => {
@@ -139,6 +146,19 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
               title: isCreating ? t('previewWhileEditing') : (previewRunner.open ? t('previewClose') : t('previewOpen')),
               onClick: previewRunner.toggle,
             }, h(PlayIcon)))),
+        value !== undefined && value !== null
+          ? h('div', { className: 'dsh-pe-context-card' },
+            h(ContextToggle, {
+              inputId: 'dsh-pe-context-enabled',
+              titleId: 'dsh-pe-context-title',
+              hintId: 'dsh-pe-context-hint',
+              title: t('contextToggleTitle'),
+              hint: t('contextToggleHint'),
+              checked: contextOn,
+              disabled: busy || !writable,
+              onChange: setContextEnabled,
+            }))
+          : null,
         showModelStatus ? h('div', { className: 'dsh-pe-model-status' },
           models.status === 'loading' ? h('span', { className: 'dsh-pe-hint' }, t('modelsLoading')) : null,
           models.status === 'error' ? h(React.Fragment, null,

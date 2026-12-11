@@ -17,9 +17,12 @@ import { Details, Notice, Segmented, SETTINGS_STYLES, SettingsCard, Switch } fro
 import { remoteValueOf } from '../client/utils.js'
 import {
   MAX_TIMER_MS,
+  draftValueText,
   formatList,
   formatPairs,
   normalizeEntry,
+  normalizeTransport,
+  parseExpressionText,
   parseList,
   parsePairs,
   validateDraft,
@@ -28,7 +31,6 @@ import {
 const NS = 'chat-toolbox'
 export const MCP_SECTION_ID = 'chat-toolbox-mcp'
 const POLL_MS = 3000
-const EXPRESSION_PREFIX = /^!!js\s+/
 
 const h = React.createElement
 
@@ -55,8 +57,6 @@ export const mcpSettingsZh = {
   mcpUnavailableManager: '当前 DSH 没有可用的 MCP 管理器（@deepseek-ai/dsh-mcp-manager），服务状态与测试/重启不可用。',
   mcpUnavailableEditor: '当前 DSH 不提供配置编辑器，MCP 设置只读。',
   mcpUnavailableEntry: '没有找到 MCP 管理器的配置行（mcp-manager）。',
-  mcpReadOnly: '只读',
-  mcpRetry: '重试',
   mcpSave: '保存',
   mcpSaving: '保存中…',
   mcpCancel: '取消',
@@ -138,7 +138,6 @@ export const mcpSettingsZh = {
   mcpProbeUnconfirmed: '关闭未确认',
   mcpSummary: '{total} 个服务 · {connected} 已连接 · {disabled} 已停用',
   mcpDocument: '保存位置：{path}',
-  mcpProbeSavedOnly: '只能测试已保存的服务。',
   mcpErrorNameRequired: '请输入名称',
   mcpErrorNamePattern: '名称只能包含字母、数字、下划线和连字符（1–32 个字符）',
   mcpErrorNameTaken: '已有同名服务',
@@ -166,8 +165,6 @@ export const mcpSettingsEn = {
   mcpUnavailableManager: 'This DSH build has no MCP manager (@deepseek-ai/dsh-mcp-manager); status, test, and restart are unavailable.',
   mcpUnavailableEditor: 'This DSH build provides no configuration editor, so MCP settings are read-only.',
   mcpUnavailableEntry: 'No mcp-manager configuration row was found.',
-  mcpReadOnly: 'read-only',
-  mcpRetry: 'Retry',
   mcpSave: 'Save',
   mcpSaving: 'Saving…',
   mcpCancel: 'Cancel',
@@ -249,7 +246,6 @@ export const mcpSettingsEn = {
   mcpProbeUnconfirmed: 'Closure was not confirmed',
   mcpSummary: '{total} servers · {connected} connected · {disabled} disabled',
   mcpDocument: 'Saved to: {path}',
-  mcpProbeSavedOnly: 'Only saved servers can be tested.',
   mcpErrorNameRequired: 'Enter a name',
   mcpErrorNamePattern: 'Use letters, digits, underscores, and hyphens only (1–32 characters)',
   mcpErrorNameTaken: 'A server with this name already exists',
@@ -301,18 +297,10 @@ export function registerMcpSettings(ctx, remote) {
 // ---------------------------------------------------------------------------
 
 /** Render one draft string (literal or `{ js }` expression) as editor text. */
-function textOf(value) {
-  if (value !== null && typeof value === 'object' && typeof value.js === 'string') return `!!js ${value.js}`
-  return typeof value === 'string' ? value : ''
-}
+const textOf = draftValueText
 
 /** Parse one editor field: a leading `!!js ` makes it an expression, else a literal. */
-function valueOfText(text) {
-  const raw = String(text ?? '')
-  const match = EXPRESSION_PREFIX.exec(raw)
-  if (match !== null) return { js: raw.slice(match[0].length) }
-  return raw
-}
+const valueOfText = parseExpressionText
 
 function mapText(record, convert) {
   const out = {}
@@ -350,7 +338,6 @@ function emptyEditor() {
     reconnectInitialDelayMs: '',
     reconnectMaxDelayMs: '',
     reconnectMaxAttempts: '',
-    errors: {},
     hostError: undefined,
     saving: false,
   }
@@ -364,7 +351,7 @@ function editorOf(view) {
     mode: 'edit',
     originalName: view.name,
     name: view.name,
-    transport: draft.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+    transport: normalizeTransport(draft.transport),
     enabled: draft.enabled !== false,
     command: textOf(draft.command),
     argsText: formatList(draft.args),
@@ -389,7 +376,7 @@ function draftOfEditor(form) {
     || form.reconnectMaxDelayMs !== ''
     || form.reconnectMaxAttempts !== ''
   const draft = {
-    transport: form.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+    transport: normalizeTransport(form.transport),
     enabled: form.enabled !== false,
     startupTimeoutMs: parseNumber(form.startupTimeoutMs),
     toolCallTimeoutMs: parseNumber(form.toolCallTimeoutMs),
@@ -451,7 +438,7 @@ function statusText(t, status) {
 function serverMeta(view) {
   const draft = view.draft
   if (!draft) return ''
-  if (draft.transport === 'streamable-http') return textOf(draft.url)
+  if (normalizeTransport(draft.transport) !== 'stdio') return textOf(draft.url)
   const args = Array.isArray(draft.args) ? draft.args.map(textOf).join(' ') : ''
   return `${textOf(draft.command)}${args === '' ? '' : ` ${args}`}`.trim()
 }
@@ -731,7 +718,10 @@ function ServerCard({
       h('div', { className: 'dsh-mcp-card-title' },
         h('code', { className: 'dsh-mcp-name' }, view.name),
         badgeKeys(view).map(key => h('span', { key, className: 'dsh-mcp-badge' }, t(key))),
-        h('span', { className: 'dsh-mcp-transport' }, view.draft?.transport === 'streamable-http' ? 'HTTP' : 'stdio')),
+        h('span', { className: 'dsh-mcp-transport' },
+          typeof view.draft?.transport === 'string' && view.draft.transport !== ''
+            ? (view.draft.transport === 'stdio' ? 'stdio' : view.draft.transport === 'streamable-http' ? 'HTTP' : view.draft.transport)
+            : 'stdio')),
       canToggle || canEdit
         ? h(Switch, {
           inputId: `dsh-mcp-enabled-${view.name}`,
@@ -873,7 +863,7 @@ function ServerDialog({ t, form, existingNames, onChange, onCancel, onSave }) {
 }
 
 function ServerEditor({ t, form, existingNames, onChange, onCancel, onSave, titleId }) {
-  const update = (key, value) => onChange({ ...form, [key]: value, errors: { ...form.errors, [key]: undefined }, hostError: undefined })
+  const update = (key, value) => onChange({ ...form, [key]: value, hostError: undefined })
   const draft = draftOfEditor(form)
   const envParsed = parsePairs(form.envText, '=')
   const headersParsed = parsePairs(form.headersText, ':')
@@ -892,7 +882,7 @@ function ServerEditor({ t, form, existingNames, onChange, onCancel, onSave, titl
     event.preventDefault()
     if (form.saving === true) return
     if (!validation.ok || envParsed.errors.length > 0 || headersParsed.errors.length > 0) {
-      onChange({ ...form, errors: { ...form.errors, ...errors }, hostError: t('mcpErrorFieldInvalid') })
+      onChange({ ...form, hostError: t('mcpErrorFieldInvalid') })
       return
     }
     onChange({ ...form, saving: true, hostError: undefined })

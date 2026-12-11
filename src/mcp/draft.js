@@ -18,8 +18,20 @@ export const MANAGER_PACKAGE = '@deepseek-ai/dsh-mcp-manager'
 /** Server keys double as tool namespaces: `mcp__<name>__<tool>`. */
 export const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 
-/** The two transports the manager accepts. */
-export const TRANSPORTS = Object.freeze(['stdio', 'streamable-http'])
+/**
+ * Normalize a transport for the draft shape. Anything that is not `stdio` is
+ * treated as an HTTP-style transport: the page's two-option selector can only
+ * express `stdio` vs HTTP, and the manager rejects cross-transport fields, so
+ * keeping an unfamiliar value instead of silently rewriting it to `stdio` stops
+ * a profile that uses a third transport from losing its `url`/`headers` on save.
+ * @param {unknown} value Raw transport value.
+ * @returns {'stdio' | string}
+ */
+export function normalizeTransport(value) {
+  if (value === 'stdio') return 'stdio'
+  if (typeof value === 'string' && value !== '') return value
+  return 'stdio'
+}
 
 /** Largest timer the manager accepts for its timeout fields (2^31-1). */
 export const MAX_TIMER_MS = 2147483647
@@ -32,6 +44,9 @@ export const RECONNECT_NUMERIC_KEYS = Object.freeze(['initialDelayMs', 'maxDelay
 
 /** Marker key of a Loader `!!js` expression in a raw config value. */
 const EXPRESSION_KEY = '__jsExpr'
+
+/** Prefix the editors use to spell a Loader expression as a text field. */
+export const EXPRESSION_PREFIX = /^!!js\s+/
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -70,6 +85,30 @@ export function hasConfigValue(value) {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+/**
+ * Render one draft value (literal string or `{ js }` expression) as editor text.
+ * The pair editors and the settings page share this spelling so an expression
+ * survives a read → edit → save round trip instead of becoming an empty field.
+ * @param {unknown} value Draft value produced by {@link draftValueOf}.
+ * @returns {string}
+ */
+export function draftValueText(value) {
+  if (isPlainObject(value) && typeof value.js === 'string') return `!!js ${value.js}`
+  return typeof value === 'string' ? value : ''
+}
+
+/**
+ * Parse one editor field: a leading `!!js ` makes it an expression, else a literal.
+ * @param {unknown} text Editor text.
+ * @returns {string | { js: string }}
+ */
+export function parseExpressionText(text) {
+  const raw = String(text ?? '')
+  const match = EXPRESSION_PREFIX.exec(raw)
+  if (match !== null) return { js: raw.slice(match[0].length) }
+  return raw
+}
+
 function draftRecord(raw) {
   if (!isPlainObject(raw)) return {}
   const out = {}
@@ -101,7 +140,7 @@ function configRecord(record) {
 export function normalizeEntry(raw) {
   const entry = isPlainObject(raw) ? raw : {}
   const draft = {
-    transport: entry.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+    transport: normalizeTransport(entry.transport),
     enabled: entry.enabled !== false,
   }
   if (draft.transport === 'stdio') {
@@ -136,7 +175,7 @@ export function normalizeEntry(raw) {
  */
 export function serializeEntry(input) {
   const draft = isPlainObject(input) ? input : {}
-  const transport = draft.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
+  const transport = normalizeTransport(draft.transport)
   const entry = { transport }
   if (transport === 'stdio') {
     if (hasConfigValue(draft.command)) entry.command = configValueOf(draft.command)
@@ -194,20 +233,27 @@ export function validateDraft(input, options = {}) {
   if (name === '') errors.name = 'mcpErrorNameRequired'
   else if (!SERVER_NAME_PATTERN.test(name)) errors.name = 'mcpErrorNamePattern'
   else if (name !== originalName && existing.has(name)) errors.name = 'mcpErrorNameTaken'
-  const transport = draft.transport === 'streamable-http' ? 'streamable-http' : 'stdio'
+  const transport = normalizeTransport(draft.transport)
   if (transport === 'stdio') {
     if (!hasConfigValue(draft.command)) errors.command = 'mcpErrorCommandRequired'
     if (Array.isArray(draft.args) && draft.args.some(value => isPlainObject(value) && typeof value.js !== 'string')) {
       errors.args = 'mcpErrorArgsInvalid'
     }
-  } else if (!hasConfigValue(draft.url)) {
-    errors.url = 'mcpErrorUrlRequired'
-  } else if (!/^https?:\/\//i.test(configValueOf(draft.url))) {
-    errors.url = 'mcpErrorUrlScheme'
+  } else {
+    if (!hasConfigValue(draft.url)) errors.url = 'mcpErrorUrlRequired'
+    else {
+      const url = configValueOf(draft.url)
+      // An expression resolves at load time; its scheme cannot be checked here.
+      if (typeof url === 'string' && !/^https?:\/\//i.test(url)) errors.url = 'mcpErrorUrlScheme'
+    }
   }
   for (const key of NUMERIC_KEYS) checkTimer(draft[key], errors, key, 'mcpErrorTimer')
   if (isPlainObject(draft.reconnect)) {
-    for (const key of RECONNECT_NUMERIC_KEYS) checkTimer(draft.reconnect[key], errors, `reconnect.${key}`, 'mcpErrorTimer')
+    // Keys must match the editor field names (reconnectMaxAttempts, …) so the
+    // page can highlight the offending input instead of only showing a generic error.
+    for (const key of RECONNECT_NUMERIC_KEYS) {
+      checkTimer(draft.reconnect[key], errors, `reconnect${key[0].toUpperCase()}${key.slice(1)}`, 'mcpErrorTimer')
+    }
   }
   return { ok: Object.keys(errors).length === 0, errors, draft }
 }
@@ -250,7 +296,7 @@ export function parsePairs(text, separator = '=') {
 export function formatPairs(record, separator = '=') {
   if (!isPlainObject(record)) return ''
   return Object.entries(record)
-    .map(([key, value]) => `${key}${separator === ':' ? ': ' : '='}${typeof value === 'string' ? value : ''}`)
+    .map(([key, value]) => `${key}${separator === ':' ? ': ' : '='}${draftValueText(value)}`)
     .join('\n')
 }
 
@@ -273,7 +319,7 @@ export function parseList(text) {
  */
 export function formatList(list) {
   if (!Array.isArray(list)) return ''
-  return list.map(value => (typeof value === 'string' ? value : '')).join('\n')
+  return list.map(draftValueText).join('\n')
 }
 
 /**

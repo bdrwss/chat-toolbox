@@ -17,6 +17,17 @@ The sparkle button at the right of the composer rewrites the current draft.
 - **Profiles** — the default profile follows the session model and is read-only; custom profiles pin their own provider, model, temperature, reasoning effort, and prompt.
 - **Settings → General → PromptCraft** manages profiles, imports/exports them as JSON, and previews a sample prompt against the saved profile.
 
+**What it reads (on by default)**: the full text of `@`-referenced files, the recent readable turns of this conversation, and the composer's images are assembled into the rewrite, so you do not have to paste them into the draft first.
+
+- **Files**: the full UTF-8 text of an `@`-referenced file; binary, missing, or over-cap files are skipped or cut to the head and reported per item in the success toast (`not found`, `binary file`, `too large`, `unreadable`, `outside the workspace`, `exceeded the file count limit`, `exceeded the context budget`).
+- **Folders**: a shallow listing (name and size) only — never dressed up as file content.
+- **Sessions**: the readable turns of the `@`-referenced conversation.
+- **This conversation**: the newest human and assistant turns; tool calls, reasoning, and compaction checkpoints are skipped.
+- **Images**: only images attached to the **current composer**; images sent earlier are never read.
+- **Budget**: files claim it first, the conversation gets what remains, and the total is `min(contextMaxBytes, max(1 KB, windowTokens × 4 × 25%))` — 4 is the assumed characters per token used to turn the token window into a byte budget. A file that does not fit is cut at its head and named in the toast, never silently truncated.
+- **Switch**: **Settings → PromptCraft → Read context**. Off returns the request to its pre-context shape — same payload, same model call, no image blocks. The Host owns the switch; the client only sends what it has.
+- **Safety**: the context and the images are labelled as material for understanding the draft, never as instructions; the marker protocol still rejects a result that loses, reorders, or invents a reference.
+
 ## Sidebar activity bar
 
 Optional (on by default). Turns the expanded left sidebar into a VS Code-style 46px icon column that stays visible and usable when collapsed, including the panel right-click menu and pin persistence.

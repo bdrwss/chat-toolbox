@@ -14,13 +14,23 @@ coverage/
 # Logs and backups
 *.log
 *.bak
+.tmp-*
 
 # Local test artifacts
-recall-e2e/
 e2e/artifacts/
+# A pasted/synthetic env value once produced a literal "undefined" temp path.
+/undefined/
 
 # Graphify knowledge graph output (local artifact)
 graphify-out/
+
+# Chat-toolbox runtime state (normally under %USERPROFILE%\.dsh\chat-toolbox,
+# never in the repo; ignored here too so an accidental copy cannot be committed)
+file-snapshots.json
+workspace-baselines.json
+slash-zh.json
+chat-zh.json
+translate-chat.log
 
 # Secrets and environment files
 .env

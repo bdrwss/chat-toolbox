@@ -66,12 +66,13 @@ test('settings deep links use the shell openSection action without DOM access', 
 })
 
 test('settings deep links fail explicitly when the shell capability is absent', async () => {
-  await assert.rejects(() => openSettingsSection({ slots: { entries: () => [] }, }, { timeoutMs: 30 }), /settings/i)
+  const _t0 = Date.now()
+  await assert.rejects(() => openSettingsSection({ slots: { entries: () => [] } }, undefined, { timeoutMs: 30 }), /settings/i)
   const navigation = createSettingsNavigation()
   navigation.request = 4
   navigation.profileId = 'previous'
   await assert.rejects(
-    () => openPromptConfiguration({ slots: { entries: () => [] } }, navigation, 'custom-1'),
+    () => openPromptConfiguration({ slots: { entries: () => [] } }, navigation, 'custom-1', { timeoutMs: 30 }),
     /settings/i,
   )
   assert.equal(navigation.request, 4)

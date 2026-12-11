@@ -238,7 +238,10 @@ export const SETTINGS_STYLES = `
 .dsh-mr-details-text{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 
 /* ---------- Actions, notices, sticky footer ---------- */
-.dsh-mr-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+/* Settings-page action rows wrap; message action rows use the fixed-height
+   .dsh-mr-actions from the recall stylesheet. Distinct classes avoid the two
+   stylesheets overwriting each other's height/wrap when both are mounted. */
+.dsh-mr-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .dsh-mr-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:10px;margin-top:10px;border-top:.5px solid var(--dsw-alias-border-l2)}
 .dsh-mr-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:background-color .16s ease,border-color .16s ease,opacity .16s ease}
 .dsh-mr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}

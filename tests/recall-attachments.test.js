@@ -29,6 +29,28 @@ test('unreadable attachment is reported, not dropped silently', async () => {
   assert.deepEqual(out, [{ type: 'image', error: true }])
 })
 
+test('oversized attachments are reported as errors and stop reading early', async () => {
+  let chunksRead = 0
+  const store = {
+    async *readFileStream() {
+      for (let i = 0; i < 4; i += 1) {
+        chunksRead += 1
+        yield new Uint8Array(4 * 1024 * 1024) // 4 MiB each: stops after the 3rd
+      }
+    },
+    async readImage() { return { ref: { mediaType: 'image/png' }, data: new Uint8Array(9 * 1024 * 1024) } },
+  }
+  const out = await loadRecalledAttachments(store, [
+    { type: 'file', attachment: { attachmentId: 'big', name: 'big.bin' } },
+    { type: 'image', attachment: { attachmentId: 'bigimg', name: 'big.png' } },
+  ])
+  assert.deepEqual(out, [
+    { type: 'file', name: 'big.bin', error: true },
+    { type: 'image', name: 'big.png', error: true },
+  ])
+  assert.equal(chunksRead, 3, 'stream stops as soon as the ceiling is crossed')
+})
+
 test('recalled attachments become Files with correct type, name, order', () => {
   const files = recalledAttachmentsToFiles([
     { type: 'image', mediaType: 'image/jpeg', data: b64('1'), name: 'p.jpg' },

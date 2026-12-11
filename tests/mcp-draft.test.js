@@ -5,12 +5,15 @@ import {
   configEqual,
   configValueOf,
   draftValueOf,
+  draftValueText,
   formatList,
   formatPairs,
   hasConfigValue,
   isExpression,
   normalizeEntry,
   normalizeStatus,
+  normalizeTransport,
+  parseExpressionText,
   parseList,
   parsePairs,
   serializeEntry,
@@ -179,8 +182,9 @@ test('validateDraft checks the name, the transport fields, and the timers', () =
   )
   assert.equal(validateDraft({ transport: 'stdio', command: 'npx', startupTimeoutMs: 0 }, { name: 'x' }).errors.startupTimeoutMs, 'mcpErrorTimer')
   assert.equal(
-    validateDraft({ transport: 'stdio', command: 'npx', reconnect: { maxAttempts: 1.5 } }, { name: 'x' }).errors['reconnect.maxAttempts'],
+    validateDraft({ transport: 'stdio', command: 'npx', reconnect: { maxAttempts: 1.5 } }, { name: 'x' }).errors.reconnectMaxAttempts,
     'mcpErrorTimer',
+    'reconnect error keys match editor field names so the page can highlight them',
   )
   assert.equal(validateDraft({ transport: 'stdio', command: 'npx', args: [{ nope: 1 }] }, { name: 'x' }).errors.args, 'mcpErrorArgsInvalid')
   assert.equal(validateDraft({ transport: 'streamable-http', url: 'https://ok.example/mcp' }, { name: 'x' }).ok, true)
@@ -197,6 +201,50 @@ test('parsePairs and formatPairs round-trip the env and header editors', () => {
   assert.deepEqual(parseList(' -y \n\n pkg \n'), ['-y', 'pkg'])
   assert.equal(formatList(['-y', 'pkg']), '-y\npkg')
   assert.equal(formatList(undefined), '')
+})
+
+test('editor text round-trips !!js expressions in lists and pairs', () => {
+  // An expression in args/env/headers must survive read -> edit -> save; a bare
+  // { js } value used to render as an empty line and be dropped on save.
+  assert.equal(formatList([{ js: 'process.env.ARG' }, 'literal']), '!!js process.env.ARG\nliteral')
+  assert.deepEqual(parseList(formatList([{ js: 'process.env.ARG' }])).map(parseExpressionText), [{ js: 'process.env.ARG' }])
+
+  assert.equal(formatPairs({ TOKEN: { js: 'process.env.TOKEN' } }, '='), 'TOKEN=!!js process.env.TOKEN')
+  const envPairs = parsePairs(formatPairs({ TOKEN: { js: 'process.env.TOKEN' } }, '='), '=')
+  assert.deepEqual(parseExpressionText(envPairs.value.TOKEN), { js: 'process.env.TOKEN' })
+  assert.equal(formatPairs({ Authorization: { js: 'process.env.TOKEN' } }, ':'), 'Authorization: !!js process.env.TOKEN')
+
+  assert.equal(draftValueText({ js: 'x' }), '!!js x')
+  assert.equal(draftValueText('plain'), 'plain')
+  assert.deepEqual(parseExpressionText('!!js  process.env.X'), { js: 'process.env.X' })
+  assert.equal(parseExpressionText('  !!js process.env.X'), '  !!js process.env.X', 'leading whitespace keeps a literal spelling')
+  assert.equal(parseExpressionText('plain'), 'plain')
+})
+
+test('URL expressions are valid for streamable-http and scheme checks skip them', () => {
+  assert.equal(validateDraft({ transport: 'streamable-http', url: { js: 'process.env.MCP_URL' } }, { name: 'x' }).ok, true)
+  assert.equal(validateDraft({ transport: 'streamable-http', url: 'ftp://bad' }, { name: 'x' }).errors.url, 'mcpErrorUrlScheme')
+  assert.equal(validateDraft({ transport: 'streamable-http' }, { name: 'x' }).errors.url, 'mcpErrorUrlRequired')
+})
+
+test('an unfamiliar transport is preserved instead of being rewritten to stdio', () => {
+  // A profile using a transport this manager build does not know must not lose
+  // its url/headers when the settings page opens and saves the entry.
+  assert.equal(normalizeTransport('sse'), 'sse')
+  assert.equal(normalizeTransport('stdio'), 'stdio')
+  assert.equal(normalizeTransport(undefined), 'stdio')
+  assert.equal(normalizeTransport(''), 'stdio')
+
+  const draft = normalizeEntry({ transport: 'sse', url: 'https://x.example/mcp', headers: { A: 'b' } })
+  assert.equal(draft.transport, 'sse')
+  assert.equal(draft.url, 'https://x.example/mcp')
+  assert.deepEqual(draft.headers, { A: 'b' })
+
+  const saved = serializeEntry({ ...draft })
+  assert.equal(saved.transport, 'sse', 'saving keeps the original transport')
+  assert.equal(saved.url, 'https://x.example/mcp')
+  assert.deepEqual(saved.headers, { A: 'b' })
+  assert.equal(validateDraft(draft, { name: 'x' }).ok, true, 'HTTP fields validate for any non-stdio transport')
 })
 
 test('normalizeStatus flattens every manager state the page labels', () => {

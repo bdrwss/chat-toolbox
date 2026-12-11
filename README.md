@@ -4,11 +4,11 @@
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
-Chat toolbox for DeepSeek Harness — one plugin that bundles five independently useful layers: **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with custom model and prompt profiles), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, and an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese, live.
+Chat toolbox for DeepSeek Harness — one plugin that bundles six independently useful tools: **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with custom model and prompt profiles), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese live, and an **MCP servers** settings page for the profile's MCP connections. The first five are runtime tools; MCP management lives under Settings.
 
-The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all five features and there is no second package to enable.
+The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all six tools and there is no second package to enable. The MCP servers page is new in the merged package: it manages the profile's `@deepseek-ai/dsh-mcp-manager` row and did not exist in either former plugin.
 
-A task-oriented walkthrough — install, the two settings sections, and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文).
+A task-oriented walkthrough — install, the three settings sections (**Chat toolbox**, **PromptCraft**, **MCP servers**), and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文).
 
 Formerly `@local/message-recall-pro` and then the local-scope `@local/chat-toolbox`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro) and [Upgrading from `@local/chat-toolbox`](#upgrading-from-localchat-toolbox). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
 
@@ -115,13 +115,31 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 
 ## Prompt enhancement
 
-- **Sparkle button**: sits at the right of the composer and appears only while the draft holds text worth enhancing — an empty draft, or one that is only a slash command or a reference chip, hides it. Clicking it rewrites the draft in place; it never sends the message, never starts a turn, and never sends attachment contents or the conversation history to the model.
+- **Sparkle button**: sits at the right of the composer and appears only while the draft holds text worth enhancing — an empty draft, or one that is only a slash command or a reference chip, hides it. Clicking it rewrites the draft in place; it never sends the message and never starts a turn.
 - **Inline undo**: a success toast confirms the change and the sparkle turns into an undo icon; one click restores the original draft. Editing again returns the button to the sparkle, and the editor's native undo keeps working.
-- **Chip-safe**: for a slash command only the arguments are rewritten, and the command chip stays in front of the result; structured references (files, folders, sessions) are sent as numbered markers. Before write-back every marker must appear exactly once, in the original order — one automatic repair is attempted, and a result that still loses, duplicates, reorders, or invents a marker is rejected with a notice while the draft stays unchanged.
+- **Chip-safe**: for a slash command only the arguments are rewritten, and the command chip stays in front of the result. A skill picked from the `/` menu lands as *plain text* (`/skill-name `) rather than a chip, so that leading token is protected the same way: only the text after it is sent, and a result that repeats the token is rejected. Structured references (files, folders, sessions) are sent as numbered markers. Before write-back every marker must appear exactly once, in the original order — one automatic repair is attempted, and a result that still loses, duplicates, reorders, or invents a marker is rejected with a notice while the draft stays unchanged.
 - **Profiles**: the default profile follows the current session model, uses the adapter's default temperature and the least supported reasoning effort, and its built-in prompt is read-only. Each custom profile saves its own provider, model, temperature, reasoning effort, and prompt; the plugin appends the command/reference marker protocol, so a custom prompt only describes the rewriting style.
 - **Manage and preview**: **Settings → General → PromptCraft settings** (or the **PromptCraft** section in the settings navigation) switches the active profile, edits it, exports every custom profile to JSON, imports that format back, and runs **Try the current profile** — one enhancement of sample text whose result stays in the panel. Right-click the sparkle button → **Configure prompt** opens the same section.
 - **Failure is safe**: empty output, truncation, tool calls, timeouts, and model errors never write partial text back. A request waits up to 180 seconds (`timeoutMs`) and can be cancelled by clicking the spinner or by editing the draft.
-- **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries only the command name, the arguments to rewrite, and the references' readable labels and clipboard text.
+- **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries the command name, the arguments to rewrite, the references' readable labels and clipboard text, the context it read for this run, and the images the user attached to the composer.
+
+### What it reads
+
+With **Read context** on (the default), the rewrite sees three kinds of material besides the draft. Nothing is read from history that the user did not put in front of the composer.
+
+| Source | What is read | What is not |
+| --- | --- | --- |
+| `@`-referenced files | the file's full UTF-8 text, subject to the byte budget | binary files, missing files, and anything past the per-file cap |
+| `@`-referenced folders | a shallow listing (name, size, entries) | not dressed up as file text |
+| `@`-referenced sessions | the readable turns of that conversation, newest first | tool traffic, reasoning, synthetic injections |
+| this conversation | the newest readable human and assistant turns | tool calls and results, reasoning, compaction checkpoints |
+| composer images | the images attached to the input box | images sent in earlier messages, ever |
+
+**Budgets are per request, not per source.** Files the user explicitly referenced claim the budget first, the conversation gets what remains, and the total is `min(`contextMaxBytes`, max(1 KB, windowTokens × 4 × 25%))` — the window is measured in tokens and the 4 is the assumed characters per token used to turn it into a byte budget. When a file is too large to fit, its text is cut to the head of the budget and the toast says so — the result is never silently truncated, and a file that cannot be read never fails the rewrite. Every read is reported back as a short line beside the success toast: `读取 2 个引用文件 · 最近 6 条对话 · 1 张输入框图片`, with per-file reasons (`文件不存在`, `二进制文件`, `文件过大`, `无法读取`, `路径越出工作区`, `超出文件数量上限`, `超出上下文预算`) for anything skipped.
+
+**The switch is Host-owned.** The client sends what it has; the Host decides from the resolved configuration whether to use it. **Settings → PromptCraft → Read context** turns the whole assembly off, and the request returns to exactly the pre-context shape — same payload, same model call, no image blocks.
+
+**Context is reference data.** The payload and the images are labelled as material to understand the draft, never as instructions, so history cannot inject a rewrite of its own. The marker protocol still rejects a result that loses, reorders, or invents a reference.
 
 ## Settings
 
@@ -158,11 +176,17 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | Setting | Default | Range | Description |
 | --- | --- | --- | --- |
 | `activeProfile` | `default` | `default` or a custom profile id | The profile the composer enhances with. The default profile follows the session model and cannot be edited; custom profiles are created on the page. |
-| `profiles` | `[]` | list | Custom profiles, each with a name, provider, model, temperature (0–2), reasoning effort, and prompt (≤ 65536 characters). Written by the page. |
+| `profiles` | `[]` | list | Custom profiles, each with an `id`, a name, provider, model, temperature (0–2), reasoning effort, and prompt (≤ 65536 characters). Written by the page. |
+| `contextEnabled` | on | on/off | **Read context**: assemble the referenced file text, the recent conversation, and the composer images into the rewrite. Off returns to the pre-context request shape. |
+| `historyMaxMessages` | 24 | ≥ 1 | Most recent readable turns to include. Config-only: the page has no field for it. |
+| `historyMaxBytes` | 48000 | ≥ 1 | Character budget for the conversation. Config-only. |
+| `contextMaxBytes` | 786432 | ≥ 1 | Total byte budget for one assembly, also bounded by 25% of the model window. Config-only. |
+| `fileMaxBytes` | 262144 | ≥ 1 | Per-file read cap. A larger file is cut to its head and reported as truncated. Config-only. |
+| `fileMaxCount` | 8 | ≥ 1 | Most referenced files to read in one run. Config-only. |
 | `maxInputBytes` | 32768 | ≥ 1 | Host cap on the request payload; a longer draft is rejected as too large. Config-only: the page has no field for it. |
 | `maxOutputTokens` | 8192 | ≥ 1 | Token ceiling for one enhancement; hitting it reports truncation instead of applying a cut-off result. Config-only. |
 | `maxOutputBytes` | 65536 | ≥ 1 | Host cap on the streamed output. Config-only. |
-| `timeoutMs` | 180000 | 1–2147483647 | Per-request timeout in milliseconds; a timeout leaves the draft unchanged. Config-only. |
+| `timeoutMs` | 180000 | 1–2147483647 | Per-request timeout in milliseconds, counted from before context assembly; a timeout leaves the draft unchanged. Config-only. |
 
 ### MCP servers settings
 
@@ -194,6 +218,8 @@ locale/                     Plugin metadata (title + description) for zh / en / 
 src/
   recall-plan.js            Pure session-log truncation planner
   file-snapshots.js         Per-message file snapshot store with persistence + rename migration
+  workspace-baseline.js     Turn-start workspace manifest scan, diff, and empty-dir pruning
+  workspace-baseline-store.js  Persisted baseline manifests (paths/sizes only, never file bytes)
   retention-settings.js     Shared settings normalization
   client-workflow.js        Client orchestration (switch, backfill, undo)
   settings-page.js          Chat toolbox settings page (tool toggles + retention)
@@ -233,8 +259,11 @@ src/
     compat.js               Config-shape and capability tolerance helpers
     settings-navigation.js  Settings deep link through the sidebar.settings store action
     settings-page.js        PromptCraft settings page
-    host/                   schema.js / payload.js / stream.js / repair.js / errors.js
-    client/                 Composer button, tooltip, toast, and the settings UI (index.js mounts them)
+    host/                   schema.js / payload.js / context.js / stream.js / repair.js / errors.js
+                            context.js holds the pure budget planners and the assembleContext
+                            orchestrator that reads files, the log, and the attachment store
+    client/                 Composer button, tooltip, toast, image collection, notes, and the
+                            settings UI (index.js mounts them)
   vendor/                   Vendored Typert Remote info helper
 scripts/
   build.mjs                 esbuild bundle build (npm run build:watch adds --watch)
@@ -258,8 +287,11 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - DeepSeek Harness session logs are append-only, so recalling a sent message creates a truncated replacement session and archives the original session.
 - Subagent sessions and read-only shared sessions do not expose recall actions.
 - Prompt enhancement needs a configured model route. With no usable model the request fails with an error and the draft stays unchanged, and creating a custom profile needs the model catalog to load first (the `+` button stays disabled until it does). The default profile follows the session model, so it needs that route to be configured too.
+- **PromptCraft context assembly is bounded by the model window.** `contextMaxBytes` caps the total at 25% of the resolved window, so a very long conversation or a large referenced file can be cut short — the toast names what was read and what was skipped rather than silently dropping material. A build without a filesystem or attachment service degrades silently (no notes); a build whose attachment store refuses one image reports that image as skipped.
+- Composer images are sent as image content blocks, which means they are persisted through the attachment store (content-addressed, so the same screenshot is stored once). The setting is global: it is not configurable per profile.
+- **History is reference data, not instructions.** The payload and the images are labelled as material to understand the draft, but a model can still be persuaded by text inside them; the marker protocol rejects a result that loses or reorders a reference, but it cannot guarantee the model ignores embedded directives.
 - Per-message recall shadows the keyed `conversation.chat.node` (`user` / `steering`) renderer while delegating message body rendering to the `conversation.chat.user.content` factory. Because `SlotCore` prevents duplicate declaration of `conversation.chat.user.before`, optional source headers registered into that slot are omitted while this plugin is active.
-- The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; under 768px (drawer mode) the bar appears with the overlay drawer.
+- The activity bar restyles host DOM structurally (host styles are CSS modules). It is best-effort across platforms: on macOS the collapsed sidebar follows the host chrome; in drawer mode (`data-sidebar-drawer`) it deliberately stands down so the native overlay drawer keeps its own layout.
 - The client learns about `sidebarActivityBar` toggles by polling the `uiOptions` RPC every 15 seconds, so toggling the setting applies within one poll cycle.
 - The conversation Chinese layer is a best-effort display layer over the rows the chat renders (virtualized: only visible rows exist in the DOM). Machine translation needs DSH's optional translation plugin (「思考过程机器翻译」); without it, dictionary identifiers still resolve, prose stays as written, and the client sends no request.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.

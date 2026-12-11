@@ -67,7 +67,7 @@ function createHarness({ form = { getSnapshot: () => ({ value: {} }), subscribe:
   return { ctx, registered, locales, lookups, menus, formCtxs }
 }
 
-test('mounting the enhancement half reads the merged config form and registers every surface', () => {
+test('mounting the enhancement half reads the merged config form and registers every surface', async () => {
   const harness = createHarness()
   const calls = []
   const remote = {
@@ -102,10 +102,12 @@ test('mounting the enhancement half reads the merged config form and registers e
   const actions = button.options.inject()
   assert.equal(actions.profileForm, harness.formCtxs.length > 0 ? actions.profileForm : null)
   assert.ok(actions.profileForm, 'the button keeps the shared config form')
-  assert.deepEqual(Object.keys(actions).sort(), ['enhance', 'listModels', 'preview', 'profileForm'])
+  assert.deepEqual(Object.keys(actions).sort(), ['collectImages', 'enhance', 'listModels', 'preview', 'profileForm'])
   actions.enhance({ sessionId: 's-1', prompt: 'x' })
   actions.listModels({})
   actions.preview({ prompt: 'x' })
+  // Without a conversation service, image collection answers an empty list.
+  assert.deepEqual(await actions.collectImages([], new AbortController().signal), [])
   assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview'])
 })
 

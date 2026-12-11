@@ -33,6 +33,7 @@ import {
   zh,
 } from '../src/client.js'
 import { RetentionSettingsPage, settingsZh } from '../src/settings-page.js'
+import { SETTINGS_STYLES } from '../src/client/settings-ui.js'
 import { RETENTION_DEFAULTS } from '../src/retention-settings.js'
 
 const { act } = renderer
@@ -910,6 +911,14 @@ test('mountSidebarSnapGuard marks sidebar-collapse commits only and cleans up', 
   }
 })
 
+test('settings action rows use a distinct class from message action rows', () => {
+  // Both stylesheets are injected into the same document; sharing .dsh-mr-actions
+  // made the settings row inherit a fixed height and the message row inherit wrap.
+  assert.match(SETTINGS_STYLES, /\.dsh-mr-settings-actions\{[^}]*flex-wrap:wrap/)
+  assert.equal(SETTINGS_STYLES.includes('.dsh-mr-actions{'), false)
+  assert.match(MESSAGE_RECALL_STYLES, /\.dsh-mr-actions\s*\{[^}]*height:/)
+})
+
 test('mountStylesheet injects combined styles into document.head and cleans up on dispose', () => {
   const prevDocument = globalThis.document
   const appended = []
@@ -933,7 +942,11 @@ test('mountStylesheet injects combined styles into document.head and cleans up o
     const dispose = mountStylesheet()
     assert.equal(appended.length, 1)
     assert.equal(appended[0].getAttribute('data-dsh-message-recall-styles'), '')
-    assert.ok(appended[0].textContent.includes(SIDEBAR_ACTIVITY_BAR_STYLES))
+    assert.equal(
+      appended[0].textContent.includes(SIDEBAR_ACTIVITY_BAR_STYLES),
+      false,
+      'the activity-bar CSS is toggled separately so turning the setting off restores the host sidebar',
+    )
     assert.ok(appended[0].textContent.includes(MESSAGE_RECALL_STYLES))
     assert.equal(removed, false)
     dispose()
