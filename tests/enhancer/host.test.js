@@ -8,6 +8,17 @@ async function* streamOf(...chunks) {
   for (const chunk of chunks) yield chunk
 }
 
+// Node 22 flags a test as cancelledByParent when a tracked request's abort
+// cleanup is still pending as the event loop drains. Abort the service lifetime
+// explicitly (as a real fiber unload would) and wait for its pending set to
+// empty before ending the context-assembly tests.
+async function settleTrackedWork(service) {
+  service.lifetime.abort(new Error('test teardown'))
+  for (let i = 0; i < 20 && service.pending.size > 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
 const textChunks = (text, reason = { kind: 'stop' }) => [
   { type: 'block-start', index: 0, blockType: 'text' },
   { type: 'text-delta', index: 0, text },
@@ -136,6 +147,7 @@ function hostStub({
     ...config,
   })
   service.lifetime = new AbortController()
+  service.pending = new Set()
   const ctx = {
     agents: {
       get(sessionId) {
@@ -569,8 +581,16 @@ function recordingFs({ files = {}, hang = false } = {}) {
     async resolve(path, opts) {
       calls.push({ path, opts })
       if (hang) {
+        // A real fs call rejects when the request signal aborts. Node 22 also
+        // flags a permanently pending promise as a cancelled test once the event
+        // loop drains, so give the stub its own bounded fallback as well.
         return new Promise((_resolve, reject) => {
-          opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          const done = () => reject(new Error('aborted'))
+          opts?.signal?.addEventListener('abort', done, { once: true })
+          // Keep the loop alive: an unref'd fallback would never fire once the
+          // event loop drains, leaving a permanently pending promise that Node
+          // 22 reports as a cancelled test.
+          setTimeout(done, 500)
         })
       }
       if (opts?.signal?.aborted) throw new Error('aborted')
@@ -681,9 +701,10 @@ test('context assembly is inside the request deadline', async () => {
   const fs = recordingFs({ hang: true })
   const { service } = hostStub({ timeoutMs: 40, services: { fs } })
   await assert.rejects(
-    service.runEnhancement({ sessionId: 's1', prompt: 'fix it', references: [{ marker: '{{1}}', label: 'a.ts', clipboardText: '@a.ts', appearance: 'file' }] }, new AbortController().signal),
+    service.enhance({ sessionId: 's1', prompt: 'fix it', references: [{ marker: '{{1}}', label: 'a.ts', clipboardText: '@a.ts', appearance: 'file' }] }, new AbortController().signal),
     error => error.code === 'promptEnhancer/timeout',
   )
+  await settleTrackedWork(service)
 })
 
 test('a refused file degrades to a note instead of failing the rewrite', async () => {
@@ -708,6 +729,7 @@ test('a refused file degrades to a note instead of failing the rewrite', async (
   assert.equal(result.text, '改这个文件，保留 {{1}}')
   assert.deepEqual(result.notes.files, [{ label: 'a.ts', chars: 0, truncated: false, reason: 'unreadable' }])
   assert.equal(result.notes.failed, undefined)
+  await settleTrackedWork(service)
 })
 
 test('a repair pass sends the draft-only payload without the context material', async () => {
@@ -727,6 +749,7 @@ test('a repair pass sends the draft-only payload without the context material', 
   const repairText = captured.options.messages[0].content[0].text
   assert.equal(repairText.includes('export const a = 1'), false)
   assert.match(repairText, /repair-previous-rewrite/)
+  await settleTrackedWork(service)
 })
 
 test('a missing filesystem provider reports nothing and keeps the rewrite working', async () => {
@@ -738,4 +761,5 @@ test('a missing filesystem provider reports nothing and keeps the rewrite workin
   }, new AbortController().signal)
   assert.deepEqual(result, { text: '改这个文件，保留 {{1}}' })
   assert.equal(captured.options.messages[0].content.length, 1)
+  await settleTrackedWork(service)
 })
