@@ -9,6 +9,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // react-test-renderer renders portals inline but commits them through the
 // portal container's `children` array and requires a valid nodeType.
 if (globalThis.document === undefined) globalThis.document = { body: { nodeType: 1, children: [] } }
+if (globalThis.document.listeners === undefined) globalThis.document.listeners = new Map()
+if (globalThis.document.addEventListener === undefined) {
+  globalThis.document.addEventListener = (type, listener) => { globalThis.document.listeners.set(type, listener) }
+  globalThis.document.removeEventListener = type => { globalThis.document.listeners.delete(type) }
+}
 if (globalThis.document.getElementById === undefined) {
   globalThis.document.getElementById = () => ({ getBoundingClientRect: () => ({ width: 80, height: 28 }) })
 }
@@ -56,7 +61,7 @@ function createHarness({ draft = '请改进这句话', sessionId = 's1' } = {}) 
   return { state, actions, profileForm, snapshot }
 }
 
-function renderButton({ harness, enhance, useContextMenu, collectImages }) {
+function renderButton({ harness, enhance, useContextMenu, collectImages, collectDocuments }) {
   let renderer
   act(() => {
     renderer = TestRenderer.create(React.createElement(EnhancePromptButton, {
@@ -69,6 +74,7 @@ function renderButton({ harness, enhance, useContextMenu, collectImages }) {
       useContextMenu: useContextMenu ?? (() => ({ getTriggerProps: () => () => ({}) })),
       t,
       collectImages,
+      collectDocuments,
     }))
   })
   return { renderer }
@@ -88,7 +94,8 @@ test('the sparkle renders only while the draft has editable text', async () => {
     harness: createHarness(),
     enhance: async () => ({ ok: true, value: { text: 'x' } }),
   })
-  assert.equal(visible.renderer.root.findAll(node => node.type === 'button').length, 1)
+  assert.ok(findMainButton(visible.renderer.root))
+  assert.equal(visible.renderer.root.findAllByProps({ 'data-dsh-pe-rule-trigger': 'true' }).length, 1)
   await act(async () => { visible.renderer.unmount() })
 
   const hidden = await renderButton({
@@ -245,6 +252,41 @@ test('the context menu target resolves the current profile at gesture time', asy
   await act(async () => { renderer.unmount() })
 })
 
+test('the rule badge opens a keyboard-navigable picker that persists the chosen built-in', async () => {
+  const harness = createHarness()
+  const mutations = []
+  harness.profileForm.mutate = async operations => {
+    mutations.push(operations)
+    for (const op of operations) harness.snapshot.value[op.path[0]] = op.value
+    return true
+  }
+  const { renderer } = await renderButton({
+    harness,
+    enhance: async () => ({ ok: true, value: { text: 'x' } }),
+  })
+  const badge = renderer.root.findByProps({ 'data-dsh-pe-rule-trigger': 'true' })
+  assert.equal(textOf(badge), t('badgeDefault'))
+  await act(async () => { badge.props.onClick({ preventDefault() {}, stopPropagation() {} }) })
+  assert.equal(renderer.root.findAllByProps({ role: 'listbox' }).length, 1)
+  const options = renderer.root.findAllByType('button').filter(button => button.props.role === 'option')
+  assert.equal(options.length, 4)
+  assert.match(textOf(options[1]), new RegExp(t('legacyProfile')))
+
+  const picker = renderer.root.findAll(node => node.props?.className === 'dsh-pe-rule-picker')[0]
+  assert.ok(picker)
+  const keydown = () => globalThis.document.listeners.get('keydown')
+  assert.equal(typeof keydown(), 'function')
+  await act(async () => {
+    keydown()({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} })
+  })
+  await act(async () => {
+    keydown()({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+  })
+  assert.equal(harness.snapshot.value.activeProfile, 'builtin:legacy')
+  assert.deepEqual(mutations[0], [{ op: 'set', path: ['activeProfile'], value: 'builtin:legacy' }])
+  await act(async () => { renderer.unmount() })
+})
+
 test('a refused write-back reports a conflict instead of claiming success', async () => {
   const harness = createHarness()
   harness.actions.insertText = () => false
@@ -324,6 +366,17 @@ test('the context switch decides whether the composer images are collected at al
   })
   await act(async () => { findMainButton(renderer.root).props.onClick() })
   assert.equal(called, false)
+  // An explicit image switch can re-enable images while the legacy master remains off.
+  harness.snapshot.value = { activeProfile: 'default', contextEnabled: false, referenceImages: true }
+  const enabled = await renderButton({
+    harness,
+    enhance,
+    collectImages: () => { called = true; return [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }] },
+  })
+  await act(async () => { findMainButton(enabled.renderer.root).props.onClick() })
+  assert.equal(called, true)
+  await act(async () => { enabled.renderer.unmount() })
+
   // With the switch unknown (still loading), the collector still runs and the
   // Host owns the decision.
   harness.snapshot.value = { activeProfile: 'default' }
@@ -338,11 +391,53 @@ test('the context switch decides whether the composer images are collected at al
   await act(async () => { second.renderer.unmount() })
 })
 
+test('composer documents follow the file switch and ride only when collected', async () => {
+  const harness = createHarness()
+  harness.state.input.attachmentIds = ['doc-1', 'doc-2']
+  const requests = []
+  let collectCalls = 0
+  let collectedLimit
+  const enhance = async request => {
+    requests.push(request)
+    return { ok: true, value: { text: '改进后的内容' } }
+  }
+  const collectDocuments = async (_ids, _signal, maxChars) => {
+    collectCalls += 1
+    collectedLimit = maxChars
+    return { documents: [{ name: 'notes.txt', text: 'document facts' }], skipped: 1 }
+  }
+  const { renderer } = await renderButton({ harness, enhance, collectDocuments })
+  await act(async () => { findMainButton(renderer.root).props.onClick() })
+  assert.equal(collectCalls, 1)
+  assert.equal(collectedLimit, undefined)
+  assert.deepEqual(requests[0].documents, [{ name: 'notes.txt', text: 'document facts' }])
+  assert.equal(requests[0].documentSkipped, 1)
+  await act(async () => { renderer.unmount() })
+
+  const offHarness = createHarness()
+  offHarness.state.input.attachmentIds = ['doc-1']
+  offHarness.snapshot.value = { activeProfile: 'default', referenceFiles: false }
+  const off = await renderButton({ harness: offHarness, enhance, collectDocuments })
+  await act(async () => { findMainButton(off.renderer.root).props.onClick() })
+  assert.equal(collectCalls, 1, 'no file read when the file switch is off')
+  assert.equal(requests[1].documents, undefined)
+  assert.equal(requests[1].documentSkipped, undefined)
+  await act(async () => { off.renderer.unmount() })
+
+  const sizedHarness = createHarness()
+  sizedHarness.state.input.attachmentIds = ['doc-1']
+  sizedHarness.snapshot.value = { activeProfile: 'default', documentMaxChars: 20000 }
+  const sized = await renderButton({ harness: sizedHarness, enhance, collectDocuments })
+  await act(async () => { findMainButton(sized.renderer.root).props.onClick() })
+  assert.equal(collectedLimit, 20000)
+  await act(async () => { sized.renderer.unmount() })
+})
+
 test('an empty context report leaves the success toast exactly as it was', async () => {
   const harness = createHarness()
   const { renderer } = await renderButton({
     harness,
-    enhance: async () => ({ ok: true, value: { text: '改进后的内容', notes: { historyMessages: 0, files: [], images: { read: 0, skipped: 0 } } } }),
+    enhance: async () => ({ ok: true, value: { text: '改进后的内容', notes: { historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, documents: { read: 0, skipped: 0, truncated: [] } } } }),
   })
   await act(async () => { findMainButton(renderer.root).props.onClick() })
   const toast = renderer.root.findAll(node => String(node.props?.className ?? '').includes('dsh-pe-toast-success'))[0]

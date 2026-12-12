@@ -3,7 +3,9 @@ import { createRecallController } from './client-workflow.js'
 import { mountEnhancerSurfaces } from './enhancer/client/index.js'
 import { zh, en } from './client/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
-import { registerMcpSettings, mcpSettingsEn, mcpSettingsZh } from './mcp/page.js'
+import { mcpSettingsEn, mcpSettingsZh } from './mcp/page.js'
+import { registerHub } from './hub/page.js'
+import { hubEn, hubZh } from './hub/locale.js'
 import { remoteValueOf } from './client/utils.js'
 import { MESSAGE_RECALL_STYLES } from './client/styles/message-recall.js'
 import { SIDEBAR_ACTIVITY_BAR_STYLES } from './client/styles/activity-bar.js'
@@ -242,7 +244,7 @@ export async function apply(ctx) {
   const ui = ctx.inject(
     ['remote.chatToolbox', 'remote.promptEnhancer', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation'],
     (child) => {
-      child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh, ...mcpSettingsZh }, en: { ...en, ...settingsEn, ...mcpSettingsEn } }), 'chat-toolbox: dictionaries')
+      child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh, ...mcpSettingsZh, ...hubZh }, en: { ...en, ...settingsEn, ...mcpSettingsEn, ...hubEn } }), 'chat-toolbox: dictionaries')
       child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
 
       // Prompt enhancement: sparkle button, its settings section, and its own
@@ -250,15 +252,13 @@ export async function apply(ctx) {
       // the same configuration form the toolbox settings page edits.
       mountEnhancerSurfaces(child, child.remote.promptEnhancer)
 
-      // MCP server management: a settings section that reads and writes only
-      // the profile's mcp-manager row. Both Host services it needs are
-      // optional, so the section stays registered and explains an unavailable
-      // manager instead of disappearing.
-      try {
-        registerMcpSettings(child, child.remote.chatToolbox)
-      } catch (error) {
-        console.warn(`chat-toolbox: MCP settings unavailable: ${error?.message ?? error}`)
-      }
+      // MCP server management lives in the hub's 连接器 tab. It deliberately
+      // has no separate Settings navigation entry.
+
+      // 专家 · 技能 · 连接器: a left-navigation launcher plus its full page.
+      // Each surface is registered on its own inside `registerHub`, so a DSH
+      // without the global-panel slots still loads the rest of the plugin.
+      child.effect(() => registerHub(child, child.remote.chatToolbox), 'chat-toolbox: hub surfaces')
 
       // Optional VS Code-style sidebar activity bar, driven by the Host's
       // `sidebarActivityBar` config through the uiOptions Remote endpoint.

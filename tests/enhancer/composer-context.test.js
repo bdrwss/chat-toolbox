@@ -102,7 +102,9 @@ test('collectDraftImages aborts with an empty result and never touches the draft
 test('describeContextNotes returns nothing when the report is empty', () => {
   assert.equal(describeContextNotes(t, undefined), '')
   assert.equal(describeContextNotes(t, null), '')
-  assert.equal(describeContextNotes(t, { historyMessages: 0, files: [], images: { read: 0, skipped: 0 } }), '')
+  assert.equal(describeContextNotes(t, {
+    historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, documents: { read: 0, skipped: 0, truncated: [] },
+  }), '')
 })
 
 test('describeContextNotes reports the assembly that actually happened', () => {
@@ -137,8 +139,28 @@ test('describeContextNotes lists problems and caps the line', () => {
   assert.doesNotMatch(summary, /d\.ts/)
 })
 
+test('describeContextNotes reports composer documents and automatic output expansion', () => {
+  const summary = describeContextNotes(t, {
+    historyMessages: 0,
+    files: [],
+    images: { read: 0, skipped: 0 },
+    documents: {
+      read: 1,
+      skipped: 2,
+      truncated: [{ name: 'long.txt', chars: 6000 }],
+    },
+    expanded: { retries: 1, maxTokens: 1500 },
+  })
+  assert.match(summary, /读取 1 个输入框文档/)
+  assert.match(summary, /跳过 2 个附件/)
+  assert.match(summary, /long\.txt 只读取了前 6000 个字符/)
+  assert.match(summary, /自动扩容并重试 1 次/)
+})
+
 test('describeContextNotes reports a failed assembly directly', () => {
-  assert.equal(describeContextNotes(t, { historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, failed: true }), t('contextFailed'))
+  assert.equal(describeContextNotes(t, {
+    historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, documents: { read: 0, skipped: 0, truncated: [] }, failed: true,
+  }), t('contextFailed'))
 })
 
 test('reasonLabel falls back to the unknown reason', () => {

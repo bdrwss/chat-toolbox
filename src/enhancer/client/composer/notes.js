@@ -34,6 +34,11 @@ export function describeContextNotes(t, notes) {
   const read = files.filter(file => file.reason === undefined && file.chars > 0)
   if (read.length > 0) parts.push(t('contextFiles', { n: read.length }))
 
+  const documentRead = notes.documents?.read ?? 0
+  if (documentRead > 0) parts.push(t('contextDocuments', { n: documentRead }))
+  const documentSkipped = notes.documents?.skipped ?? 0
+  if (documentSkipped > 0) parts.push(t('contextDocumentsSkipped', { n: documentSkipped }))
+
   if (notes.historyMessages > 0) parts.push(t('contextHistory', { n: notes.historyMessages }))
 
   const imageRead = notes.images?.read ?? 0
@@ -48,6 +53,13 @@ export function describeContextNotes(t, notes) {
     } else if (file.truncated === true) {
       problems.push(t('contextTruncated', { label: file.label, n: file.chars }))
     }
+  }
+  for (const document of Array.isArray(notes.documents?.truncated) ? notes.documents.truncated : []) {
+    if (typeof document?.name !== 'string') continue
+    problems.push(t('contextDocumentTruncated', { label: document.name, n: document.chars }))
+  }
+  if (notes.expanded !== undefined && notes.expanded !== null) {
+    parts.push(t('outputExpanded', { n: notes.expanded.retries, tokens: notes.expanded.maxTokens }))
   }
   const shown = problems.slice(0, MAX_LISTED_PROBLEMS)
   const rest = problems.length - shown.length

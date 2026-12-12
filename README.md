@@ -4,11 +4,11 @@
 [![Release](https://img.shields.io/github/v/release/bdrwss/chat-toolbox?label=release)](https://github.com/bdrwss/chat-toolbox/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bdrwss/chat-toolbox/total?label=downloads)](https://github.com/bdrwss/chat-toolbox/releases)
 
-Chat toolbox for DeepSeek Harness — one plugin that bundles six independently useful tools: **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with custom model and prompt profiles), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, an optional **conversation Chinese layer** that shows the English text of chat rows in Chinese live, and an **MCP servers** settings page for the profile's MCP connections. The first five are runtime tools; MCP management lives under Settings.
+Chat toolbox for DeepSeek Harness — one plugin for **message recall** (with file restore and undo), **prompt enhancement** (the **PromptCraft** sparkle button in the composer, with rules, custom model/prompt profiles, and context controls), an optional **VS Code-style sidebar activity bar**, optional **slash-menu Chinese descriptions**, an optional **conversation Chinese layer** that shows English chat text in Chinese live, and a **workspace hub** for experts, skills, and MCP connectors. The runtime tools can be used independently; the hub and MCP surfaces degrade when their Host services are absent.
 
-The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all six tools and there is no second package to enable. The MCP servers page is new in the merged package: it manages the profile's `@deepseek-ai/dsh-mcp-manager` row and did not exist in either former plugin.
+The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all of them and there is no second package to enable. MCP management edits the profile's `@deepseek-ai/dsh-mcp-manager` row; experts and skills use their respective DSH registries and user directories.
 
-A task-oriented walkthrough — install, the three settings sections (**Chat toolbox**, **PromptCraft**, **MCP servers**), and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文).
+A task-oriented walkthrough — installation, the **Chat toolbox** and **PromptCraft** settings, the **Experts · Skills · Connectors** hub, and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文). Note: the detailed guides predate the hub move and still show MCP under Settings; the current entry is **Experts · Skills · Connectors → Connectors**.
 
 Formerly `@local/message-recall-pro` and then the local-scope `@local/chat-toolbox`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro) and [Upgrading from `@local/chat-toolbox`](#upgrading-from-localchat-toolbox). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
 
@@ -54,7 +54,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - **Recall a message**: the recall icon sits next to **Copy** on every user message; the session header offers **Recall last message**; pending steering messages get a compact bar above the composer. Recalling restores the files that message changed and archives the original session.
 - **Enhance a prompt**: with text in the composer, click the sparkle button at its right. The rewritten draft replaces what you typed, the button turns into an undo icon, and right-clicking it opens **Configure prompt**.
 - **Undo** a recall from the overlay toast, until you send a new message. A prompt enhancement has its own inline undo on the sparkle button.
-- **Settings**: the plugin ships three sections — **Settings → Chat toolbox** for the toolbox tools and the retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), **Settings → PromptCraft** for the enhancement profiles, and **Settings → MCP servers** for the profile's MCP servers. The first two edit the same plugin configuration; the MCP page edits the `mcp-manager` row of the profile.
+- **Settings and workspace hub**: **Settings → Chat toolbox** owns the toolbox tools and retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), and **Settings → PromptCraft** owns enhancement profiles and context controls. The left-navigation **Experts · Skills · Connectors** page manages agent presets, user skills, and MCP servers; its **Connectors** tab edits the profile's `mcp-manager` row. The two settings sections share the same plugin configuration.
 - **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json` (snapshots + undo) and `workspace-baselines.json` (turn-start workspace manifests so created-file cleanup survives a restart; it stores paths and sizes, never file bytes — content pre-images for in-place restore stay in memory only); the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
 - **Upgrade**: from npm, click **Update** on the plugin's page (DSH says when a restart is needed); from Git or a tarball, install the newer revision or tarball the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
 - **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
@@ -69,7 +69,8 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 | **Sidebar activity bar** | on | Turns the expanded left sidebar into a 46px VS Code-style icon column plus a collapsible panel, and stays visible when the sidebar collapses. |
 | **Slash menu Chinese descriptions** | on | Shows skill and command descriptions in the `/` popup in Chinese; names, aliases, and proper nouns stay verbatim. Display-only — skill/command behavior is unchanged. |
 | **Conversation Chinese layer** | on | Shows the English text of chat rows (reasoning previews, tool calls, shell commands, row errors, context producers) in Chinese, live. Display-only: it appends a bilingual line or rewrites the row text, and dictionary identifiers resolve with no request. |
-| **MCP server management** | — | **Settings → MCP servers** lists the profile's MCP servers with live status, adds and edits stdio/HTTP entries, toggles them, tests and restarts a server, and removes or restores an entry. It manages only the `servers` map of the `mcp-manager` row. |
+| **Workspace hub** | — | Left-navigation **Experts · Skills · Connectors** page: create/edit custom agent presets, inspect and write user skills, and manage MCP servers. Details, forms, and deletion confirmations use modal dialogs; long lists support search, loading placeholders, and keyboard tab navigation. |
+| **MCP server management** | — | **Experts · Skills · Connectors → Connectors** lists the profile's MCP servers with live status, adds and edits stdio/HTTP entries, toggles them, tests and restarts a server, and removes or restores an entry. It manages only the `servers` map of the `mcp-manager` row. |
 
 The activity bar, the slash-menu descriptions, and the conversation layer each have an on/off switch on the settings page; message recall and prompt enhancement are always mounted and hide their own affordances where they do not apply (a session without recallable messages, an empty draft).
 
@@ -120,34 +121,35 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 - **Chip-safe**: for a slash command only the arguments are rewritten, and the command chip stays in front of the result. A skill picked from the `/` menu lands as *plain text* (`/skill-name `) rather than a chip, so that leading token is protected the same way: only the text after it is sent, and a result that repeats the token is rejected. Structured references (files, folders, sessions) are sent as numbered markers. Before write-back every marker must appear exactly once, in the original order — one automatic repair is attempted, and a result that still loses, duplicates, reorders, or invents a marker is rejected with a notice while the draft stays unchanged.
 - **Profiles**: the default profile follows the current session model, uses the adapter's default temperature and the least supported reasoning effort, and its built-in prompt is read-only. Each custom profile saves its own provider, model, temperature, reasoning effort, and prompt; the plugin appends the command/reference marker protocol, so a custom prompt only describes the rewriting style.
 - **Manage and preview**: **Settings → General → PromptCraft settings** (or the **PromptCraft** section in the settings navigation) switches the active profile, edits it, exports every custom profile to JSON, imports that format back, and runs **Try the current profile** — one enhancement of sample text whose result stays in the panel. Right-click the sparkle button → **Configure prompt** opens the same section.
-- **Failure is safe**: empty output, truncation, tool calls, timeouts, and model errors never write partial text back. A request waits up to 180 seconds (`timeoutMs`) and can be cancelled by clicking the spinner or by editing the draft.
-- **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries the command name, the arguments to rewrite, the references' readable labels and clipboard text, the context it read for this run, and the images the user attached to the composer.
+- **Failure is safe**: empty output, persistent truncation, tool calls, timeouts, and model errors never write partial text back. A request waits up to 180 seconds (`timeoutMs`, including retries) and can be cancelled by clicking the spinner or by editing the draft. On a token-limit stop the Host makes at most two fresh attempts with a larger output ceiling, capped at 16000 tokens and the route's advertised `defaultMaxTokens` when lower; the success toast reports the retries and final ceiling.
+- **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries the command name, the arguments to rewrite, the references' readable labels and clipboard text, the context it read for this run, and the images and current-composer documents the user attached. Local paths are reduced to file names before a document leaves the browser.
 
 ### What it reads
 
-With **Read context** on (the default), the rewrite sees three kinds of material besides the draft. Nothing is read from history that the user did not put in front of the composer.
+With the three **reference switches** on (the default), the rewrite sees the material below besides the draft. Nothing is read from history that the user did not put in front of the composer. Conversation, composer images, and file material (`@` references plus composer documents) can be controlled independently.
 
 | Source | What is read | What is not |
 | --- | --- | --- |
 | `@`-referenced files | the file's full UTF-8 text, subject to the byte budget | binary files, missing files, and anything past the per-file cap |
 | `@`-referenced folders | a shallow listing (name, size, entries) | not dressed up as file text |
 | `@`-referenced sessions | the readable turns of that conversation, newest first | tool traffic, reasoning, synthetic injections |
+| non-image composer files | up to 2 current-draft text files, each at most 5 MiB and clipped to the configured `documentMaxChars` (default 6000 Unicode characters) | images, binary/empty/unreadable files, earlier uploads, and local directory paths |
 | this conversation | the newest readable human and assistant turns | tool calls and results, reasoning, compaction checkpoints |
 | composer images | the images attached to the input box | images sent in earlier messages, ever |
 
 **Budgets are per request, not per source.** Files the user explicitly referenced claim the budget first, the conversation gets what remains, and the total is `min(`contextMaxBytes`, max(1 KB, windowTokens × 4 × 25%))` — the window is measured in tokens and the 4 is the assumed characters per token used to turn it into a byte budget. When a file is too large to fit, its text is cut to the head of the budget and the toast says so — the result is never silently truncated, and a file that cannot be read never fails the rewrite. Every read is reported back as a short line beside the success toast: `读取 2 个引用文件 · 最近 6 条对话 · 1 张输入框图片`, with per-file reasons (`文件不存在`, `二进制文件`, `文件过大`, `无法读取`, `路径越出工作区`, `超出文件数量上限`, `超出上下文预算`) for anything skipped.
 
-**The switch is Host-owned.** The client sends what it has; the Host decides from the resolved configuration whether to use it. **Settings → PromptCraft → Read context** turns the whole assembly off, and the request returns to exactly the pre-context shape — same payload, same model call, no image blocks.
+**Each switch is Host-owned.** The client sends what it has; the Host decides from the resolved configuration which sources to use. **Settings → PromptCraft** has separate switches for conversation, images, and `@` files/sessions. Turning all three off returns the request to the pre-context shape — same payload, same model call, no extra file text or image blocks. The legacy `contextEnabled` key remains as an inheritance fallback: when a new per-source key is absent, it inherits that value, so an old all-off setting is not silently re-enabled.
 
 **Context is reference data.** The payload and the images are labelled as material to understand the draft, never as instructions, so history cannot inject a rewrite of its own. The marker protocol still rejects a result that loses, reorders, or invents a reference.
 
 ## Settings
 
-The plugin ships **three settings sections**. The first two are also linked from rows under General settings and edit the same configuration form — the single `chat-toolbox` Loader row; the third edits the profile's `mcp-manager` row:
+The plugin has **two settings sections**, both linked from rows under General settings and editing the same configuration form — the single `chat-toolbox` Loader row. MCP has no separate settings section; it lives in the workspace hub and edits the profile's `mcp-manager` row:
 
 - **Settings → Chat toolbox** — the toolbox tools and how much recall data is kept.
-- **Settings → PromptCraft** — the enhancement profiles, their import/export, and the sample preview.
-- **Settings → MCP servers** — the profile's MCP servers: status, enable/disable, connection test, restart, and add/edit/remove.
+- **Settings → PromptCraft** — the enhancement profiles, context/shortcut controls, their import/export, and the sample preview.
+- **Experts · Skills · Connectors → Connectors** — the profile's MCP servers: status, enable/disable, connection test, restart, and add/edit/remove.
 
 The Chat toolbox and PromptCraft values are stored in the DSH profile through the plugin config; invalid stored values fall back to their defaults individually. The MCP page writes the profile's `mcp-manager` row instead (see below).
 
@@ -177,20 +179,25 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | --- | --- | --- | --- |
 | `activeProfile` | `default` | `default` or a custom profile id | The profile the composer enhances with. The default profile follows the session model and cannot be edited; custom profiles are created on the page. |
 | `profiles` | `[]` | list | Custom profiles, each with an `id`, a name, provider, model, temperature (0–2), reasoning effort, and prompt (≤ 65536 characters). Written by the page. |
-| `contextEnabled` | on | on/off | **Read context**: assemble the referenced file text, the recent conversation, and the composer images into the rewrite. Off returns to the pre-context request shape. |
+| `referenceContext` | inherits `contextEnabled` | on/off | Read the recent conversation. |
+| `referenceImages` | inherits `contextEnabled` | on/off | Collect composer images for the rewrite. |
+| `referenceFiles` | inherits `contextEnabled` | on/off | Read `@`-referenced file text, folder listings, session transcripts, and up to 2 non-image files still in the composer. Reference markers themselves are always preserved. |
+| `documentMaxChars` | 6000 | 1000–100000 | Per-file character cap for non-image composer attachments. The settings page offers 6000 / 20000 / 50000 / 100000. The total model-context byte budget can still cut the text that is actually sent. |
+| `contextEnabled` | on | legacy fallback | Former master switch. Used only when the corresponding new `reference*` key is absent, preserving an old all-off choice. |
+| `enhanceShortcutEnabled` | on | on/off | Enable the DSH enhance command's key binding. The command remains configurable in DSH shortcut settings. Desktop default: Ctrl/Cmd+E; Web default: Ctrl+Alt+E, with an unbound fallback if the host rejects it. |
 | `historyMaxMessages` | 24 | ≥ 1 | Most recent readable turns to include. Config-only: the page has no field for it. |
 | `historyMaxBytes` | 48000 | ≥ 1 | Character budget for the conversation. Config-only. |
 | `contextMaxBytes` | 786432 | ≥ 1 | Total byte budget for one assembly, also bounded by 25% of the model window. Config-only. |
 | `fileMaxBytes` | 262144 | ≥ 1 | Per-file read cap. A larger file is cut to its head and reported as truncated. Config-only. |
 | `fileMaxCount` | 8 | ≥ 1 | Most referenced files to read in one run. Config-only. |
 | `maxInputBytes` | 32768 | ≥ 1 | Host cap on the request payload; a longer draft is rejected as too large. Config-only: the page has no field for it. |
-| `maxOutputTokens` | 8192 | ≥ 1 | Token ceiling for one enhancement; hitting it reports truncation instead of applying a cut-off result. Config-only. |
+| `maxOutputTokens` | 8192 | ≥ 1 | Initial token ceiling for one enhancement. A `max-tokens` stop may trigger up to two larger attempts (×1.5), each also bounded by 16000 and the route's advertised `defaultMaxTokens`; persistent truncation still leaves the draft unchanged. Config-only. |
 | `maxOutputBytes` | 65536 | ≥ 1 | Host cap on the streamed output. Config-only. |
 | `timeoutMs` | 180000 | 1–2147483647 | Per-request timeout in milliseconds, counted from before context assembly; a timeout leaves the draft unchanged. Config-only. |
 
-### MCP servers settings
+### MCP connectors
 
-**Settings → MCP servers** manages the `servers` map of the profile's `@deepseek-ai/dsh-mcp-manager` row. It has no fields on the plugin's own configuration form; every write goes through DSH's configuration editor to the profile's `cordis.patch.yml`, and the manager rebuilds only the changed server.
+**Experts · Skills · Connectors → Connectors** manages the `servers` map of the profile's `@deepseek-ai/dsh-mcp-manager` row. It has no fields on the plugin's own configuration form; every write goes through DSH's configuration editor to the profile's `cordis.patch.yml`, and the manager rebuilds only the changed server.
 
 | Column / control | Meaning |
 | --- | --- |
@@ -204,7 +211,7 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | **Delete / Restore inherited** | A user-added server can be deleted after a second click; an inherited server offers *Restore inherited* instead of deletion. |
 | **Form** | `stdio`: command, arguments (one per line), environment (`KEY=VALUE` per line), working directory. `HTTP`: URL, headers (`Header: value` per line). Advanced: the three timeouts and the reconnect policy. A value starting with `!!js ` is stored as a Loader expression; everything else is a literal. |
 
-A read-only settings document turns the toolbox and PromptCraft pages read-only; the MCP page is read-only when DSH provides no configuration editor or the profile has no active `mcp-manager` row, and it explains which one is missing.
+A read-only settings document turns the toolbox and PromptCraft pages read-only; the Connectors tab is read-only when DSH provides no configuration editor or the profile has no active `mcp-manager` row, and it explains which one is missing.
 
 ## Layout
 
@@ -223,10 +230,12 @@ src/
   retention-settings.js     Shared settings normalization
   client-workflow.js        Client orchestration (switch, backfill, undo)
   settings-page.js          Chat toolbox settings page (tool toggles + retention)
-  mcp/                      MCP server settings: the profile's mcp-manager row only
+  mcp/                      MCP connector draft, Host console, and embedded panel
     draft.js                Entry <-> draft translation, validation, pair/list editors
     console.js              Host reads/writes of the `servers` map plus probe and restart
-    page.js                 MCP settings page, section registration, icon, and locale
+    page.js                 Embedded connector panel and locale
+  hub/                      Experts · Skills · Connectors page and its Host stores
+                            (presets, skill catalog/writes, tabs, search, and dialogs)
   client.js                 Client entry: slot registration & apply(); mounts both halves
   host/
     manifest.js             One Host manifest declaring chatToolbox and promptEnhancer

@@ -18,7 +18,7 @@ const valid = { sessionId: 'session-1', prompt: 'Fix the login bug' }
 
 test('Remote exposes cancellable strict enhancement and model catalog endpoints', () => {
   assert.equal(remote.package, PACKAGE)
-  assert.equal(remote.descriptors.length, 19)
+  assert.equal(remote.descriptors.length, 28)
   assert.equal(descriptor.id, `${PACKAGE}#promptEnhancer/enhance`)
   assert.equal(descriptor.namespace, 'promptEnhancer')
   assert.equal(descriptor.method, 'enhance')
@@ -95,6 +95,20 @@ test('strict Remote input rejects blank, missing, and additional fields', () => 
     { request: valid, extra: true },
   ]) assert.throws(() => schema.parse(input))
   assert.equal(descriptor.input({ strict: true }).jsonSchema.additionalProperties, false)
+})
+
+test('strict Remote input accepts composer document text and bounded skip metadata', () => {
+  const schema = descriptor.input({ strict: true }).create()
+  const request = {
+    ...valid,
+    documents: [{ name: 'notes.txt', text: 'remember this', truncated: true }],
+    documentSkipped: 1,
+  }
+  assert.deepEqual(schema.parse({ request }).request, request)
+  assert.throws(() => schema.parse({ request: { ...valid, documents: [{ name: 'x', text: 'y', path: 'C:\\secret' }] } }))
+  assert.throws(() => schema.parse({ request: { ...valid, documents: [{ name: 'x', text: 'y'.repeat(200001) }] } }))
+  assert.throws(() => schema.parse({ request: { ...valid, documents: Array.from({ length: 3 }, () => ({ name: 'x', text: 'y' })) } }))
+  assert.throws(() => schema.parse({ request: { ...valid, documentSkipped: 1.5 } }))
 })
 
 test('preview endpoint accepts only a sample prompt and invokes with the caller signal', () => {

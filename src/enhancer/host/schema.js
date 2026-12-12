@@ -23,10 +23,11 @@ const CustomProfileSchema = z.object({
  * below stays a complete enhancer-only schema: the Host tests build fixture configs
  * with it, and a future split back into a standalone plugin needs no edits.
  *
- * `contextEnabled` is the one switch the user sees. The five numeric fields below
- * it are operational bounds that keep a large file or a long conversation from
- * turning one rewrite into an unbounded request; they are deliberately absent
- * from the settings page and only configurable in the profile file.
+ * `referenceContext`, `referenceImages` and `referenceFiles` are the visible
+ * per-source switches. They stay optional so an absent value inherits the old
+ * `contextEnabled` flag at read time; giving them schema defaults of true would
+ * silently undo a legacy user's all-off choice. The numeric fields are
+ * operational bounds, deliberately absent from the settings page.
  */
 export const configFields = {
   maxInputBytes: z.number().step(1).min(1).default(32768),
@@ -36,6 +37,11 @@ export const configFields = {
   activeProfile: z.string().min(1).default(DEFAULT_PROFILE_ID).volatile(),
   profiles: z.array(CustomProfileSchema).default([]).volatile(),
   contextEnabled: z.boolean().default(true).volatile(),
+  referenceContext: z.boolean().volatile(),
+  referenceImages: z.boolean().volatile(),
+  referenceFiles: z.boolean().volatile(),
+  documentMaxChars: z.number().step(1).min(1000).max(100000).default(6000).volatile(),
+  enhanceShortcutEnabled: z.boolean().default(true).volatile(),
   historyMaxMessages: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxMessages),
   historyMaxBytes: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxHistoryBytes),
   contextMaxBytes: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxContextBytes),

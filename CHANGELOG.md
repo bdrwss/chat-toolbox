@@ -1,5 +1,28 @@
 # Changelog
 
+## 4.2.0 (2026-12-12)
+
+### Added
+
+- **PromptCraft gains the upstream rule library and a shared picker.** The default profile keeps the original stable prompt, with `builtin:legacy`, `builtin:intent-first`, and `builtin:workbuddy` available as protected built-in profiles. Switch from the badge beside the sparkle button, its context menu, or the `Ctrl+J` picker; built-ins can be copied into an editable custom profile. The three upstream rule texts retain their MIT notice in the browser bundle. Intent-first's `UNCHANGED` sentinel leaves the original draft untouched instead of inserting it into the composer.
+- **Independent context switches and an enhance shortcut.** Recent conversation, composer images, and file material now have separate switches. An absent new key inherits the legacy `contextEnabled` value, so an old all-off configuration stays off. The enhance command defaults to `Ctrl/Cmd+E` on desktop and `Ctrl+Alt+E` on the web, can be disabled, and follows DSH's own shortcut configuration; while busy it cancels, and when an enhancement can be undone it restores the draft. Shortcut failures degrade independently instead of disabling the button or settings page.
+- **Current-composer documents participate in enhancement.** Up to two non-image draft files (5 MiB each) are read locally; binary, empty, unreadable, and excess files are skipped and counted. Only leaf names and text travel to the Host. `documentMaxChars` sets the per-file read cap (default 6000; settings offers 6000 / 20000 / 50000 / 100000), while the total model-context byte budget can still cut the text actually sent. The Host revalidates every document and applies the live switch and cap.
+- **Truncated enhancement retries with a larger output ceiling.** A real `max-tokens` stop starts up to two fresh prepared calls at roughly 1.5× the previous ceiling, bounded by 16000 tokens and the route's advertised `defaultMaxTokens`. Cancellation and the overall deadline still apply, persistent truncation never writes partial text, and a successful retry reports its attempts and final ceiling.
+- **Experts · Skills · Connectors hub.** A new left-navigation page brings custom expert presets, visible user/session skills, and MCP connectors under one searchable surface. Experts are stored locally and registered as real DSH presets over a readable base composition; skills use DSH's session catalog with a Host-registry fallback and an ownership manifest so only plugin-created skills can be deleted. Details, create/edit forms, and delete confirmations use modal dialogs, with toast feedback, loading placeholders, keyboard tab navigation, and reduced-motion support.
+
+### Changed
+
+- **MCP moves out of a separate Settings section** into the hub's **Connectors** tab. It still reads and writes only the active profile's `@deepseek-ai/dsh-mcp-manager` `servers` map and delegates status, probing, and restart to `ctx.mcpManager`; the embedded page can stay mounted without polling while its tab is inactive.
+- **MCP editing and portability are expanded.** Add/edit forms support stdio and HTTP, automatic unique names, timeout/reconnect validation, `!!js` loader expressions, and common `mcpServers` JSON paste/import plus JSON export. Inherited, overridden, plugin-registered, and cleanup-pending servers remain distinguishable; inherited entries cannot be deleted and offer restore instead.
+- **Settings and shared UI feedback are tightened.** PromptCraft exposes the three context switches, document cap, and enhance shortcut in one preferences card; loading and busy states use shared spinners and skeleton lines, and cards share restrained hover/entry motion. README now describes the two settings sections and the hub entry; the older illustrated guides are explicitly marked as pre-hub for MCP navigation.
+
+### Fixed
+
+- Rule-picker and enhance shortcut registration can no longer take down the entire PromptCraft surface when the host rejects a binding or does not expose a service.
+- Document and context notes now report actual retained character counts after both the per-file cap and the total UTF-8 budget, and empty context reports leave the success toast unchanged.
+- MCP expression-valued arguments, environment entries, headers, and URLs survive an edit instead of being flattened into strings; unknown transport values are preserved. JSON and form writes continue to validate names, transports, timers, and duplicate servers before touching the profile.
+- Regression coverage now includes hostile shortcut contexts, legacy configuration inheritance, document limits and path stripping, truncation retry ceilings, expert/skill ownership and path containment, hub tab behavior, and Remote zod/JSON-Schema parity.
+
 ## 4.1.0 (2026-12-10)
 
 ### Added

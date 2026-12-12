@@ -257,15 +257,25 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   markRemote(instance, 'mcpProbeServer')
   markRemote(instance, 'mcpRestartServer')
   markRemote(instance, 'purgeResidues')
+  markRemote(instance, 'hubStatus')
+  markRemote(instance, 'expertsOverview')
+  markRemote(instance, 'expertsRead')
+  markRemote(instance, 'expertsSave')
+  markRemote(instance, 'expertsRemove')
+  markRemote(instance, 'skillsOverview')
+  markRemote(instance, 'skillsRead')
+  markRemote(instance, 'skillsSave')
+  markRemote(instance, 'skillsRemove')
 
   const descriptor = ChatToolboxService.prototype['@deepseek-ai/dsh-typert-protocol/remote-methods']
   assert.equal(descriptor.version, 1)
   assert.deepEqual(
     descriptor.methods.map(m => m.method).sort(),
     [
-      'archiveChild', 'finalizeArchive', 'mcpOverview', 'mcpProbeServer', 'mcpRemoveServer', 'mcpRestartServer',
-      'mcpSaveServer', 'mcpStatuses', 'purgeResidues', 'recall', 'saveSlashOverrides', 'scanSlash', 'translateChat', 'translateSlash',
-      'uiOptions', 'undoRecall',
+      'archiveChild', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus', 'mcpOverview',
+      'mcpProbeServer', 'mcpRemoveServer', 'mcpRestartServer', 'mcpSaveServer', 'mcpStatuses', 'purgeResidues', 'recall',
+      'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
+      'translateSlash', 'uiOptions', 'undoRecall',
     ],
   )
 
@@ -274,12 +284,17 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 19)
+  assert.equal(manifest.invocations.length, 28)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
       'chatToolbox/archiveChild',
+      'chatToolbox/expertsOverview',
+      'chatToolbox/expertsRead',
+      'chatToolbox/expertsRemove',
+      'chatToolbox/expertsSave',
       'chatToolbox/finalizeArchive',
+      'chatToolbox/hubStatus',
       'chatToolbox/mcpOverview',
       'chatToolbox/mcpProbeServer',
       'chatToolbox/mcpRemoveServer',
@@ -290,6 +305,10 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
       'chatToolbox/recall',
       'chatToolbox/saveSlashOverrides',
       'chatToolbox/scanSlash',
+      'chatToolbox/skillsOverview',
+      'chatToolbox/skillsRead',
+      'chatToolbox/skillsRemove',
+      'chatToolbox/skillsSave',
       'chatToolbox/translateChat',
       'chatToolbox/translateSlash',
       'chatToolbox/uiOptions',
@@ -939,7 +958,7 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 19), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 28), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

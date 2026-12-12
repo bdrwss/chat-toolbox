@@ -4,6 +4,10 @@ import {
   enhancementBlockReason, enhancementErrorKey, hasDraftText, restoreOriginalDraft,
 } from '../../workflow.js'
 import { describeContextNotes } from './notes.js'
+import { preferenceEnabled } from '../settings/preferences.js'
+import { DOCUMENT_LIMITS } from '../../documents.js'
+import { createRulePickerController, currentRuleSelection, useRulePicker } from './rule-picker.js'
+import { RulePicker } from './rule-picker-view.js'
 import { SpinnerIcon, SparkleIcon, UndoIcon } from '../icons.js'
 import { Styles } from '../styles.js'
 import { Tooltip } from './tooltip.js'
@@ -27,9 +31,22 @@ function runMatchesCurrentInput(run, current) {
 function collectRequestAttachments(input, profileSnapshot, collectImages, signal) {
   const ids = input.attachmentIds
   if (!Array.isArray(ids) || ids.length === 0) return []
-  if (profileSnapshot.value?.contextEnabled === false) return []
+  if (!preferenceEnabled(profileSnapshot.value, 'images')) return []
   if (typeof collectImages !== 'function') return []
   return collectImages(ids, signal)
+}
+
+/**
+ * Non-image chips in the same draft. The @-reference switch also owns these:
+ * both are file material, and one toggle must be enough to keep them out.
+ */
+function collectRequestDocuments(input, profileSnapshot, collectDocuments, signal) {
+  const ids = input.attachmentIds
+  const empty = { documents: [], skipped: 0 }
+  if (!Array.isArray(ids) || ids.length === 0) return empty
+  if (!preferenceEnabled(profileSnapshot.value, 'files')) return empty
+  if (typeof collectDocuments !== 'function') return empty
+  return collectDocuments(ids, signal, profileSnapshot.value?.documentMaxChars)
 }
 
 /**
@@ -38,7 +55,7 @@ function collectRequestAttachments(input, profileSnapshot, collectImages, signal
  * right-click deep link into profile settings, success/error toasts, and the
  * composer images that ride the request for context.
  */
-export function EnhancePromptButton({ sessionId, useSession, useInput, inputActions, enhance, profileForm, useContextMenu, t, collectImages }) {
+export function EnhancePromptButton({ sessionId, useSession, useInput, inputActions, enhance, profileForm, useContextMenu, t, collectImages, collectDocuments, rulePicker, enhanceShortcut }) {
   const input = useInput(state => state)
   const profileSnapshot = useSyncExternalStore(
     listener => profileForm.subscribe(listener),
@@ -49,6 +66,10 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
   const profileId = typeof profileSnapshot.value?.activeProfile === 'string' && profileSnapshot.value.activeProfile !== ''
     ? profileSnapshot.value.activeProfile
     : undefined
+  const localRulePicker = useRef(null)
+  if (rulePicker === undefined && localRulePicker.current === null) localRulePicker.current = createRulePickerController()
+  const picker = rulePicker ?? localRulePicker.current
+  useRulePicker(picker)
   const { getTriggerProps } = useContextMenu()
   // The sparkle has nothing to enhance while the draft has no text; keep it out of the composer row.
   const visible = hasDraftText(input)
@@ -60,10 +81,55 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
   const [tooltip, setTooltip] = useState(null)
   const runRef = useRef(null)
   const buttonRef = useRef(null)
+  const ownerAnchorRef = useRef(null)
   const latest = useRef(null)
   const tooltipId = useId()
   const tooltipTimer = useRef(null)
-  latest.current = { input, inputActions, sessionId, removed, profileId }
+  latest.current = { input, inputActions, sessionId, removed, profileId, visible, busy }
+
+  useEffect(() => picker.registerOwner(sessionId, () => {
+    if (removed) return false
+    const node = ownerAnchorRef.current
+    if (node !== null && typeof node.getBoundingClientRect === 'function') {
+      const rect = node.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0
+    }
+    return true
+  }), [picker, sessionId, removed])
+
+  const shortcutEnabled = profileSnapshot.value?.enhanceShortcutEnabled !== false
+  const shortcutStateRef = useRef({})
+  const shortcutActionsRef = useRef(null)
+  shortcutActionsRef.current = {
+    cancel: () => cancelEnhancement(),
+    undo: () => undoEnhancement(),
+    enhance: () => void runEnhancement(),
+  }
+  useEffect(() => {
+    if (enhanceShortcut === undefined) return undefined
+    return enhanceShortcut.register(sessionId, {
+      available() {
+        const state = shortcutStateRef.current
+        if (state.removed || !state.shortcutEnabled) return false
+        const node = ownerAnchorRef.current
+        if (node !== null && typeof node.getBoundingClientRect === 'function') {
+          const rect = node.getBoundingClientRect()
+          if (rect.width <= 0 || rect.height <= 0) return false
+        }
+        return state.busy || (state.visible && enhancementBlockReason(state.input, state.removed) === null)
+      },
+      trigger() {
+        const state = shortcutStateRef.current
+        if (state.busy) shortcutActionsRef.current.cancel()
+        else if (state.undoAvailable) shortcutActionsRef.current.undo()
+        else shortcutActionsRef.current.enhance()
+      },
+    })
+  }, [enhanceShortcut, sessionId])
+
+  const ruleSelection = currentRuleSelection(profileSnapshot.value, t)
+  const pickerState = picker.getSnapshot()
+  const ruleOpen = pickerState.open && pickerState.owner === sessionId
 
   const closeToast = useCallback(() => {
     setToast(null)
@@ -115,6 +181,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
 
   const reason = busy ? null : enhancementBlockReason(input, removed)
   const undoAvailable = !busy && canUndoEnhancement(undoState, input, sessionId, removed)
+  shortcutStateRef.current = { busy, visible, input, removed, shortcutEnabled, undoAvailable }
   const label = busy ? t('cancel') : undoAvailable ? t('undo') : reason === null ? t('enhance') : t(reason)
   const unavailable = !busy && !undoAvailable && reason !== null
 
@@ -149,6 +216,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
       // Composer images ride the request so the model can see them; the switch
       // is decided by the Host, so an unknown setting still sends what exists.
       const attachments = await collectRequestAttachments(input, profileSnapshot, collectImages, controller.signal)
+      const draftDocuments = await collectRequestDocuments(input, profileSnapshot, collectDocuments, controller.signal)
       if (runRef.current !== run) return
       const current = latest.current
       if (!runMatchesCurrentInput(run, current)) {
@@ -164,6 +232,10 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
         ...(run.command === undefined ? {} : { command: { name: run.command.name } }),
         ...(run.requestReferences.length === 0 ? {} : { references: run.requestReferences }),
         ...(attachments.length === 0 ? {} : { attachments }),
+        ...(draftDocuments.documents.length === 0 ? {} : { documents: draftDocuments.documents }),
+        ...(draftDocuments.skipped > 0 ? {
+          documentSkipped: Math.min(draftDocuments.skipped, DOCUMENT_LIMITS.maxReportedSkips),
+        } : {}),
       }, controller.signal)
       if (runRef.current !== run) return
       const currentResult = latest.current
@@ -176,6 +248,10 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
       }
       if (!result.ok) {
         showError(t(enhancementErrorKey(result.error)))
+        return
+      }
+      if (result.value.text === run.prompt) {
+        showInfo(t('noRewrite'))
         return
       }
       const enhancedSnapshot = createEnhancedSnapshot(run, result.value.text)
@@ -270,6 +346,16 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     + (busy ? ' dsh-pe-button--busy' : '')
     + (undoAvailable ? ' dsh-pe-button--undo' : '')
 
+  const openRulePicker = event => {
+    event?.preventDefault?.()
+    event?.stopPropagation?.()
+    if (busy) return
+    const rect = event?.currentTarget?.getBoundingClientRect?.()
+    picker.toggle(sessionId, rect === undefined ? null : {
+      left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+    })
+  }
+
   const button = visible
     ? h('button', {
       ...contextMenuProps,
@@ -297,8 +383,31 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
 
   return h(React.Fragment, null,
     h(Styles),
-    button,
+    h('span', {
+      ref: ownerAnchorRef,
+      className: 'dsh-pe-owner-anchor',
+      'data-session-id': sessionId,
+      'aria-hidden': true,
+    }),
+    visible ? h('span', { className: 'dsh-pe-control' },
+      button,
+      h('button', {
+        ...contextMenuProps,
+        type: 'button',
+        className: 'dsh-pe-rule-trigger' + (ruleOpen ? ' is-open' : ''),
+        'data-dsh-pe-rule-trigger': 'true',
+        'aria-label': t('switchRules'),
+        'aria-haspopup': 'listbox',
+        'aria-expanded': ruleOpen,
+        title: ruleSelection.current?.name ?? t('switchRules'),
+        disabled: busy,
+        onClick: openRulePicker,
+      }, ruleSelection.current?.badge ?? '?')) : null,
     visible ? h(Tooltip, { label, position: tooltip, id: tooltipId }) : null,
+    h(RulePicker, { controller: picker, form: profileForm, sessionId, t }),
+    pickerState.shortcutConflict
+      ? h('span', { className: 'dsh-pe-sr-only', role: 'status' }, t('shortcutConflict'))
+      : null,
     h(Toast, {
       toast: toast?.sessionId === sessionId ? toast : null,
       paused: toastPaused,

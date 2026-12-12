@@ -3,7 +3,7 @@ import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protoc
 import { buildUserInstruction, resolveEnhancementProfile, SYSTEM_PROMPT } from './profiles.js'
 import { readProfileConfig } from './compat.js'
 import { validateEnhancedStructure } from './workflow.js'
-import { assembleContext, contextEnabled, isEmptyNotes } from './host/context.js'
+import { assembleContext, contextEnabled, emptyContextNotes, isEmptyNotes } from './host/context.js'
 import { failure, UNAVAILABLE_CODES } from './host/errors.js'
 import { ConfigSchema } from './host/schema.js'
 import { collectEnhancedText, normalizeEnhancedText } from './host/stream.js'
@@ -13,6 +13,11 @@ import { createHostManifest, PACKAGE } from '../host/manifest.js'
 
 /** Synthetic Session identity for settings-page previews (never persisted). */
 const PREVIEW_SESSION_ID = 'settings-preview'
+
+/** Automatic output-cap expansion after a `max-tokens` terminal state. */
+const MAX_TRUNCATION_RETRIES = 2
+const MAX_OUTPUT_TOKENS_CEILING = 16000
+const OUTPUT_TOKEN_GROWTH = 1.5
 
 // Compatibility surface used by the Host test-suite and external consumers.
 export { collectEnhancedText, normalizeEnhancedText }
@@ -117,6 +122,8 @@ export class PromptEnhancerService extends TypertRemoteService {
     return await this.rewrite(payload, profile, request.sessionId, callerSignal, {
       references: request.references,
       images: request.attachments,
+      documents: request.documents,
+      documentSkipped: request.documentSkipped,
     })
   }
 
@@ -173,6 +180,8 @@ export class PromptEnhancerService extends TypertRemoteService {
         sessionId,
         references: material.references,
         images: material.images,
+        documents: material.documents,
+        documentSkipped: material.documentSkipped,
         config: this.config,
         route: profile.route,
         signal,
@@ -186,7 +195,7 @@ export class PromptEnhancerService extends TypertRemoteService {
       return {
         context: undefined,
         images: [],
-        notes: { historyMessages: 0, files: [], images: { read: 0, skipped: 0 }, failed: true },
+        notes: { ...emptyContextNotes(), failed: true },
       }
     }
   }
@@ -208,14 +217,19 @@ export class PromptEnhancerService extends TypertRemoteService {
     // below the channel's own identity and the model may execute the draft
     // instead of rewriting it. Sending the instruction inside the user turn
     // keeps it adjacent to the payload on every wire.
-    const invoke = async (options) => {
+    const invoke = async (options, maxTokens = this.config.maxOutputTokens) => {
       signal.throwIfAborted()
       const call = await this.ctx.llm.prepareCall({
         provider: route.provider,
         model: route.model,
-        maxTokens: this.config.maxOutputTokens,
+        maxTokens,
         ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       }, signal, (controls, model) => {
+        // `defaultMaxTokens` is the adapter's advertised output ceiling for this
+        // exact route. Absent means unknown, not unlimited.
+        if (Number.isSafeInteger(model?.defaultMaxTokens) && model.defaultMaxTokens > 0) {
+          advertisedOutputCap = model.defaultMaxTokens
+        }
         if (!profile.useLeastReasoning) {
           return profile.reasoningEffort === undefined ? controls : { ...controls, reasoningEffort: profile.reasoningEffort }
         }
@@ -237,19 +251,60 @@ export class PromptEnhancerService extends TypertRemoteService {
         signal,
       }), { maxOutputBytes: this.config.maxOutputBytes, signal, originalPrompt: payload.prompt })
     }
+    /**
+     * Retry only a real token-limit stop. A new prepared call is mandatory:
+     * DSH one-shot handles cannot be dispatched twice or have controls changed
+     * after preparation. The model's advertised default cap is a ceiling, not
+     * a target, so a route whose adapter advertises 8192 is not pushed past it.
+     */
+    let outputTokens = this.config.maxOutputTokens
+    let advertisedOutputCap
+    let expansions = 0
+    const invokeWithExpansion = async (options) => {
+      for (;;) {
+        try {
+          return await invoke(options, outputTokens)
+        } catch (error) {
+          if (!(error instanceof RemoteError) || error.code !== 'promptEnhancer/truncated') throw error
+          const modelCap = advertisedOutputCap
+          const ceiling = Math.min(MAX_OUTPUT_TOKENS_CEILING, modelCap ?? MAX_OUTPUT_TOKENS_CEILING)
+          const next = Math.min(ceiling, Math.max(outputTokens + 1, Math.floor(outputTokens * OUTPUT_TOKEN_GROWTH)))
+          if (expansions >= MAX_TRUNCATION_RETRIES || next <= outputTokens) throw error
+          outputTokens = next
+          expansions += 1
+          this.ctx.logger?.warn?.('prompt-enhancer: output truncated; retrying with maxTokens=%s', next)
+        }
+      }
+    }
     try {
       const assembled = await this.readContext(material, profile, sessionId, signal)
       const modelPayload = assembled.context === undefined ? payload : { ...payload, context: assembled.context }
       const instruction = buildUserInstruction(profile, modelPayload, {
         hasImages: assembled.images.length > 0,
       })
-      let text = await invoke({ instruction, userText: JSON.stringify(modelPayload), images: assembled.images })
+      const resultNotes = () => {
+        if (expansions === 0) return assembled.notes
+        return {
+          ...(assembled.notes ?? emptyContextNotes()),
+          expanded: { retries: expansions, maxTokens: outputTokens },
+        }
+      }
+      let text = await invokeWithExpansion({ instruction, userText: JSON.stringify(modelPayload), images: assembled.images })
+      // The intent-first playbook asks for this sentinel on an already-clear
+      // draft. It is an outcome, not replacement text; never write "UNCHANGED"
+      // into the composer (and do not demand markers from a bare sentinel).
+      if (/^UNCHANGED$/u.test(text.trim())) {
+        return {
+          text: payload.prompt,
+          ...(resultNotes() === undefined ? {} : { notes: resultNotes() }),
+        }
+      }
       const validation = validateEnhancedStructure(payload, text)
       if (!validation.ok) {
         this.ctx.logger?.warn?.('prompt-enhancer: output failed structure check (%s); attempting one repair pass', validation.reason)
         // A repair fixes the marker protocol, which only the draft describes.
         const repairPayload = draftOnlyPayload(modelPayload)
-        text = await invoke({
+        text = await invokeWithExpansion({
           instruction: buildUserInstruction(profile, repairPayload),
           userText: buildRepairPayload(repairPayload, text, validation),
           images: [],
@@ -261,9 +316,10 @@ export class PromptEnhancerService extends TypertRemoteService {
         }
       }
       signal.throwIfAborted()
+      const notes = resultNotes()
       return {
         text,
-        ...(assembled.notes === undefined ? {} : { notes: assembled.notes }),
+        ...(notes === undefined ? {} : { notes }),
       }
     } catch (error) {
       if (callerSignal.aborted || this.lifetime.signal.aborted) throw error

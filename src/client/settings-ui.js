@@ -141,6 +141,19 @@ export function Notice({ kind = 'status', children }) {
   }, children)
 }
 
+/** A small rotating ring that marks a request in flight beside its label. */
+export function Spinner() {
+  return h('span', { className: 'dsh-ct-spinner', 'aria-hidden': true })
+}
+
+/** Three placeholder lines for one card whose content has not loaded yet. */
+export function SkeletonLines() {
+  return h(React.Fragment, null,
+    h('span', { className: 'dsh-ct-skeleton-line dsh-ct-skeleton-title' }),
+    h('span', { className: 'dsh-ct-skeleton-line' }),
+    h('span', { className: 'dsh-ct-skeleton-line dsh-ct-skeleton-short' }))
+}
+
 export const SETTINGS_STYLES = `
 /* ---------- General settings row (unchanged behavior) ---------- */
 .dsh-mr-settings-row{display:flex;flex-direction:column;width:100%;border-bottom:.5px solid var(--dsw-alias-border-l2)}
@@ -243,7 +256,7 @@ export const SETTINGS_STYLES = `
    stylesheets overwriting each other's height/wrap when both are mounted. */
 .dsh-mr-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .dsh-mr-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:10px;margin-top:10px;border-top:.5px solid var(--dsw-alias-border-l2)}
-.dsh-mr-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:background-color .16s ease,border-color .16s ease,opacity .16s ease}
+.dsh-mr-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:background-color .16s ease,border-color .16s ease,opacity .16s ease}
 .dsh-mr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
 .dsh-mr-btn:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:2px}
 .dsh-mr-btn:disabled{opacity:.5;cursor:default}
@@ -259,6 +272,23 @@ export const SETTINGS_STYLES = `
 .dsh-mr-footer-status-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
 .dsh-mr-footer-status-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 78%,var(--dsw-alias-label-primary,#111827))}
 .dsh-mr-footer-actions{display:flex;align-items:center;gap:8px}
+
+/* ---------- In-flight ring and loading placeholders ---------- */
+.dsh-ct-spinner{flex:none;display:inline-block;width:12px;height:12px;border:1.5px solid color-mix(in srgb,currentColor 25%,transparent);border-top-color:currentColor;border-radius:50%;animation:dsh-ct-spin .7s linear infinite}
+.dsh-ct-skeleton{pointer-events:none}
+.dsh-ct-skeleton-line{display:block;height:10px;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);animation:dsh-ct-shimmer 1.2s ease-in-out infinite}
+.dsh-ct-skeleton-line+.dsh-ct-skeleton-line{margin-top:8px}
+.dsh-ct-skeleton-title{width:45%;height:12px}
+.dsh-ct-skeleton-short{width:60%}
+@keyframes dsh-ct-spin{to{transform:rotate(360deg)}}
+@keyframes dsh-ct-shimmer{0%,100%{opacity:.55}50%{opacity:1}}
+
+/* ---------- Cards that respond to the pointer ---------- */
+/* One behaviour for every card of the plugin: it rises in when it mounts and
+   lifts slightly under the pointer. */
+.dsh-ct-card{transition:border-color .16s ease,box-shadow .16s ease,transform .16s ease;animation:dsh-ct-card-in .2s ease-out backwards}
+.dsh-ct-card:hover{border-color:color-mix(in srgb,var(--dsw-alias-link,#2563eb) 35%,var(--dsw-alias-border-l2));box-shadow:0 2px 10px color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);transform:translateY(-1px)}
+@keyframes dsh-ct-card-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
 /* ---------- Narrow settings panel ---------- */
 /* The shell keeps its 24px options padding when a desktop titlebar keeps the
@@ -286,5 +316,8 @@ export const SETTINGS_STYLES = `
 }
 @media(prefers-reduced-motion:reduce){
   .dsh-mr-tab,.dsh-mr-switch-track,.dsh-mr-switch-track::after,.dsh-mr-details-chevron,.dsh-mr-about-chevron,.dsh-mr-segment-option span{transition:none}
+  .dsh-ct-spinner,.dsh-ct-skeleton-line,.dsh-ct-card{animation:none}
+  .dsh-ct-card{transition:none}
+  .dsh-ct-card:hover{transform:none}
 }
 `

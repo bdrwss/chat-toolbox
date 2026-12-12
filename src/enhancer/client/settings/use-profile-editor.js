@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createCustomProfile, DEFAULT_PROFILE_ID } from '../../profiles.js'
+import { createCustomProfile, DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { useConfig } from './hooks.js'
 import { useModelCatalog } from './models.js'
 import {
-  isExactProfileMatch, nextProfileId, nextProfileName,
-  sameDraft, validateDraft,
+  activeBuiltinRule, activeCustomProfile, builtinRuleName, isExactProfileMatch, nextProfileId, nextProfileName,
+  sameDraft, uniqueProfileName, validateDraft,
 } from './helpers.js'
 import {
   exportFilename, importErrorMessage, mergeImportedProfiles, parseProfilesFile, serializeProfiles,
@@ -27,8 +27,9 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
   const value = snapshot.value
   const active = value?.activeProfile ?? DEFAULT_PROFILE_ID
   const profiles = value?.profiles ?? EMPTY_PROFILES
-  const activeProfile = active === DEFAULT_PROFILE_ID ? undefined : profiles.find(profile => profile.id === active)
-  const activeExists = active === DEFAULT_PROFILE_ID || activeProfile !== undefined
+  const activeProfile = activeCustomProfile(profiles, active)
+  const activeBuiltin = activeBuiltinRule(profiles, active)
+  const activeExists = activeProfile !== undefined || activeBuiltin !== undefined
   const [navVersion, setNavVersion] = useState(() => navigation?.request ?? 0)
   const [draftState, setDraftState] = useState(() => ({
     drafts: { ...(draftStore?.drafts ?? {}) },
@@ -98,8 +99,8 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
 
   const draft = isCreating
     ? pendingProfile
-    : (active === DEFAULT_PROFILE_ID || !activeExists ? undefined : draftState.drafts[active] ?? activeProfile)
-  const dirty = !isCreating && active !== DEFAULT_PROFILE_ID && activeExists && draftState.dirty.has(active)
+    : (activeProfile === undefined ? undefined : draftState.drafts[active] ?? activeProfile)
+  const dirty = !isCreating && activeProfile !== undefined && draftState.dirty.has(active)
   const writable = snapshot.writable === true && snapshot.status === 'ready'
   const validation = draft === undefined ? null : validateDraft(draft, t, profiles, isCreating ? null : draft.id)
 
@@ -164,7 +165,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       return
     }
     if (nextId === active || !writable) return
-    if (nextId !== DEFAULT_PROFILE_ID && !profiles.some(profile => profile.id === nextId)) return
+    if (activeCustomProfile(profiles, nextId) === undefined && findBuiltinRule(nextId) === undefined) return
     const accepted = await write(
       [{ op: 'set', path: ['activeProfile'], value: nextId }],
       t('activeSaved'),
@@ -242,8 +243,20 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
     }
   }
 
+  const startCustomDraft = profile => {
+    setPendingProfile(profile)
+    setDetailsOpen(true)
+    setConfirmDelete(undefined)
+    setPromptOpen(false)
+    setError(undefined)
+    setNotice(undefined)
+  }
+
+  const canCreateProfile = () => !busy && writable && !isCreating
+    && models.status === 'ready' && models.routes.length > 0
+
   const addProfile = () => {
-    if (busy || !writable || isCreating || models.status !== 'ready' || models.routes.length === 0) return
+    if (!canCreateProfile()) return
     const id = nextProfileId(profiles)
     let profile
     try {
@@ -253,12 +266,25 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       setError(t('modelsEmpty'))
       return
     }
-    setPendingProfile(profile)
-    setDetailsOpen(true)
-    setConfirmDelete(undefined)
-    setPromptOpen(false)
-    setError(undefined)
-    setNotice(undefined)
+    startCustomDraft(profile)
+  }
+
+  /** Copy a built-in rule's text into a normal editable, model-bound profile. */
+  const duplicateBuiltin = () => {
+    if (!canCreateProfile() || activeBuiltin === undefined) return
+    // Default can be copied too, giving it a fixed model and editable text.
+    const id = nextProfileId(profiles)
+    const name = uniqueProfileName(profiles, `${builtinRuleName(activeBuiltin, t)} ${t('copySuffix')}`)
+    let profile
+    try {
+      profile = createCustomProfile(models.routes, profiles, id, name)
+    } catch {
+      setNotice(undefined)
+      setError(t('modelsEmpty'))
+      return
+    }
+    profile.prompt = activeBuiltin.prompt
+    startCustomDraft(profile)
   }
 
   /** Payload for the export button, or undefined when there is nothing to export. */
@@ -387,6 +413,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
     active,
     profiles,
     activeProfile,
+    activeBuiltin,
     activeExists,
     models,
     loadModels,
@@ -416,6 +443,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       selectProfile,
       save,
       addProfile,
+      duplicateBuiltin,
       discard,
       requestDelete,
       toggleDetails,

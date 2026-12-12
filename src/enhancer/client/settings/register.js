@@ -1,7 +1,7 @@
 import { openPromptConfiguration, openSettingsSection, SETTINGS_SECTION_ID } from '../../settings-navigation.js'
 import { missingClientCapabilities } from '../../compat.js'
 import { createProfileDraftStore } from './draft-store.js'
-import { extractProfileId, readActiveProfileId } from './helpers.js'
+import { extractProfileId, readActiveProfileId, ruleProfileOptions } from './helpers.js'
 import { ProfileSettingsPage } from './page.js'
 import { PromptSettingsRow } from './row.js'
 import { SettingsSectionIcon } from './components.js'
@@ -56,7 +56,7 @@ export function registerPromptSettings(ctx, { form, navigation, listModels, prev
 }
 
 /** Register the sparkle button's right-click "configure prompt" menu. */
-export function registerPromptContextMenu(ctx, { form, navigation }) {
+export function registerPromptContextMenu(ctx, { form, navigation, rulePicker }) {
   if (typeof ctx.contextMenus?.register !== 'function') return
   const t = ctx.locale.bind(NS)
   try {
@@ -66,9 +66,33 @@ export function registerPromptContextMenu(ctx, { form, navigation }) {
       order: 20,
       resolve(target) {
         const explicitId = extractProfileId(target)
-        return [{
+        const value = form.getSnapshot?.()?.value
+        const profiles = Array.isArray(value?.profiles) ? value.profiles : []
+        const active = value?.activeProfile ?? readActiveProfileId(form)
+        const options = ruleProfileOptions(profiles, t)
+        const switchRules = {
+          id: 'switch-rules',
+          label: t('switchRules'),
+          children: options.map(option => ({
+            id: `rule-${option.id}`,
+            label: `${option.id === active ? '✓ ' : ''}${option.name}`,
+            disabled: option.id === active || rulePicker?.getSnapshot?.().busy === true,
+            failureLabel: t('activateFailed'),
+            run: async () => {
+              if (rulePicker !== undefined) {
+                const accepted = await rulePicker.select(form, option.id)
+                if (!accepted) throw new Error(t('activateFailed'))
+                return
+              }
+              const accepted = await form.mutate([{ op: 'set', path: ['activeProfile'], value: option.id }])
+              if (!accepted) throw new Error(t('activateFailed'))
+            },
+          })),
+        }
+        return [switchRules, {
           id: 'configure-prompt',
           label: t('configurePrompt'),
+          separatorBefore: true,
           failureLabel: t('openFailed'),
           run: async () => {
             const opened = await openPromptConfiguration(ctx, navigation, explicitId ?? readActiveProfileId(form))

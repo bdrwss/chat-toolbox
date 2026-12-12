@@ -149,7 +149,13 @@ test('panel header merges profile selection and + button without duplicate statu
   assert.equal(select.props.value, 'custom-1')
   assert.deepEqual(
     select.findAllByType('option').map(opt => [opt.props.value, textOf(opt)]),
-    [['default', t('defaultProfile')], ['custom-1', '001']],
+    [
+      ['default', t('defaultProfile')],
+      ['builtin:legacy', t('legacyProfile')],
+      ['builtin:intent-first', t('intentFirstProfile')],
+      ['builtin:workbuddy', t('workbuddyProfile')],
+      ['custom-1', '001'],
+    ],
   )
   assert.equal(addButton.props['aria-label'], t('addProfile'))
   assert.equal(addButton.props.title, t('addProfile'))
@@ -364,6 +370,41 @@ test('default profile starts collapsed behind the header edit icon and toggles D
   assert.ok(findButtonByLabel(renderer.root, t('details')))
 })
 
+test('a built-in rule is read-only and can be copied into an editable custom draft', async () => {
+  const { renderer, form } = await renderPage({
+    value: { activeProfile: 'builtin:legacy', profiles: [precise] },
+  })
+  assert.equal(findProfileSelect(renderer.root).props.value, 'builtin:legacy')
+  assert.equal(queryButtonByLabel(renderer.root, t('deleteProfile')), null)
+  await openDetails(renderer.root)
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-profile-name' }).length, 0)
+  await act(async () => { findButton(renderer.root, t('showPrompt')).props.onClick() })
+  const promptArea = renderer.root.findByProps({ id: 'dsh-pe-default-prompt' })
+  assert.equal(promptArea.props.readOnly, true)
+  const originalRulePrompt = promptArea.props.value
+  assert.match(originalRulePrompt, /senior prompt engineer/u)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  const duplicate = renderer.root.findByProps({ id: 'dsh-pe-duplicate-builtin' })
+  assert.equal(duplicate.props.disabled, false)
+
+  await act(async () => { duplicate.props.onClick() })
+  const nameInput = renderer.root.findAllByProps({ id: 'dsh-pe-profile-name' })[0]
+  assert.ok(nameInput, `copy did not open an editor; selector=${findProfileSelect(renderer.root).props.value}; alerts=${renderer.root.findAllByProps({ role: 'alert' }).map(textOf).join('|')}; hints=${renderer.root.findAll(node => typeof node.props?.className === 'string' && node.props.className.includes('dsh-pe-notice')).map(textOf).join('|')}`)
+  assert.match(nameInput.props.value, /旧版规则/u)
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-default-prompt' }).length, 0)
+  assert.equal(form.getSnapshot().value.activeProfile, 'builtin:legacy')
+  assert.equal(form.getSnapshot().value.profiles.length, 1)
+  await act(async () => { findButton(renderer.root, t('showPrompt')).props.onClick() })
+  const copiedPrompt = renderer.root.findAllByType('textarea')[0]
+  assert.equal(copiedPrompt.props.readOnly, undefined)
+  assert.match(copiedPrompt.props.value, /senior prompt engineer/u)
+
+  await act(async () => { findButtonByLabel(renderer.root, t('save')).props.onClick() })
+  assert.equal(form.getSnapshot().value.profiles.length, 2)
+  assert.equal(form.getSnapshot().value.activeProfile, 'custom-2')
+  assert.equal(form.getSnapshot().value.profiles[1].prompt, originalRulePrompt)
+})
+
 test('deep link opens the settings page collapsed behind the header edit icon on the active custom profile', async () => {
   const navigation = createSettingsNavigation()
   navigation.request = 1
@@ -539,6 +580,9 @@ test('clicking + opens an unsaved new-profile draft and saves atomically only wh
     select.findAllByType('option').map(opt => [opt.props.value, textOf(opt)]),
     [
       ['default', t('defaultProfile')],
+      ['builtin:legacy', t('legacyProfile')],
+      ['builtin:intent-first', t('intentFirstProfile')],
+      ['builtin:workbuddy', t('workbuddyProfile')],
       ['custom-1', 'Precise'],
       ['__dsh_pe_new_profile__', `${defaultDraftName} · ${t('unsavedNew')}`],
     ],
@@ -857,7 +901,7 @@ test('unsaved drafts survive switching profiles and reopening settings, and save
   assert.ok(textOf(first.renderer.root).includes(t('unsaved')))
   assert.deepEqual(
     findProfileSelect(first.renderer.root).findAllByType('option').map(opt => textOf(opt)),
-    [t('defaultProfile'), 'Precise'],
+    [t('defaultProfile'), t('legacyProfile'), t('intentFirstProfile'), t('workbuddyProfile'), 'Precise'],
   )
 
   // Switch away to default and back to custom-1: draft must remain intact.
@@ -890,7 +934,7 @@ test('unsaved drafts survive switching profiles and reopening settings, and save
   assert.equal(queryButtonByLabel(second.renderer.root, t('discard')), null)
   assert.deepEqual(
     findProfileSelect(second.renderer.root).findAllByType('option').map(opt => textOf(opt)),
-    [t('defaultProfile'), 'Renamed'],
+    [t('defaultProfile'), t('legacyProfile'), t('intentFirstProfile'), t('workbuddyProfile'), 'Renamed'],
   )
 })
 
@@ -1077,20 +1121,22 @@ test('settings registration fills slots and right-click deep-links the current p
   assert.equal(contributions[0].target, 'prompt-enhancer.button')
   // DSH MenuRegistry unwraps target.value before calling resolve(value, signal).
   const unwrappedActions = await contributions[0].resolve({ profileId: 'custom-1' })
-  assert.equal(unwrappedActions[0].label, t('configurePrompt'))
-  unwrappedActions[0].run()
+  assert.equal(unwrappedActions[0].label, t('switchRules'))
+  assert.equal(unwrappedActions[0].children.length, 5)
+  assert.equal(unwrappedActions[1].label, t('configurePrompt'))
+  unwrappedActions[1].run()
   assert.deepEqual(opened, ['prompt-enhancer'])
   assert.equal(navigation.profileId, 'custom-1')
   assert.equal(navigation.request, 1)
 
   // Outer envelope and empty/loading payload also resolve to the active custom profile.
   const wrappedActions = await contributions[0].resolve({ kind: 'prompt-enhancer.button', value: { profileId: 'custom-1' } })
-  wrappedActions[0].run()
+  wrappedActions[1].run()
   assert.equal(navigation.profileId, 'custom-1')
   assert.equal(navigation.request, 2)
 
   const fallbackActions = await contributions[0].resolve({ profileId: undefined })
-  fallbackActions[0].run()
+  fallbackActions[1].run()
   assert.equal(navigation.profileId, 'custom-1')
   assert.equal(navigation.request, 3)
 })
@@ -1113,7 +1159,7 @@ test('right-click on active custom profile 001 shows 001 in top-right selector c
   registerPromptSettings(ctx, { form, navigation, listModels: async () => ({ ok: true, value: { routes } }) })
   registerPromptContextMenu(ctx, { form, navigation })
   const actions = await contributions[0].resolve({ profileId: 'custom-1' })
-  actions[0].run()
+  actions[1].run()
 
   const { renderer } = await renderPage({ form, navigation })
   const select = findProfileSelect(renderer.root)
@@ -1130,7 +1176,7 @@ test('right-click on active custom profile 001 shows 001 in top-right selector c
   await openDetails(renderer.root)
   await act(async () => { findButton(renderer.root, t('showPrompt')).props.onClick() })
   assert.equal(renderer.root.findAll(node => node.type === 'textarea')[0].props.value, 'Custom 001 prompt')
-  await act(async () => { actions[0].run() })
+  await act(async () => { actions[1].run() })
   assert.equal(findProfileSelect(renderer.root).props.value, 'custom-1')
   assert.equal(renderer.root.findAll(node => node.props?.className === 'dsh-pe-editor').length, 0)
   assert.equal(renderer.root.findAll(node => node.type === 'textarea').length, 0)
@@ -1393,35 +1439,63 @@ test('exporting without custom profiles is a no-op', async () => {
   await act(async () => { renderer.unmount() })
 })
 
-test('the context switch reflects, writes, and refuses an unwritable document', async () => {
+test('independent context switches inherit legacy values and write only their own field', async () => {
   const { renderer, form } = await renderPage({
-    value: { activeProfile: 'default', profiles: [], contextEnabled: true },
+    value: { activeProfile: 'default', profiles: [], contextEnabled: false },
   })
-  const toggle = () => renderer.root.findByProps({ id: 'dsh-pe-context-enabled' })
-  assert.equal(toggle().props.checked, true)
-  assert.ok(textOf(renderer.root.findByProps({ id: 'dsh-pe-context-title' })).includes(t('contextToggleTitle')))
-  assert.ok(textOf(renderer.root.findByProps({ id: 'dsh-pe-context-hint' })).includes(t('contextToggleHint')))
+  const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled']
+  for (const id of ids.slice(0, 3)) {
+    assert.equal(renderer.root.findByProps({ id }).props.checked, false)
+  }
+  assert.equal(renderer.root.findByProps({ id: ids[3] }).props.checked, true)
+  const limit = renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' })
+  assert.equal(limit.props.value, 6000)
+  assert.equal(limit.props.disabled, true, 'file references inherit off')
+  assert.ok(textOf(renderer.root.findByProps({ className: 'dsh-pe-document-limit' })).includes(t('documentMaxCharsTitle')))
+  assert.ok(textOf(renderer.root.findByProps({ className: 'dsh-pe-document-limit' })).includes(t('documentMaxCharsHint')))
 
   await act(async () => {
-    toggle().props.onChange({ target: { checked: false } })
+    renderer.root.findByProps({ id: 'dsh-pe-referenceImages' }).props.onChange({ target: { checked: true } })
   })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
-  assert.deepEqual(form.mutations[0], [{ op: 'set', path: ['contextEnabled'], value: false }])
-  assert.equal(toggle().props.checked, false)
+  assert.equal(form.getSnapshot().value.referenceImages, true)
+  assert.deepEqual(form.mutations[0], [{ op: 'set', path: ['referenceImages'], value: true }])
+  assert.equal(form.getSnapshot().value.referenceContext, undefined)
+  assert.equal(form.getSnapshot().value.referenceFiles, undefined)
+
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-enhance-shortcut-enabled' }).props.onChange({ target: { checked: false } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.deepEqual(form.mutations[1], [{ op: 'set', path: ['enhanceShortcutEnabled'], value: false }])
+
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-referenceFiles' }).props.onChange({ target: { checked: true } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.equal(renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.disabled, false)
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.onChange({ target: { value: '20000' } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.equal(form.getSnapshot().value.documentMaxChars, 20000)
+  assert.deepEqual(form.mutations.at(-1), [{ op: 'set', path: ['documentMaxChars'], value: 20000 }])
 
   const readOnly = await renderPage({
     value: { activeProfile: 'default', profiles: [], contextEnabled: true },
     form: createForm({ activeProfile: 'default', profiles: [], contextEnabled: true }, { writable: false }),
   })
-  assert.equal(readOnly.renderer.root.findByProps({ id: 'dsh-pe-context-enabled' }).props.disabled, true)
+  for (const id of ids) assert.equal(readOnly.renderer.root.findByProps({ id }).props.disabled, true)
+  assert.equal(readOnly.renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.disabled, true)
 })
 
-test('the context switch is absent until the configuration form has loaded', async () => {
+test('preferences are absent until the configuration form has loaded', async () => {
   const { renderer } = await renderPage({
     value: { activeProfile: 'default', profiles: [] },
     form: createForm({ activeProfile: 'default', profiles: [] }, { status: 'loading' }),
   })
-  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-context-enabled' }).length, 0)
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-referenceContext' }).length, 0)
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-enhance-shortcut-enabled' }).length, 0)
 })
 
 test('the General settings row shows loading and reports open failures', async () => {

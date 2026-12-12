@@ -198,6 +198,20 @@ test('config readers unwrap volatile handles and fall back per field', () => {
   assert.equal(contextEnabled(undefined), true)
   assert.equal(contextEnabled({ contextEnabled: true }), true)
   assert.equal(contextEnabled({ contextEnabled: live(false) }), false)
+  assert.equal(contextEnabled({ contextEnabled: false, referenceImages: true }), true)
+})
+
+test('per-source switches inherit legacy contextEnabled and can override it individually', async () => {
+  const { contextSwitchEnabled } = await import('../../src/enhancer/host/context.js')
+  for (const source of ['history', 'files', 'images']) {
+    assert.equal(contextSwitchEnabled(undefined, source), true)
+    assert.equal(contextSwitchEnabled({ contextEnabled: false }, source), false)
+    assert.equal(contextSwitchEnabled({ contextEnabled: false, [source === 'history' ? 'referenceContext' : source === 'files' ? 'referenceFiles' : 'referenceImages']: true }, source), true)
+  }
+  const enabledLegacy = { contextEnabled: true, referenceContext: false }
+  assert.equal(contextSwitchEnabled(enabledLegacy, 'history'), false)
+  assert.equal(contextSwitchEnabled(enabledLegacy, 'files'), true)
+  assert.equal(contextSwitchEnabled(enabledLegacy, 'images'), true)
 })
 
 test('context budget scales with the window and never exceeds the cap', () => {
@@ -378,9 +392,54 @@ test('assembleContext stores images and returns their content blocks', async () 
   assert.deepEqual(result.notes.images, { read: 1, skipped: 2 })
 })
 
+test('independent switches skip only their own source while preserving marker-safe references', async () => {
+  const ctx = fakeCtx({
+    events: [userEvent('recent history')],
+    services: {
+      fs: fakeFs({ 'a.ts': { kind: 'file', text: 'file body' } }),
+      sessions: { sess_other: [userEvent('other session')] },
+      attachments: {
+        imageLimits: {},
+        async saveImage() { return { attachmentId: 'att-1', mediaType: 'image/png' } },
+      },
+    },
+  })
+  const references = [
+    ref('{{1}}', 'a.ts', '@a.ts', 'file'),
+    ref('{{2}}', 'earlier', '@[earlier](dsh-session:sess_other)', 'session'),
+  ]
+  const images = [{ type: 'image', mediaType: 'image/png', data: Buffer.from('x').toString('base64') }]
+  const result = await assembleContext(ctx, {
+    sessionId: 'session-a', references, images,
+    config: { referenceContext: false, referenceFiles: false, referenceImages: false },
+  })
+  assert.equal(result.context, undefined)
+  assert.deepEqual(result.images, [])
+  assert.deepEqual(result.notes, {
+    historyMessages: 0,
+    files: [],
+    documents: { read: 0, skipped: 0, truncated: [] },
+    images: { read: 0, skipped: 0 },
+  })
+  assert.deepEqual(ctx.observed, [], 'neither current nor referenced sessions are read')
+
+  const imagesOnly = await assembleContext(ctx, {
+    sessionId: 'session-a', images,
+    config: { referenceContext: false, referenceFiles: false, referenceImages: true },
+  })
+  assert.equal(imagesOnly.context, undefined)
+  assert.equal(imagesOnly.images.length, 1)
+  assert.deepEqual(imagesOnly.notes.images, { read: 1, skipped: 0 })
+})
+
 test('assembleContext works with no references, images, or session services at all', async () => {
   const result = await assembleContext(fakeCtx(), { sessionId: 'session-a', config: {} })
   assert.equal(result.context, undefined)
   assert.deepEqual(result.images, [])
-  assert.deepEqual(result.notes, { historyMessages: 0, files: [], images: { read: 0, skipped: 0 } })
+  assert.deepEqual(result.notes, {
+    historyMessages: 0,
+    files: [],
+    documents: { read: 0, skipped: 0, truncated: [] },
+    images: { read: 0, skipped: 0 },
+  })
 })

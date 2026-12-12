@@ -1,5 +1,5 @@
 import React from 'react'
-import { DEFAULT_PROFILE_ID, SYSTEM_PROMPT } from '../../profiles.js'
+import { DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { modelRouteValue, parseModelRouteValue, routeLabel, sameRoute } from './helpers.js'
 import { CheckIcon, CloseIcon, ErrorIcon, PromptMarkIcon, SpinnerIcon, UndoIcon, WarnIcon } from '../icons.js'
 
@@ -42,7 +42,7 @@ export function SettingsSectionIcon({ size = 16 }) {
  * refreshes as soon as a save or profile switch lands. Hidden while the full
  * editor is open, because the editor shows the same fields in editable form.
  */
-function ProfileSummaryCard({ t, profile, active, activeExists, isCreating, routes, modelsStatus }) {
+function ProfileSummaryCard({ t, profile, activeBuiltin, activeExists, isCreating, routes, modelsStatus }) {
   if (isCreating || !activeExists) return null
   const row = (key, label, value, extraClassName) => h('div', {
     className: `dsh-pe-summary-row${extraClassName === undefined ? '' : ` ${extraClassName}`}`,
@@ -50,12 +50,15 @@ function ProfileSummaryCard({ t, profile, active, activeExists, isCreating, rout
   },
   h('div', { className: 'dsh-pe-summary-label' }, label),
   h('div', { className: 'dsh-pe-summary-value' }, value))
-  if (active === DEFAULT_PROFILE_ID) {
-    return h('div', { className: 'dsh-pe-summary', 'data-summary': 'default' },
-      row('model', t('summaryModelLabel'), t('defaultModel')),
-      row('temperature', t('temperature'), t('defaultTemperature')),
-      row('reasoning', t('reasoning'), t('defaultReasoning')),
-      row('prompt', t('prompt'), t('defaultPrompt'), 'dsh-pe-summary-prompt'))
+  if (activeBuiltin !== undefined) {
+    return h('div', {
+      className: 'dsh-pe-summary',
+      'data-summary': activeBuiltin.id === DEFAULT_PROFILE_ID ? 'default' : 'builtin-rule',
+    },
+    row('model', t('summaryModelLabel'), t('defaultModel')),
+    row('temperature', t('temperature'), t('defaultTemperature')),
+    row('reasoning', t('reasoning'), t('defaultReasoning')),
+    row('prompt', t('prompt'), t(activeBuiltin.summaryPromptKey), 'dsh-pe-summary-prompt'))
   }
   if (profile === undefined) return null
   const currentRoute = routes.find(route => sameRoute(route, profile))
@@ -72,14 +75,23 @@ function ProfileSummaryCard({ t, profile, active, activeExists, isCreating, rout
     row('prompt', t('prompt'), prompt.trim() === '' ? t('promptEmptySummary') : prompt, 'dsh-pe-summary-prompt'))
 }
 
-function DefaultEditor({ t, promptOpen, setPromptOpen }) {
+function BuiltinEditor({ t, rule, promptOpen, setPromptOpen, onDuplicate, duplicateDisabled }) {
   return h('div', { id: 'dsh-pe-profile-editor', className: 'dsh-pe-editor' },
     h('div', { className: 'dsh-pe-readonly' },
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('model')), h('span', null, t('defaultModel'))),
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('temperature')), h('span', null, t('defaultTemperature'))),
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('reasoning')), h('span', null, t('defaultReasoning'))),
-      h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('prompt')), h('span', null, t('defaultPrompt')))),
-    h('p', { className: 'dsh-pe-hint' }, t('defaultPromptNote')),
+      h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('prompt')), h('span', null, t(rule.summaryPromptKey)))),
+    h('p', { className: 'dsh-pe-hint' }, t(rule.noteKey)),
+    h('div', { className: 'dsh-pe-actions' },
+      h('button', {
+        type: 'button',
+        id: 'dsh-pe-duplicate-builtin',
+        className: 'dsh-pe-btn dsh-pe-btn-secondary',
+        disabled: duplicateDisabled,
+        title: duplicateDisabled ? t('duplicateBuiltinDisabled') : t('duplicateBuiltinHint'),
+        onClick: onDuplicate,
+      }, t('duplicateBuiltin'))),
     h('div', { className: promptOpen ? 'dsh-pe-prompt-box' : undefined },
       h('div', { className: 'dsh-pe-prompt-head' },
         h('strong', null, t('promptConfiguration')),
@@ -94,10 +106,15 @@ function DefaultEditor({ t, promptOpen, setPromptOpen }) {
         h('textarea', {
           id: 'dsh-pe-default-prompt',
           readOnly: true,
-          value: SYSTEM_PROMPT,
+          value: rule.prompt,
           'aria-label': t('prompt'),
           spellCheck: false,
         })) : null))
+}
+
+/** Backwards-compatible named import for consumers of the former default editor. */
+export function DefaultEditor(props) {
+  return h(BuiltinEditor, { ...props, rule: props.rule ?? { ...findBuiltinRule(DEFAULT_PROFILE_ID) } })
 }
 
 function CustomEditor({
@@ -261,6 +278,21 @@ export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, 
       h('span', { className: 'dsh-pe-switch-track', 'aria-hidden': true })))
 }
 
+/** Numeric per-document read cap, kept separate from the on/off switch. */
+export function DocumentLimitSelect({ inputId, label, hint, value, choices, disabled, onChange }) {
+  return h('div', { className: 'dsh-pe-document-limit' },
+    h('div', { className: 'dsh-pe-context-toggle-text' },
+      h('label', { htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, label),
+      h('p', { className: 'dsh-pe-hint' }, hint)),
+    h('select', {
+      id: inputId,
+      className: 'dsh-pe-document-limit-select',
+      value,
+      disabled,
+      onChange: event => onChange(Number(event.target.value)),
+    }, choices.map(choice => h('option', { key: choice, value: choice }, String(choice)))))
+}
+
 /**
  * Sandbox for one enhancement with the saved profile. The result is read-only
  * and stays here; nothing is written to the composer and nothing is sent.
@@ -302,4 +334,4 @@ function ProfilePreviewPanel({ t, sample, state, onChange, onRun, onCancel }) {
       : null)
 }
 
-export { DefaultEditor, CustomEditor, ProfileSummaryCard, ProfilePreviewPanel }
+export { CustomEditor, ProfileSummaryCard, ProfilePreviewPanel }

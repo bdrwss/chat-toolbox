@@ -1,15 +1,17 @@
 /**
  * Context assembly for prompt enhancement.
  *
- * One enhancement may read three inputs besides the draft itself: the text of
- * every `@`-referenced file, the recent conversation, and the images attached to
- * the composer. Everything is bounded, and every piece that is skipped or cut
- * short becomes a note instead of an error: one unreadable file must never cost
- * the user the whole rewrite.
+ * One enhancement may read four inputs besides the draft itself: the text of
+ * every `@`-referenced file, non-image files still in the composer, the recent
+ * conversation, and the images attached to the composer. Everything is bounded,
+ * and every piece that is skipped or cut short becomes a note instead of an
+ * error: one unreadable file must never cost the user the whole rewrite.
  *
  * The pure planners in this module take plain data (session events, reference
  * metadata, byte budgets) so the budgeting rules are testable without a Host.
  */
+
+import { documentCharLimit, normalizeRequestDocuments } from '../documents.js'
 
 /** Bounds shared by the config defaults and this planner. */
 export const CONTEXT_LIMITS = Object.freeze({
@@ -71,9 +73,30 @@ export function limitsFromConfig(config) {
   }
 }
 
-/** Whether the user left context assembly on. Absent means on. */
-export function contextEnabled(config) {
+/**
+ * Independent material switches. Each new key is tri-state internally:
+ * absent inherits the legacy `contextEnabled` value, whose own absence means
+ * on. Thus an old `contextEnabled: false` installation stays fully off after
+ * upgrading instead of being silently re-enabled by per-source defaults.
+ */
+export const CONTEXT_SWITCHES = Object.freeze({
+  history: 'referenceContext',
+  files: 'referenceFiles',
+  images: 'referenceImages',
+})
+
+export function contextSwitchEnabled(config, source) {
+  const key = CONTEXT_SWITCHES[source]
+  if (key === undefined) return false
+  const explicit = liveValue(config?.[key])
+  if (explicit === false) return false
+  if (explicit === true) return true
   return liveValue(config?.contextEnabled) !== false
+}
+
+/** Whether at least one context source may be read. */
+export function contextEnabled(config) {
+  return Object.keys(CONTEXT_SWITCHES).some(source => contextSwitchEnabled(config, source))
 }
 
 /**
@@ -206,11 +229,15 @@ function formatBytes(bytes) {
  * The `context` member of the model payload, or undefined when nothing was read.
  * @param files - readable file material keyed by its reference marker.
  * @param conversation - planned turns, oldest first.
+ * @param documents - text from non-image chips still in the composer.
  */
-export function renderContextPayload({ files, conversation }) {
+export function renderContextPayload({ files, conversation, documents }) {
   const fileList = Array.isArray(files) ? files.filter(file => typeof file?.text === 'string' && file.text !== '') : []
-  const turns = Array.isArray(conversation) ? conversation : []
-  if (fileList.length === 0 && turns.length === 0) return undefined
+  const turnList = Array.isArray(conversation) ? conversation : []
+  const documentList = Array.isArray(documents)
+    ? documents.filter(document => typeof document?.text === 'string' && document.text !== '')
+    : []
+  if (fileList.length === 0 && turnList.length === 0 && documentList.length === 0) return undefined
   return {
     ...(fileList.length === 0 ? {} : {
       files: fileList.map(file => ({
@@ -221,8 +248,15 @@ export function renderContextPayload({ files, conversation }) {
         text: file.text,
       })),
     }),
-    ...(turns.length === 0 ? {} : {
-      conversation: turns.map(turn => ({
+    ...(documentList.length === 0 ? {} : {
+      documents: documentList.map(document => ({
+        name: document.name,
+        ...(document.truncated === true ? { truncated: true } : {}),
+        text: document.text,
+      })),
+    }),
+    ...(turnList.length === 0 ? {} : {
+      conversation: turnList.map(turn => ({
         role: turn.role,
         text: turn.text,
         ...(turn.truncated === true ? { truncated: true } : {}),
@@ -231,12 +265,23 @@ export function renderContextPayload({ files, conversation }) {
   }
 }
 
+/** A fresh report so callers never share mutable note arrays between runs. */
+export function emptyContextNotes() {
+  return {
+    historyMessages: 0,
+    files: [],
+    documents: { read: 0, skipped: 0, truncated: [] },
+    images: { read: 0, skipped: 0 },
+  }
+}
+
 /** Whether an assembly read nothing worth reporting to the user. */
 export function isEmptyNotes(notes) {
   if (notes === undefined || notes === null) return true
-  if (notes.failed === true) return false
+  if (notes.failed === true || notes.expanded === true) return false
   if (notes.historyMessages > 0) return false
   if (Array.isArray(notes.files) && notes.files.length > 0) return false
+  if ((notes.documents?.read ?? 0) > 0 || (notes.documents?.skipped ?? 0) > 0) return false
   return (notes.images?.read ?? 0) === 0 && (notes.images?.skipped ?? 0) === 0
 }
 
@@ -333,22 +378,61 @@ async function readFileMaterial(fs, target, info, budget, signal) {
  * @returns the payload `context`, the image content blocks, and the notes to report.
  */
 export async function assembleContext(ctx, {
-  sessionId, references, images, config, route, signal,
+  sessionId, references, images, documents, documentSkipped, config, route, signal,
 } = {}) {
   const limits = limitsFromConfig(config)
-  const notes = { historyMessages: 0, files: [], images: { read: 0, skipped: 0 } }
+  const historyOn = contextSwitchEnabled(config, 'history')
+  const filesOn = contextSwitchEnabled(config, 'files')
+  const imagesOn = contextSwitchEnabled(config, 'images')
+  const notes = emptyContextNotes()
   const list = Array.isArray(references) ? references : []
-  const capabilities = await readRouteCapabilities(ctx, route)
+  const capabilities = imagesOn
+    ? await readRouteCapabilities(ctx, route)
+    : { window: CONTEXT_LIMITS.fallbackWindow, images: false }
   let remaining = Math.min(limits.maxContextBytes, contextByteBudget(capabilities.window))
+
+  const documentResult = normalizeRequestDocuments(documents, {
+    enabled: filesOn,
+    reportedSkipped: documentSkipped,
+    maxChars: documentCharLimit(config?.documentMaxChars),
+  })
+  const budgetedDocuments = []
+  for (const document of documentResult.documents) {
+    if (remaining <= 0) {
+      documentResult.skipped += 1
+      continue
+    }
+    // Keep whole Unicode code points and respect the same UTF-8 budget used
+    // for @-referenced files. A document cut here is reported as truncated.
+    const text = truncateUtf8(document.text, remaining)
+    if (text === '') {
+      documentResult.skipped += 1
+      continue
+    }
+    remaining -= byteLengthUtf8(text)
+    budgetedDocuments.push({
+      ...document,
+      text,
+      ...(text !== document.text ? { truncated: true } : {}),
+    })
+  }
+  documentResult.documents = budgetedDocuments
+  notes.documents = {
+    read: budgetedDocuments.length,
+    skipped: documentResult.skipped,
+    truncated: budgetedDocuments
+      .filter(document => document.truncated === true)
+      .map(document => ({ name: document.name, chars: [...document.text].length })),
+  }
 
   const files = []
   const fileEntries = []
-  for (const reference of list) {
+  if (filesOn) for (const reference of list) {
     const parsed = parseReference(reference)
     if (parsed === null) continue
     if (parsed.kind === 'file' || parsed.kind === 'folder') fileEntries.push({ reference, parsed })
   }
-  const cwd = sessionCwd(ctx, sessionId)
+  const cwd = filesOn ? sessionCwd(ctx, sessionId) : undefined
   const fs = optionalService(ctx, 'fs')
 
   for (const [index, { reference, parsed }] of fileEntries.entries()) {
@@ -418,7 +502,7 @@ export async function assembleContext(ctx, {
   // A session reference names another conversation: read its readable turns
   // under the same budget as this one, once per referenced session.
   const sessionCache = new Map()
-  for (const reference of list) {
+  if (filesOn) for (const reference of list) {
     const parsed = parseReference(reference)
     if (parsed === null || parsed.kind !== 'session' || parsed.sessionId === undefined) continue
     if (remaining <= 0) break
@@ -442,11 +526,19 @@ export async function assembleContext(ctx, {
     notes.files.push({ label, chars: transcript.text.length, truncated: transcript.truncated })
   }
 
-  const history = await readHistory(ctx, sessionId, Math.min(remaining, limits.maxHistoryBytes), limits, signal)
+  const history = historyOn
+    ? await readHistory(ctx, sessionId, Math.min(remaining, limits.maxHistoryBytes), limits, signal)
+    : { messages: [] }
   notes.historyMessages = history.messages.length
 
-  const context = renderContextPayload({ files, conversation: history.messages })
-  const imageResult = await readImages(ctx, images, capabilities, signal)
+  const context = renderContextPayload({
+    files,
+    conversation: history.messages,
+    documents: documentResult.documents,
+  })
+  const imageResult = imagesOn
+    ? await readImages(ctx, images, capabilities, signal)
+    : { blocks: [], skipped: 0 }
   notes.images = { read: imageResult.blocks.length, skipped: imageResult.skipped }
 
   return { context, images: imageResult.blocks, notes }

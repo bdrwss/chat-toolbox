@@ -3,6 +3,10 @@ import { registerPromptContextMenu, registerPromptSettings } from './settings/re
 import { en, ja, ko, zh } from './locale.js'
 import { EnhancePromptButton } from './composer/button.js'
 import { collectDraftImages } from './composer/images.js'
+import { collectDraftDocuments } from './composer/documents.js'
+import { createRulePickerController } from './composer/rule-picker.js'
+import { registerRulePickerShortcut } from './composer/shortcuts.js'
+import { createEnhanceShortcutController, registerEnhanceShortcut } from './composer/enhance-shortcut.js'
 
 export { EnhancePromptButton, en, ja, ko, zh }
 export { registerPromptContextMenu, registerPromptSettings }
@@ -41,6 +45,18 @@ export function mountEnhancerSurfaces(ctx, remote) {
     }
     if (!form) return
     const navigation = createSettingsNavigation()
+    const rulePicker = createRulePickerController()
+    const enhanceShortcut = createEnhanceShortcutController()
+    const t = formCtx.locale.bind(ENHANCER_NS)
+    const shortcutEnabled = () => form.getSnapshot?.()?.value?.enhanceShortcutEnabled !== false
+    // Keyboard-only features must never take down the composer button and
+    // settings section with them.
+    try {
+      const disposeShortcut = registerRulePickerShortcut(formCtx, rulePicker, t)
+      formCtx.effect(() => disposeShortcut, 'prompt-enhancer: rule-picker shortcut')
+      const disposeEnhance = registerEnhanceShortcut(formCtx, enhanceShortcut, t, shortcutEnabled)
+      formCtx.effect(() => disposeEnhance, 'prompt-enhancer: enhance shortcut')
+    } catch { /* badge, context menu and button remain available */ }
     const actions = {
       enhance: (request, signal) => remote.enhance(request, signal),
       listModels: (request, signal) => remote.listModels(request, signal),
@@ -54,6 +70,17 @@ export function mountEnhancerSurfaces(ctx, remote) {
         ids,
         signal,
       ),
+      // Non-image composer chips are read through the same draft resolver.
+      // Their local paths never leave the browser: only a leaf name and the
+      // clipped text travel to the Host.
+      collectDocuments: (ids, signal, maxChars) => collectDraftDocuments(
+        typeof formCtx.get === 'function' ? formCtx.get('conversation') : undefined,
+        ids,
+        signal,
+        maxChars,
+      ),
+      rulePicker,
+      enhanceShortcut,
     }
     registerPromptSettings(formCtx, {
       form,
@@ -62,7 +89,7 @@ export function mountEnhancerSurfaces(ctx, remote) {
       preview: actions.preview,
     })
     formCtx.inject(['contextMenus'], (menuCtx) => {
-      registerPromptContextMenu(menuCtx, { form, navigation })
+      registerPromptContextMenu(menuCtx, { form, navigation, rulePicker })
     })
     formCtx.slots.inject('conversation.input.right', () => formCtx.slots.register({
       name: 'conversation.input.right',

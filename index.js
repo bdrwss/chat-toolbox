@@ -17,6 +17,9 @@ import { FileSnapshotStore } from './src/file-snapshots.js'
 import { scanManifest, diffManifest, existingDirs, pruneEmptyDirsUpTo } from './src/workspace-baseline.js'
 import { WorkspaceBaselineStore } from './src/workspace-baseline-store.js'
 import { createMcpConsole } from './src/mcp/console.js'
+import { readHubStatus } from './src/hub/status.js'
+import { createExpertStore } from './src/hub/experts.js'
+import { createSkillStore } from './src/hub/skills.js'
 import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
@@ -159,6 +162,41 @@ export function markRemote(instance, name) {
 }
 
 export { createHostManifest }
+
+/**
+ * Turn one expert-store failure into the wire error. The store throws coded
+ * plain errors so it stays testable without the Remote protocol; a failure from
+ * the preset registry that carries no `expert-` code is reported as
+ * `expert-failed` with its own message rather than guessed into a narrower code.
+ * @param {unknown} error Failure thrown by the expert store.
+ * @returns {RemoteError}
+ */
+function expertFailure(error) {
+  if (error instanceof RemoteError) return error
+  const code = typeof error?.code === 'string' && error.code.startsWith('expert-') ? error.code : 'expert-failed'
+  return failure(
+    code,
+    error instanceof Error ? error.message : 'The expert operation failed',
+    error && typeof error.details === 'object' && error.details !== null ? error.details : {},
+  )
+}
+
+/**
+ * Turn a skill-store failure into the wire error. Validation details and the
+ * stable `skill-*` code reach the form; unrelated I/O errors get the generic
+ * `skill-failed` code.
+ * @param {unknown} error Failure thrown by the skill store.
+ * @returns {RemoteError}
+ */
+function skillFailure(error) {
+  if (error instanceof RemoteError) return error
+  const code = typeof error?.code === 'string' && error.code.startsWith('skill-') ? error.code : 'skill-failed'
+  return failure(
+    code,
+    error instanceof Error ? error.message : 'The skill operation failed',
+    error && typeof error.details === 'object' && error.details !== null ? error.details : {},
+  )
+}
 
 function modelSelectionsEqual(left, right) {
   if (!left && !right) return true
@@ -416,6 +454,31 @@ export default class ChatToolboxService extends TypertRemoteService {
     // profile's `@deepseek-ai/dsh-mcp-manager` row. Both services it needs are
     // optional, so the plugin still loads on a build or profile without them.
     this.mcp = createMcpConsole(ctx)
+    const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+    // The experts file is an instance field so tests can point it at a
+    // temporary directory, exactly like the other runtime state paths.
+    this.expertsPath = join(dshHome, 'chat-toolbox', 'experts.json')
+    // Expert tab: the Host's presets stay read-only, while the plugin's own
+    // experts are stored beside the other runtime files and registered as real
+    // presets. Both services are resolved lazily, so a profile that mounts them
+    // later starts working without reloading the plugin.
+    this.experts = createExpertStore({
+      file: () => this.expertsPath,
+      presets: () => this.ctx.get('agentPresets'),
+      editor: () => this.ctx.get('configEditor'),
+      logger: ctx.logger,
+    })
+    // Skills are written under the user DSH root, which the filesystem skill
+    // provider already watches. The ownership manifest lives with plugin state
+    // and is an instance field so tests can redirect it.
+    this.skillsRoot = join(dshHome, 'skills')
+    this.skillsManifestPath = join(dshHome, 'chat-toolbox', 'created-skills.json')
+    this.skillHub = createSkillStore({
+      root: () => this.skillsRoot,
+      stateFile: () => this.skillsManifestPath,
+      sessionCatalog: () => this.ctx.get('sessionSkillCatalog'),
+      registry: () => this.ctx.get('skills'),
+    })
     markRemote(this, 'recall')
     markRemote(this, 'finalizeArchive')
     markRemote(this, 'undoRecall')
@@ -432,6 +495,15 @@ export default class ChatToolboxService extends TypertRemoteService {
     markRemote(this, 'mcpRemoveServer')
     markRemote(this, 'mcpProbeServer')
     markRemote(this, 'mcpRestartServer')
+    markRemote(this, 'hubStatus')
+    markRemote(this, 'expertsOverview')
+    markRemote(this, 'expertsRead')
+    markRemote(this, 'expertsSave')
+    markRemote(this, 'expertsRemove')
+    markRemote(this, 'skillsOverview')
+    markRemote(this, 'skillsRead')
+    markRemote(this, 'skillsSave')
+    markRemote(this, 'skillsRemove')
   }
 
   [Service.init]() {
@@ -443,6 +515,10 @@ export default class ChatToolboxService extends TypertRemoteService {
 
     // The enhancement half owns its own abort/drain effect; it runs in this fiber.
     this.enhancer?.init()
+
+    // Register the stored experts as presets. Mounting a preset tree is slow, so
+    // this starts in the background and withdraws every registration on unload.
+    this.ctx.effect(() => this.experts.start(), 'chat-toolbox: expert presets')
 
     this.scheduleCleanup()
     this.ctx.effect(() => () => { this.stopCleanupTimer() }, 'chat-toolbox: periodic cleanup timer')
@@ -1466,6 +1542,151 @@ export default class ChatToolboxService extends TypertRemoteService {
       return await this.mcp.restart(request)
     } catch (error) {
       throw mcpFailure(error)
+    }
+  }
+
+  /**
+   * Report which expert, skill, and connector sources the running DSH exposes.
+   * Read-only: every source is optional, and one that cannot be read is
+   * reported as unavailable instead of failing the answer.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<object>} Availability and counts per source.
+   */
+  async hubStatus(signal) {
+    signal?.throwIfAborted()
+    return readHubStatus({
+      presets: this.ctx.get('agentPresets'),
+      skills: this.ctx.get('skills'),
+      sessionCatalog: this.ctx.get('sessionSkillCatalog'),
+      mcp: this.mcp,
+    }, signal)
+  }
+
+  /**
+   * Read the expert tab's two lists: the Host's presets and the plugin's own
+   * experts, each with its current registration state.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<object>} The overview payload.
+   */
+  async expertsOverview(signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.experts.overview()
+    } catch (error) {
+      throw expertFailure(error)
+    }
+  }
+
+  /**
+   * Read one preset's YAML composition, or one stored expert with its prompt.
+   * @param {{ id: string }} request Preset id or expert id.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<object>} The detail payload.
+   */
+  async expertsRead(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.experts.read(request?.id)
+    } catch (error) {
+      throw expertFailure(error)
+    }
+  }
+
+  /**
+   * Create or replace one expert, persist it, and register it as a preset.
+   * @param {{ expert: object }} request The expert to store.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<{ expert: object }>} The stored expert with its state.
+   */
+  async expertsSave(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.experts.save(request)
+    } catch (error) {
+      throw expertFailure(error)
+    }
+  }
+
+  /**
+   * Delete one expert and withdraw its preset registration.
+   * @param {{ id: string }} request Expert id.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<{ removed: true }>}
+   */
+  async expertsRemove(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.experts.remove(request?.id)
+    } catch (error) {
+      throw expertFailure(error)
+    }
+  }
+
+  /**
+   * List the skills visible to one Session (or the Host registry without one),
+   * with a `managed` flag for skills this plugin created.
+   * @param {{ sessionId?: string, cwd?: string }} [request] Optional scope.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<object>} The catalog payload.
+   */
+  async skillsOverview(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.skillHub.overview({
+        sessionId: typeof request?.sessionId === 'string' ? request.sessionId : undefined,
+        cwd: typeof request?.cwd === 'string' ? request.cwd : undefined,
+      }, signal)
+    } catch (error) {
+      throw skillFailure(error)
+    }
+  }
+
+  /**
+   * Read one visible skill's instruction file, capped for preview.
+   * @param {{ name: string, sessionId?: string, cwd?: string }} request Skill and scope.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<object>} Skill metadata plus optional content.
+   */
+  async skillsRead(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.skillHub.read({
+        name: request?.name,
+        sessionId: typeof request?.sessionId === 'string' ? request.sessionId : undefined,
+        cwd: typeof request?.cwd === 'string' ? request.cwd : undefined,
+      }, signal)
+    } catch (error) {
+      throw skillFailure(error)
+    }
+  }
+
+  /**
+   * Add a skill under the user DSH skill root and record ownership.
+   * @param {{ skill: object }} request Validated fields.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<{ name: string, path: string, managed: true }>}
+   */
+  async skillsSave(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.skillHub.save(request?.skill)
+    } catch (error) {
+      throw skillFailure(error)
+    }
+  }
+
+  /**
+   * Delete one skill created by this plugin. Unmanaged skills are refused.
+   * @param {{ name: string }} request Skill name.
+   * @param {AbortSignal} [signal] Caller lifetime.
+   * @returns {Promise<{ removed: true, directoryRemoved: boolean }>}
+   */
+  async skillsRemove(request, signal) {
+    signal?.throwIfAborted()
+    try {
+      return await this.skillHub.remove(request)
+    } catch (error) {
+      throw skillFailure(error)
     }
   }
 }

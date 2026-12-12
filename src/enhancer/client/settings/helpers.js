@@ -1,4 +1,6 @@
-import { DEFAULT_PROFILE_ID, modelRouteValue, parseModelRouteValue } from '../../profiles.js'
+import {
+  BUILTIN_RULES, DEFAULT_PROFILE_ID, findBuiltinRule, modelRouteValue, parseModelRouteValue,
+} from '../../profiles.js'
 
 export { modelRouteValue, parseModelRouteValue }
 
@@ -6,10 +8,59 @@ export function profileName(profile) {
   return profile?.name ?? ''
 }
 
+/** Localized name of a built-in rule; its prompt remains unlocalized. */
+export function builtinRuleName(ruleOrId, t) {
+  const rule = typeof ruleOrId === 'string' ? findBuiltinRule(ruleOrId) : ruleOrId
+  return rule === undefined ? '' : t(rule.nameKey)
+}
+
+/** Custom profiles win an id collision so existing user data is never hidden. */
+export function activeCustomProfile(profiles, activeId) {
+  return (Array.isArray(profiles) ? profiles : []).find(profile => profile.id === activeId)
+}
+
+export function activeBuiltinRule(profiles, activeId) {
+  if (activeCustomProfile(profiles, activeId) !== undefined) return undefined
+  return findBuiltinRule(activeId)
+}
+
+/** Selector rows: built-ins first, then user profiles; shadowed ids appear once as the user profile. */
+export function ruleProfileOptions(profiles, t) {
+  const list = Array.isArray(profiles) ? profiles : []
+  const builtins = BUILTIN_RULES
+    .filter(rule => activeCustomProfile(list, rule.id) === undefined)
+    .map(rule => ({
+      id: rule.id,
+      name: builtinRuleName(rule, t),
+      badge: t(rule.badgeKey),
+      builtin: true,
+    }))
+  const customs = list.map(profile => ({
+    id: profile.id,
+    name: profileName(profile),
+    badge: profileBadge(profile.name),
+    builtin: false,
+  }))
+  return [...builtins, ...customs]
+}
+
+/** Short badge: CJK first character, otherwise the first two characters. */
+export function profileBadge(name) {
+  const text = typeof name === 'string' ? name.trim() : ''
+  if (text === '') return '??'
+  const characters = [...text]
+  return /[\u3400-\u9fff\uf900-\ufaff]/u.test(characters[0])
+    ? characters[0]
+    : characters.slice(0, 2).join('').toUpperCase()
+}
+
 export function activeProfileName(value, t) {
   const active = value?.activeProfile ?? DEFAULT_PROFILE_ID
-  if (active === DEFAULT_PROFILE_ID) return t('defaultProfile')
-  return profileName(value?.profiles?.find(profile => profile.id === active)) || t('invalidActiveOption')
+  const custom = activeCustomProfile(value?.profiles, active)
+  if (custom !== undefined) return profileName(custom) || t('invalidActiveOption')
+  const builtin = findBuiltinRule(active)
+  if (builtin !== undefined) return builtinRuleName(builtin, t)
+  return t('invalidActiveOption')
 }
 
 export function sameRoute(route, profile) {
@@ -24,6 +75,14 @@ export function nextProfileId(profiles) {
   let index = 1
   while (profiles.some(profile => profile.id === `custom-${index}`)) index += 1
   return `custom-${index}`
+}
+
+export function uniqueProfileName(profiles, base) {
+  const name = base.trim()
+  if (!profiles.some(profile => profile.name === name)) return name
+  let index = 2
+  while (profiles.some(profile => profile.name === `${name} ${index}`)) index += 1
+  return `${name} ${index}`
 }
 
 export function nextProfileName(profiles, t) {

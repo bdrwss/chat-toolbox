@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { createTypertRemoteInfo } from './src/vendor/typert-remote-info.js'
+import { DOCUMENT_LIMITS } from './src/enhancer/documents.js'
 
 const PACKAGE = 'dsh-chat-toolbox'
 
@@ -678,6 +679,443 @@ const mcpRestartResultJsonSchema = {
 }
 
 // ---------------------------------------------------------------------------
+// Expert / skill / connector hub (`chatToolbox/hubStatus`). One read-only
+// answer per source: what the running DSH exposes, or why it exposes nothing.
+// ---------------------------------------------------------------------------
+
+let hubStatusSchemaValue
+
+const hubStatusFields = () => ({
+  experts: z.object({
+    available: z.boolean(),
+    count: z.number().int().min(0),
+    defaultId: z.string().min(1).optional(),
+    reason: z.enum(['presets-missing', 'presets-failed']).optional(),
+  }),
+  skills: z.object({
+    registry: z.boolean(),
+    sessionCatalog: z.boolean(),
+  }),
+  connectors: z.object({
+    available: z.boolean(),
+    writable: z.boolean(),
+    count: z.number().int().min(0),
+    reason: z.string().optional(),
+  }),
+})
+
+const hubStatusSchema = () => (hubStatusSchemaValue ??= z.object(hubStatusFields()))
+
+const hubStatusJsonSchema = {
+  type: 'object',
+  properties: {
+    experts: {
+      type: 'object',
+      properties: {
+        available: { type: 'boolean' },
+        count: { type: 'integer', minimum: 0 },
+        defaultId: { type: 'string', minLength: 1 },
+        reason: { type: 'string', enum: ['presets-missing', 'presets-failed'] },
+      },
+      required: ['available', 'count'],
+      additionalProperties: true,
+    },
+    skills: {
+      type: 'object',
+      properties: {
+        registry: { type: 'boolean' },
+        sessionCatalog: { type: 'boolean' },
+      },
+      required: ['registry', 'sessionCatalog'],
+      additionalProperties: true,
+    },
+    connectors: {
+      type: 'object',
+      properties: {
+        available: { type: 'boolean' },
+        writable: { type: 'boolean' },
+        count: { type: 'integer', minimum: 0 },
+        reason: { type: 'string' },
+      },
+      required: ['available', 'writable', 'count'],
+      additionalProperties: true,
+    },
+  },
+  required: ['experts', 'skills', 'connectors'],
+  additionalProperties: true,
+}
+
+// ---------------------------------------------------------------------------
+// Expert tab (`chatToolbox/experts*`). Host presets are read-only; the plugin's
+// own experts are stored beside the other runtime files and registered as real
+// presets, so every answer carries the registration state.
+// ---------------------------------------------------------------------------
+
+const expertStatusFields = () => z.enum(['registered', 'broken', 'unregistered', 'pending'])
+
+const expertViewFields = () => ({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  base: z.string().min(1),
+  promptLength: z.number().int().min(0),
+  presetId: z.string().min(1),
+  status: expertStatusFields(),
+  detail: z.string().optional(),
+})
+
+/** The save request stays permissive so invalid input reaches the Host's own
+ *  validation and comes back as per-field errors. */
+const expertInputFields = () => ({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  base: z.string(),
+  prompt: z.string(),
+})
+
+let expertsOverviewSchemaValue
+let expertsReadRequestSchemaValue
+let strictExpertsReadRequestSchemaValue
+let expertsReadResultSchemaValue
+let expertsSaveRequestSchemaValue
+let strictExpertsSaveRequestSchemaValue
+let expertsSaveResultSchemaValue
+let expertsRemoveRequestSchemaValue
+let strictExpertsRemoveRequestSchemaValue
+let expertsRemoveResultSchemaValue
+
+const expertsOverviewSchema = () => (expertsOverviewSchemaValue ??= z.object({
+  available: z.boolean(),
+  reason: z.enum(['presets-missing', 'presets-failed']).optional(),
+  detail: z.string().optional(),
+  defaultId: z.string().min(1).optional(),
+  presets: z.array(z.object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    description: z.string().optional(),
+    order: z.number().optional(),
+    broken: z.string().optional(),
+    isDefault: z.boolean(),
+  })),
+  experts: z.array(z.object(expertViewFields())),
+}))
+
+const expertsReadRequestFields = () => ({ id: z.string().min(1) })
+const expertsReadRequestSchema = () => (expertsReadRequestSchemaValue ??= z.object(expertsReadRequestFields()))
+const strictExpertsReadRequestSchema = () => (strictExpertsReadRequestSchemaValue ??= z.strictObject(expertsReadRequestFields()))
+
+const expertsReadResultSchema = () => (expertsReadResultSchemaValue ??= z.object({
+  kind: z.enum(['preset', 'expert']),
+  id: z.string().min(1),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  content: z.string().optional(),
+  broken: z.string().optional(),
+  base: z.string().optional(),
+  prompt: z.string().optional(),
+  promptLength: z.number().int().min(0).optional(),
+  presetId: z.string().optional(),
+  status: expertStatusFields().optional(),
+  detail: z.string().optional(),
+}))
+
+const expertsSaveRequestFields = () => ({ expert: z.object(expertInputFields()) })
+const expertsSaveRequestSchema = () => (expertsSaveRequestSchemaValue ??= z.object(expertsSaveRequestFields()))
+const strictExpertsSaveRequestSchema = () => (strictExpertsSaveRequestSchemaValue ??= z.strictObject(expertsSaveRequestFields()))
+const expertsSaveResultSchema = () => (expertsSaveResultSchemaValue ??= z.object({ expert: z.object(expertViewFields()) }))
+
+const expertsRemoveRequestFields = () => ({ id: z.string().min(1) })
+const expertsRemoveRequestSchema = () => (expertsRemoveRequestSchemaValue ??= z.object(expertsRemoveRequestFields()))
+const strictExpertsRemoveRequestSchema = () => (strictExpertsRemoveRequestSchemaValue ??= z.strictObject(expertsRemoveRequestFields()))
+const expertsRemoveResultSchema = () => (expertsRemoveResultSchemaValue ??= z.object({ removed: z.literal(true) }))
+
+const expertStatusJsonSchema = { type: 'string', enum: ['registered', 'broken', 'unregistered', 'pending'] }
+const expertViewJsonSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1 },
+    description: { type: 'string' },
+    base: { type: 'string', minLength: 1 },
+    promptLength: { type: 'integer', minimum: 0 },
+    presetId: { type: 'string', minLength: 1 },
+    status: expertStatusJsonSchema,
+    detail: { type: 'string' },
+  },
+  required: ['id', 'name', 'base', 'promptLength', 'presetId', 'status'],
+  additionalProperties: true,
+}
+const expertInputJsonSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    name: { type: 'string' },
+    description: { type: 'string' },
+    base: { type: 'string' },
+    prompt: { type: 'string' },
+  },
+  required: ['id', 'name', 'base', 'prompt'],
+  additionalProperties: true,
+}
+const expertsOverviewJsonSchema = {
+  type: 'object',
+  properties: {
+    available: { type: 'boolean' },
+    reason: { type: 'string', enum: ['presets-missing', 'presets-failed'] },
+    detail: { type: 'string' },
+    defaultId: { type: 'string', minLength: 1 },
+    presets: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          order: { type: 'number' },
+          broken: { type: 'string' },
+          isDefault: { type: 'boolean' },
+        },
+        required: ['id', 'isDefault'],
+        additionalProperties: true,
+      },
+    },
+    experts: { type: 'array', items: expertViewJsonSchema },
+  },
+  required: ['available', 'presets', 'experts'],
+  additionalProperties: true,
+}
+const expertsReadRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { id: { type: 'string', minLength: 1 } },
+  required: ['id'],
+  additionalProperties,
+})
+const expertsReadResultJsonSchema = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: ['preset', 'expert'] },
+    id: { type: 'string', minLength: 1 },
+    name: { type: 'string' },
+    description: { type: 'string' },
+    content: { type: 'string' },
+    broken: { type: 'string' },
+    base: { type: 'string' },
+    prompt: { type: 'string' },
+    promptLength: { type: 'integer', minimum: 0 },
+    presetId: { type: 'string' },
+    status: expertStatusJsonSchema,
+    detail: { type: 'string' },
+  },
+  required: ['kind', 'id'],
+  additionalProperties: true,
+}
+const expertsSaveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { expert: expertInputJsonSchema },
+  required: ['expert'],
+  additionalProperties,
+})
+const expertsSaveResultJsonSchema = {
+  type: 'object',
+  properties: { expert: expertViewJsonSchema },
+  required: ['expert'],
+  additionalProperties: true,
+}
+const expertsRemoveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { id: { type: 'string', minLength: 1 } },
+  required: ['id'],
+  additionalProperties,
+})
+const expertsRemoveResultJsonSchema = {
+  type: 'object',
+  properties: { removed: { type: 'boolean' } },
+  required: ['removed'],
+  additionalProperties: true,
+}
+
+// ---------------------------------------------------------------------------
+// Skill tab (`chatToolbox/skills*`). Discovery stays with DSH; writes are
+// confined to the user skill root and deletions to plugin-created skills.
+// ---------------------------------------------------------------------------
+
+const skillScopeFields = () => ({
+  sessionId: z.string().min(1).optional(),
+  cwd: z.string().min(1).optional(),
+})
+const skillViewFields = () => ({
+  name: z.string().min(1),
+  description: z.string(),
+  whenToUse: z.string().optional(),
+  path: z.string().optional(),
+  modelInvocable: z.boolean().optional(),
+  managed: z.boolean(),
+  pendingDiscovery: z.boolean().optional(),
+})
+
+let skillsOverviewRequestSchemaValue
+let strictSkillsOverviewRequestSchemaValue
+let skillsOverviewResultSchemaValue
+let skillsReadRequestSchemaValue
+let strictSkillsReadRequestSchemaValue
+let skillsReadResultSchemaValue
+let skillsSaveRequestSchemaValue
+let strictSkillsSaveRequestSchemaValue
+let skillsSaveResultSchemaValue
+let skillsRemoveRequestSchemaValue
+let strictSkillsRemoveRequestSchemaValue
+let skillsRemoveResultSchemaValue
+
+const skillsOverviewRequestFields = () => skillScopeFields()
+const skillsOverviewRequestSchema = () => (skillsOverviewRequestSchemaValue ??= z.object(skillsOverviewRequestFields()))
+const strictSkillsOverviewRequestSchema = () => (strictSkillsOverviewRequestSchemaValue ??= z.strictObject(skillsOverviewRequestFields()))
+const skillsOverviewResultSchema = () => (skillsOverviewResultSchemaValue ??= z.object({
+  root: z.string().min(1),
+  source: z.enum(['session', 'registry', 'none']),
+  sessionScoped: z.boolean(),
+  warning: z.string().optional(),
+  detail: z.string().optional(),
+  manifestWarning: z.string().optional(),
+  skills: z.array(z.object(skillViewFields())),
+}))
+
+const skillsReadRequestFields = () => ({ name: z.string().min(1), ...skillScopeFields() })
+const skillsReadRequestSchema = () => (skillsReadRequestSchemaValue ??= z.object(skillsReadRequestFields()))
+const strictSkillsReadRequestSchema = () => (strictSkillsReadRequestSchemaValue ??= z.strictObject(skillsReadRequestFields()))
+const skillsReadResultSchema = () => (skillsReadResultSchemaValue ??= z.object({
+  ...skillViewFields(),
+  content: z.string().optional(),
+  truncated: z.boolean().optional(),
+}))
+
+const skillsSaveRequestFields = () => ({
+  skill: z.object({
+    name: z.string(),
+    description: z.string(),
+    whenToUse: z.string().optional(),
+    body: z.string(),
+    userInvocable: z.boolean().optional(),
+    modelInvocable: z.boolean().optional(),
+  }),
+})
+const skillsSaveRequestSchema = () => (skillsSaveRequestSchemaValue ??= z.object(skillsSaveRequestFields()))
+const strictSkillsSaveRequestSchema = () => (strictSkillsSaveRequestSchemaValue ??= z.strictObject(skillsSaveRequestFields()))
+const skillsSaveResultSchema = () => (skillsSaveResultSchemaValue ??= z.object({
+  name: z.string().min(1),
+  path: z.string().min(1),
+  managed: z.literal(true),
+}))
+
+const skillsRemoveRequestFields = () => ({ name: z.string().min(1) })
+const skillsRemoveRequestSchema = () => (skillsRemoveRequestSchemaValue ??= z.object(skillsRemoveRequestFields()))
+const strictSkillsRemoveRequestSchema = () => (strictSkillsRemoveRequestSchemaValue ??= z.strictObject(skillsRemoveRequestFields()))
+const skillsRemoveResultSchema = () => (skillsRemoveResultSchemaValue ??= z.object({
+  removed: z.literal(true),
+  directoryRemoved: z.boolean(),
+}))
+
+const skillScopeJsonProperties = {
+  sessionId: { type: 'string', minLength: 1 },
+  cwd: { type: 'string', minLength: 1 },
+}
+const skillViewJsonSchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', minLength: 1 },
+    description: { type: 'string' },
+    whenToUse: { type: 'string' },
+    path: { type: 'string' },
+    modelInvocable: { type: 'boolean' },
+    managed: { type: 'boolean' },
+    pendingDiscovery: { type: 'boolean' },
+  },
+  required: ['name', 'description', 'managed'],
+  additionalProperties: true,
+}
+const skillsOverviewRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: skillScopeJsonProperties,
+  additionalProperties,
+})
+const skillsOverviewResultJsonSchema = {
+  type: 'object',
+  properties: {
+    root: { type: 'string', minLength: 1 },
+    source: { type: 'string', enum: ['session', 'registry', 'none'] },
+    sessionScoped: { type: 'boolean' },
+    warning: { type: 'string' },
+    detail: { type: 'string' },
+    manifestWarning: { type: 'string' },
+    skills: { type: 'array', items: skillViewJsonSchema },
+  },
+  required: ['root', 'source', 'sessionScoped', 'skills'],
+  additionalProperties: true,
+}
+const skillsReadRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { name: { type: 'string', minLength: 1 }, ...skillScopeJsonProperties },
+  required: ['name'],
+  additionalProperties,
+})
+const skillsReadResultJsonSchema = {
+  type: 'object',
+  properties: {
+    ...skillViewJsonSchema.properties,
+    content: { type: 'string' },
+    truncated: { type: 'boolean' },
+  },
+  required: ['name', 'description', 'managed'],
+  additionalProperties: true,
+}
+const skillsSaveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    skill: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        description: { type: 'string' },
+        whenToUse: { type: 'string' },
+        body: { type: 'string' },
+        userInvocable: { type: 'boolean' },
+        modelInvocable: { type: 'boolean' },
+      },
+      required: ['name', 'description', 'body'],
+      additionalProperties: true,
+    },
+  },
+  required: ['skill'],
+  additionalProperties,
+})
+const skillsSaveResultJsonSchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', minLength: 1 },
+    path: { type: 'string', minLength: 1 },
+    managed: { type: 'boolean' },
+  },
+  required: ['name', 'path', 'managed'],
+  additionalProperties: true,
+}
+const skillsRemoveRequestJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: { name: { type: 'string', minLength: 1 } },
+  required: ['name'],
+  additionalProperties,
+})
+const skillsRemoveResultJsonSchema = {
+  type: 'object',
+  properties: {
+    removed: { type: 'boolean' },
+    directoryRemoved: { type: 'boolean' },
+  },
+  required: ['removed', 'directoryRemoved'],
+  additionalProperties: true,
+}
+
+// ---------------------------------------------------------------------------
 // Prompt enhancement (`promptEnhancer/*`), merged from `@local/prompt-enhancer`.
 // The registry accepts one contribution per package + face, so both namespaces
 // share this single Remote info; the namespace segment keeps them independent.
@@ -710,12 +1148,21 @@ const attachmentFields = () => ({
   name: z.string().optional(),
 })
 
+/** Text read from a non-image file chip in the current composer. */
+const documentFields = () => ({
+  name: z.string().max(DOCUMENT_LIMITS.maxNameChars * 2),
+  text: z.string().min(1).max(DOCUMENT_LIMITS.wireChars),
+  truncated: z.boolean().optional(),
+})
+
 const enhancerRequestFields = () => ({
   sessionId: z.string().min(1),
   prompt: z.string().min(1),
   command: z.object(commandFields()).optional(),
   references: z.array(z.object(referenceFields())).optional(),
   attachments: z.array(z.object(attachmentFields())).optional(),
+  documents: z.array(z.object(documentFields())).max(DOCUMENT_LIMITS.maxDocuments).optional(),
+  documentSkipped: z.number().int().min(0).max(DOCUMENT_LIMITS.maxReportedSkips).optional(),
 })
 
 const strictEnhancerRequestFields = () => ({
@@ -724,6 +1171,8 @@ const strictEnhancerRequestFields = () => ({
   command: z.strictObject(commandFields()).optional(),
   references: z.array(z.strictObject(referenceFields())).optional(),
   attachments: z.array(z.strictObject(attachmentFields())).optional(),
+  documents: z.array(z.strictObject(documentFields())).max(DOCUMENT_LIMITS.maxDocuments).optional(),
+  documentSkipped: z.number().int().min(0).max(DOCUMENT_LIMITS.maxReportedSkips).optional(),
 })
 
 const enhancerRequestSchema = () => (enhancerRequestSchemaValue ??= z.object(enhancerRequestFields()))
@@ -743,6 +1192,15 @@ const contextNotesSchema = () => (contextNotesSchemaValue ??= z.object({
     reason: z.string().optional(),
   })),
   images: z.object({ read: z.number(), skipped: z.number() }),
+  documents: z.object({
+    read: z.number(),
+    skipped: z.number(),
+    truncated: z.array(z.object({ name: z.string(), chars: z.number() })),
+  }),
+  expanded: z.object({
+    retries: z.number(),
+    maxTokens: z.number(),
+  }).optional(),
 }))
 
 const enhancerResultSchema = () => (enhancerResultSchemaValue ??= z.object({
@@ -824,6 +1282,17 @@ const attachmentJsonSchema = additionalProperties => ({
   additionalProperties,
 })
 
+const documentJsonSchema = additionalProperties => ({
+  type: 'object',
+  properties: {
+    name: { type: 'string', maxLength: DOCUMENT_LIMITS.maxNameChars * 2 },
+    text: { type: 'string', minLength: 1, maxLength: DOCUMENT_LIMITS.wireChars },
+    truncated: { type: 'boolean' },
+  },
+  required: ['name', 'text'],
+  additionalProperties,
+})
+
 const enhancerRequestJsonSchema = additionalProperties => ({
   type: 'object',
   properties: {
@@ -837,6 +1306,16 @@ const enhancerRequestJsonSchema = additionalProperties => ({
     },
     references: { type: 'array', items: referenceJsonSchema(additionalProperties) },
     attachments: { type: 'array', items: attachmentJsonSchema(additionalProperties) },
+    documents: {
+      type: 'array',
+      maxItems: DOCUMENT_LIMITS.maxDocuments,
+      items: documentJsonSchema(additionalProperties),
+    },
+    documentSkipped: {
+      type: 'number',
+      minimum: 0,
+      maximum: DOCUMENT_LIMITS.maxReportedSkips,
+    },
   },
   required: ['sessionId', 'prompt'],
   additionalProperties,
@@ -867,8 +1346,35 @@ const contextNotesJsonSchema = {
       required: ['read', 'skipped'],
       additionalProperties: true,
     },
+    documents: {
+      type: 'object',
+      properties: {
+        read: { type: 'number' },
+        skipped: { type: 'number' },
+        truncated: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, chars: { type: 'number' } },
+            required: ['name', 'chars'],
+            additionalProperties: true,
+          },
+        },
+      },
+      required: ['read', 'skipped', 'truncated'],
+      additionalProperties: true,
+    },
+    expanded: {
+      type: 'object',
+      properties: {
+        retries: { type: 'number' },
+        maxTokens: { type: 'number' },
+      },
+      required: ['retries', 'maxTokens'],
+      additionalProperties: true,
+    },
   },
-  required: ['historyMessages', 'files', 'images'],
+  required: ['historyMessages', 'files', 'images', 'documents'],
   additionalProperties: true,
 }
 
@@ -925,7 +1431,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Outcome of recalling the targeted message, including replacement session id and recalled text.',
         jsonSchema: recallResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 776, column: 3 },
+      sourceLocation: { file: 'index.js', line: 852, column: 3 },
     },
     'chatToolbox/finalizeArchive': {
       service: 'chatToolbox',
@@ -959,7 +1465,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1037, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1113, column: 3 },
     },
     'chatToolbox/undoRecall': {
       service: 'chatToolbox',
@@ -993,7 +1499,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restoration confirmation.',
         jsonSchema: undoResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1052, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1128, column: 3 },
     },
     'chatToolbox/archiveChild': {
       service: 'chatToolbox',
@@ -1027,7 +1533,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1096, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1172, column: 3 },
     },
     'chatToolbox/purgeResidues': {
       service: 'chatToolbox',
@@ -1059,7 +1565,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Paths removed from disk and per-path failures.',
         jsonSchema: purgeResiduesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 715, column: 3 },
+      sourceLocation: { file: 'index.js', line: 791, column: 3 },
     },
     'chatToolbox/uiOptions': {
       service: 'chatToolbox',
@@ -1074,7 +1580,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).',
         jsonSchema: uiOptionsResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1178, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1254, column: 3 },
     },
     'chatToolbox/scanSlash': {
       service: 'chatToolbox',
@@ -1108,7 +1614,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'All slash-menu rows with source group, name, and source description.',
         jsonSchema: scanSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1205, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1281, column: 3 },
     },
     'chatToolbox/translateSlash': {
       service: 'chatToolbox',
@@ -1142,7 +1648,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Chinese translations keyed by source group and name.',
         jsonSchema: translateSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1260, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1336, column: 3 },
     },
     'chatToolbox/translateChat': {
       service: 'chatToolbox',
@@ -1176,7 +1682,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.',
         jsonSchema: translateChatResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1308, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1384, column: 3 },
     },
     'chatToolbox/saveSlashOverrides': {
       service: 'chatToolbox',
@@ -1210,7 +1716,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The merged override dictionary after persisting.',
         jsonSchema: saveSlashOverridesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1361, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1437, column: 3 },
     },
     'chatToolbox/mcpOverview': {
       service: 'chatToolbox',
@@ -1225,7 +1731,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.',
         jsonSchema: mcpOverviewJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1386, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1462, column: 3 },
     },
     'chatToolbox/mcpStatuses': {
       service: 'chatToolbox',
@@ -1240,7 +1746,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'One normalized runtime status per server the manager reports.',
         jsonSchema: mcpStatusesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1401, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1477, column: 3 },
     },
     'chatToolbox/mcpSaveServer': {
       service: 'chatToolbox',
@@ -1272,7 +1778,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The stored server name and the owning manager row id.',
         jsonSchema: mcpSaveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1417, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1493, column: 3 },
     },
     'chatToolbox/mcpRemoveServer': {
       service: 'chatToolbox',
@@ -1304,7 +1810,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Removal confirmation.',
         jsonSchema: mcpRemoveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1433, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1509, column: 3 },
     },
     'chatToolbox/mcpProbeServer': {
       service: 'chatToolbox',
@@ -1336,7 +1842,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Stage-classified probe outcome with tool names and independent cleanup result.',
         jsonSchema: mcpProbeResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1448, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1524, column: 3 },
     },
     'chatToolbox/mcpRestartServer': {
       service: 'chatToolbox',
@@ -1368,7 +1874,262 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restart confirmation.',
         jsonSchema: mcpRestartResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1463, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1539, column: 3 },
+    },
+    'chatToolbox/hubStatus': {
+      service: 'chatToolbox',
+      description: 'Report which expert, skill, and connector sources the running DSH exposes, with counts where they are cheap to read.',
+      invocation: { kind: 'direct' },
+      parameters: [],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#HubStatus`,
+        create: hubStatusSchema,
+        description: 'Availability of the agent-preset registry, of the skill registry and the Session-addressed catalog, and of the MCP manager row.',
+        jsonSchema: hubStatusJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1555, column: 3 },
+    },
+    'chatToolbox/expertsOverview': {
+      service: 'chatToolbox',
+      description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
+      invocation: { kind: 'direct' },
+      parameters: [],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ExpertsOverview`,
+        create: expertsOverviewSchema,
+        description: 'Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.',
+        jsonSchema: expertsOverviewJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1571, column: 3 },
+    },
+    'chatToolbox/expertsRead': {
+      service: 'chatToolbox',
+      description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Preset id or expert id.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsReadRequest`,
+          create: expertsReadRequestSchema,
+          jsonSchema: expertsReadRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsReadRequest`,
+          create: strictExpertsReadRequestSchema,
+          jsonSchema: expertsReadRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ExpertsReadResult`,
+        create: expertsReadResultSchema,
+        description: 'One preset composition or one stored expert, distinguished by kind.',
+        jsonSchema: expertsReadResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1586, column: 3 },
+    },
+    'chatToolbox/expertsSave': {
+      service: 'chatToolbox',
+      description: 'Create or replace one expert, persist it, and register it as a preset.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'The expert to store; invalid input comes back as per-field errors.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsSaveRequest`,
+          create: expertsSaveRequestSchema,
+          jsonSchema: expertsSaveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsSaveRequest`,
+          create: strictExpertsSaveRequestSchema,
+          jsonSchema: expertsSaveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ExpertsSaveResult`,
+        create: expertsSaveResultSchema,
+        description: 'The stored expert with its registration state.',
+        jsonSchema: expertsSaveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1601, column: 3 },
+    },
+    'chatToolbox/expertsRemove': {
+      service: 'chatToolbox',
+      description: 'Delete one expert and withdraw its preset registration.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Expert id to delete.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsRemoveRequest`,
+          create: expertsRemoveRequestSchema,
+          jsonSchema: expertsRemoveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#ExpertsRemoveRequest`,
+          create: strictExpertsRemoveRequestSchema,
+          jsonSchema: expertsRemoveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ExpertsRemoveResult`,
+        create: expertsRemoveResultSchema,
+        description: 'Removal confirmation.',
+        jsonSchema: expertsRemoveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1616, column: 3 },
+    },
+    'chatToolbox/skillsOverview': {
+      service: 'chatToolbox',
+      description: 'List the skills visible to one Session or the Host registry, with plugin ownership flags.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Optional Session id and working directory that select the skill view.',
+        source: 'json',
+        acceptsUndefined: true,
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsOverviewRequest`,
+          create: skillsOverviewRequestSchema,
+          jsonSchema: skillsOverviewRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsOverviewRequest`,
+          create: strictSkillsOverviewRequestSchema,
+          jsonSchema: skillsOverviewRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#SkillsOverview`,
+        create: skillsOverviewResultSchema,
+        description: 'The user skill root, discovery source, and visible skills.',
+        jsonSchema: skillsOverviewResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1632, column: 3 },
+    },
+    'chatToolbox/skillsRead': {
+      service: 'chatToolbox',
+      description: 'Read one visible skill instruction file, capped for preview.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Skill name plus the optional Session scope used for discovery.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsReadRequest`,
+          create: skillsReadRequestSchema,
+          jsonSchema: skillsReadRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsReadRequest`,
+          create: strictSkillsReadRequestSchema,
+          jsonSchema: skillsReadRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#SkillsReadResult`,
+        create: skillsReadResultSchema,
+        description: 'Skill metadata and, for a local file, its bounded text content.',
+        jsonSchema: skillsReadResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1650, column: 3 },
+    },
+    'chatToolbox/skillsSave': {
+      service: 'chatToolbox',
+      description: 'Add a skill under the user DSH skill root and record its ownership.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Skill name, description, optional when-to-use and invocation flags, and Markdown body.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsSaveRequest`,
+          create: skillsSaveRequestSchema,
+          jsonSchema: skillsSaveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsSaveRequest`,
+          create: strictSkillsSaveRequestSchema,
+          jsonSchema: skillsSaveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#SkillsSaveResult`,
+        create: skillsSaveResultSchema,
+        description: 'The written skill name and absolute SKILL.md path.',
+        jsonSchema: skillsSaveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1669, column: 3 },
+    },
+    'chatToolbox/skillsRemove': {
+      service: 'chatToolbox',
+      description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
+      invocation: { kind: 'direct' },
+      parameters: [{
+        name: 'request',
+        wire: 'request',
+        description: 'Skill name to delete.',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsRemoveRequest`,
+          create: skillsRemoveRequestSchema,
+          jsonSchema: skillsRemoveRequestJsonSchema(true),
+        },
+        strictCodec: {
+          mode: 'strict',
+          typeSymbol: `${PACKAGE}#SkillsRemoveRequest`,
+          create: strictSkillsRemoveRequestSchema,
+          jsonSchema: skillsRemoveRequestJsonSchema(false),
+        },
+      }],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#SkillsRemoveResult`,
+        create: skillsRemoveResultSchema,
+        description: 'Removal confirmation and whether the skill directory itself was removed.',
+        jsonSchema: skillsRemoveResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1684, column: 3 },
     },
     'promptEnhancer/enhance': {
       service: 'promptEnhancer',
@@ -1402,7 +2163,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'A complete, non-empty enhanced prompt with every supplied reference marker preserved, plus what context was read, skipped, or truncated.',
         jsonSchema: enhancerResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 56, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 61, column: 3 },
     },
     'promptEnhancer/preview': {
       service: 'promptEnhancer',
@@ -1434,7 +2195,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'A complete, non-empty rewrite of the sample prompt.',
         jsonSchema: enhancerResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 60, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 65, column: 3 },
     },
     'promptEnhancer/listModels': {
       service: 'promptEnhancer',
@@ -1466,7 +2227,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Available provider/model routes and their model-specific reasoning efforts.',
         jsonSchema: modelListResultJsonSchema,
       },
-      sourceLocation: { file: 'src/enhancer/service.js', line: 72, column: 3 },
+      sourceLocation: { file: 'src/enhancer/service.js', line: 77, column: 3 },
     },
   },
 }, z)

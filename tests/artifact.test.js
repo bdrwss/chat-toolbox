@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { UPSTREAM_RULES_BANNER } from '../scripts/build.mjs'
 
 const root = new URL('../', import.meta.url)
 const read = rel => readFile(new URL(rel, root), 'utf8')
@@ -20,6 +21,10 @@ test('browser artifact is a self-contained loader with only baseline externals',
     '@deepseek-ai/dsh-client-ui-workspace',
     'document.querySelector',
     'execCommand',
+    // The hub has one entry only: its left-navigation panel. It must not be
+    // projected into plugin details or duplicated as a standalone MCP section.
+    'plugins.detail.section',
+    'chat-toolbox-mcp',
   ]) {
     assert.equal(artifact.includes(forbidden), false, `forbidden browser pattern: ${forbidden}`)
   }
@@ -61,7 +66,7 @@ test('browser artifact exactly matches an in-memory build of the current sources
     external: ['react', 'react-dom', 'zod'],
     logLevel: 'silent',
   })
-  const expected = `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${result.outputFiles[0].text}\nreturn module.exports;}});\n`
+  const expected = `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}\n${result.outputFiles[0].text}\nreturn module.exports;}});\n`
   assert.equal(await read('client.js'), expected)
 })
 

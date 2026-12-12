@@ -236,6 +236,9 @@ export function validateDraft(input, options = {}) {
   const transport = normalizeTransport(draft.transport)
   if (transport === 'stdio') {
     if (!hasConfigValue(draft.command)) errors.command = 'mcpErrorCommandRequired'
+    else if (typeof draft.command === 'string' && /^https?:\/\//i.test(draft.command.trim())) {
+      errors.command = 'mcpErrorCommandLooksLikeUrl'
+    }
     if (Array.isArray(draft.args) && draft.args.some(value => isPlainObject(value) && typeof value.js !== 'string')) {
       errors.args = 'mcpErrorArgsInvalid'
     }
@@ -256,6 +259,138 @@ export function validateDraft(input, options = {}) {
     }
   }
   return { ok: Object.keys(errors).length === 0, errors, draft }
+}
+
+// ---------------------------------------------------------------------------
+// Friendly names for the add form
+// ---------------------------------------------------------------------------
+
+/** Launchers whose own name says nothing about the server being started. */
+const GENERIC_COMMANDS = new Set([
+  'npx', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'deno', 'uv', 'uvx', 'pipx',
+  'docker', 'podman', 'node', 'nodejs', 'python', 'python3', 'py', 'cmd',
+  'powershell', 'pwsh', 'java', 'ruby', 'go', 'run',
+])
+
+/** Options whose following argument is a value, never a server/package name. */
+const OPTIONS_WITH_VALUES = new Set([
+  '--api-key', '--token', '--auth-token', '--access-token', '--header', '--headers',
+  '--env', '--env-file', '--cwd', '--directory', '--workdir', '--package', '--scope',
+  '--registry', '--transport', '--port', '--host', '--config', '--config-file',
+  '-e', '-p', '-w',
+])
+
+const IGNORED_HOST_LABELS = new Set(['mcp', 'www', 'api', 'app', 'server', 'cloud'])
+const HOST_SUFFIXES = new Set(['com', 'org', 'net', 'io', 'dev', 'ai', 'cn', 'co', 'app', 'cloud', 'sh', 'me'])
+
+/** Lower-case a candidate into the manager's server-name alphabet. */
+function slugify(value) {
+  if (typeof value !== 'string') return undefined
+  const slug = value
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 32)
+    .replace(/[-_]+$/g, '')
+  return slug === '' ? undefined : slug
+}
+
+/** Turn a package/script name into the short name people expect. */
+function simplifyPackageName(name) {
+  let base = name
+    .replace(/@[^/]+$/, '') // a trailing @latest / @1.2.3, not the scope
+    .split(/[\\/]/)
+    .pop()
+    .replace(/\.(?:js|mjs|cjs|ts|py|exe|cmd|bat|ps1|sh)$/i, '')
+  base = base.replace(/^mcp-server-/, '').replace(/^server-/, '').replace(/-mcp$/, '')
+  return slugify(base)
+}
+
+/** One argument/command token, with its npm scope available as a fallback. */
+function slugFromToken(token) {
+  if (typeof token !== 'string') return undefined
+  const value = token.trim().replace(/^["']|["']$/g, '')
+  if (value === '' || value === '.' || value === '..' || value.includes('://')) return undefined
+  const scoped = /^@([^/]+)\/(.+)$/.exec(value)
+  const slug = simplifyPackageName(value)
+  if (slug !== undefined && slug !== 'mcp') return slug
+  if (scoped !== null) return slugify(scoped[1])
+  return slug
+}
+
+/** First useful positional token; flags and the values of known options are skipped. */
+function slugFromArgs(args) {
+  if (!Array.isArray(args)) return undefined
+  let skipNext = false
+  for (const raw of args) {
+    if (typeof raw !== 'string') continue
+    const token = raw.trim()
+    if (skipNext) { skipNext = false; continue }
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && OPTIONS_WITH_VALUES.has(token.toLowerCase())) skipNext = true
+      continue
+    }
+    const slug = slugFromToken(token)
+    if (slug !== undefined) return slug
+  }
+  return undefined
+}
+
+/** Name from a remote URL: mcp.context7.com → context7. */
+function slugFromUrl(value) {
+  if (typeof value !== 'string' || value.trim() === '') return undefined
+  let url
+  try { url = new URL(value) } catch { return undefined }
+  if (url.hostname === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(url.hostname)) return 'local'
+  const labels = url.hostname.toLowerCase().split('.')
+  const useful = labels.filter(label => !IGNORED_HOST_LABELS.has(label) && !HOST_SUFFIXES.has(label))
+  for (const label of useful) {
+    const slug = slugify(label)
+    if (slug !== undefined) return slug
+  }
+  const firstPath = url.pathname.split('/').filter(Boolean)
+    .find(part => !['mcp', 'sse', 'v1', 'v2', 'api'].includes(part.toLowerCase()))
+  return slugify(firstPath) ?? (labels.includes('localhost') ? 'local' : undefined)
+}
+
+/** Append -2, -3, … while keeping the result within the 32-character limit. */
+export function uniqueServerName(base, existingNames = [], originalName) {
+  const used = new Set((Array.isArray(existingNames) ? existingNames : []).filter(name => name !== originalName))
+  const root = String(base).slice(0, 32)
+  if (!used.has(root)) return root
+  for (let index = 2; index < 1000; index += 1) {
+    const suffix = `-${String(index)}`
+    const candidate = `${root.slice(0, 32 - suffix.length)}${suffix}`
+    if (!used.has(candidate)) return candidate
+  }
+  return undefined
+}
+
+/**
+ * Suggest a unique server name from a draft's package, script, command, or
+ * URL. Returns undefined when the draft has no identifiable source yet, so
+ * an empty form does not get a meaningless name on blur.
+ *
+ * @param {object} draft Editor/wire draft (literal strings or `{ js }` values).
+ * @param {{ existingNames?: string[], originalName?: string }} [options]
+ * @returns {string | undefined}
+ */
+export function suggestServerName(draft, options = {}) {
+  if (!isPlainObject(draft)) return undefined
+  let base
+  if (normalizeTransport(draft.transport) === 'stdio') {
+    base = (typeof draft.command === 'string' && /^https?:\/\//i.test(draft.command.trim())
+      ? slugFromUrl(draft.command.trim())
+      : slugFromArgs(draft.args)
+        ?? (typeof draft.command === 'string' && !GENERIC_COMMANDS.has(
+          draft.command.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase(),
+        ) ? slugFromToken(draft.command) : undefined))
+  } else if (typeof draft.url === 'string') {
+    base = slugFromUrl(draft.url)
+  }
+  if (base === undefined) return undefined
+  return uniqueServerName(base, options.existingNames, options.originalName)
 }
 
 /**
@@ -367,4 +502,214 @@ export function configEqual(left, right) {
     return leftKeys.every((key, index) => key === rightKeys[index] && configEqual(left[key], right[key]))
   }
   return false
+}
+
+// ---------------------------------------------------------------------------
+// Common `mcpServers` JSON (Claude Desktop / Code, WorkBuddy, …)
+// ---------------------------------------------------------------------------
+
+/** Transport spellings other tools write; anything else is rejected, not guessed. */
+const JSON_TRANSPORTS = Object.freeze({
+  stdio: 'stdio',
+  http: 'streamable-http',
+  'streamable-http': 'streamable-http',
+  streamableHttp: 'streamable-http',
+})
+
+/**
+ * One scalar from foreign JSON. Numbers and booleans become strings; the
+ * plugin's own `!!js ` spelling is accepted so an exported expression can be
+ * imported again. A structured value is not guessed at.
+ */
+function importValue(value) {
+  if (typeof value === 'string') return parseExpressionText(value)
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return undefined
+}
+
+function looksLikeServer(value) {
+  return isPlainObject(value)
+    && (typeof value.command === 'string' || typeof value.url === 'string')
+}
+
+/**
+ * Locate the server map in a pasted document. Accepts the usual
+ * `{ "mcpServers": { … } }`, the manager-shaped `{ "servers": { … } }`, and a
+ * bare map of name → entry (useful when copying one server from a larger file).
+ */
+function serverMapOf(document) {
+  if (!isPlainObject(document)) return undefined
+  if (isPlainObject(document.mcpServers)) return document.mcpServers
+  if (isPlainObject(document.servers)) return document.servers
+  const entries = Object.values(document)
+  if (entries.length > 0 && entries.every(looksLikeServer)) return document
+  return undefined
+}
+
+/**
+ * Parse and validate a pasted `mcpServers` JSON document.
+ *
+ * Every entry is normalized into the same draft shape the form uses, so the
+ * Host's normal save path remains the only writer. Names that are already
+ * configured are errors; the caller imports only when every entry is clean.
+ * An unsupported remote transport (notably SSE) is reported instead of being
+ * silently treated as HTTP.
+ *
+ * @param {string} text Pasted JSON.
+ * @param {{ existingNames?: string[], originalName?: string }} [options]
+ *   Names already in the profile and, when editing, the name being replaced.
+ * @returns {{
+ *   error?: { code: string, detail?: string },
+ *   servers: Array<{ name: string, draft: object, errors: Array<{ code: string, params?: object }> }>,
+ * }}
+ */
+export function parseServerJson(text, options = {}) {
+  let document
+  try {
+    document = JSON.parse(String(text ?? ''))
+  } catch (error) {
+    return {
+      error: { code: 'mcpImportJsonSyntax', detail: error instanceof SyntaxError ? error.message : String(error) },
+      servers: [],
+    }
+  }
+  const map = serverMapOf(document)
+  if (map === undefined) return { error: { code: 'mcpImportShape' }, servers: [] }
+  if (Object.keys(map).length === 0) return { error: { code: 'mcpImportNoEntries' }, servers: [] }
+
+  const claimed = new Set((options.existingNames ?? []).filter(name => name !== options.originalName))
+  const servers = []
+  for (const [rawName, rawEntry] of Object.entries(map)) {
+    const name = rawName.trim()
+    const errors = []
+    if (!SERVER_NAME_PATTERN.test(name)) errors.push({ code: 'mcpErrorNamePattern' })
+    if (claimed.has(name)) errors.push({ code: 'mcpErrorNameTaken' })
+
+    if (!isPlainObject(rawEntry)) {
+      errors.push({ code: 'mcpImportEntryShape' })
+      servers.push({ name, draft: normalizeEntry(undefined), errors })
+      claimed.add(name)
+      continue
+    }
+
+    const rawTransport = rawEntry.transport ?? rawEntry.type
+    let transport
+    if (rawTransport === undefined || rawTransport === '') {
+      // The common convention is that a missing type means stdio; a bare url
+      // is the unambiguous remote case.
+      transport = rawEntry.url !== undefined && rawEntry.command === undefined
+        ? 'streamable-http'
+        : 'stdio'
+    } else {
+      transport = JSON_TRANSPORTS[String(rawTransport)]
+      if (transport === undefined) {
+        errors.push({ code: 'mcpImportUnsupportedTransport', params: { transport: String(rawTransport) } })
+      }
+    }
+
+    const args = rawEntry.args
+    if (rawEntry.args !== undefined && (!Array.isArray(rawEntry.args)
+      || rawEntry.args.some(value => importValue(value) === undefined))) {
+      errors.push({ code: 'mcpImportArgsShape' })
+    }
+    for (const field of ['env', 'headers']) {
+      const record = rawEntry[field]
+      if (record === undefined) continue
+      if (!isPlainObject(record)) {
+        errors.push({ code: 'mcpImportPairsShape', params: { field } })
+      } else if (Object.values(record).some(value => importValue(value) === undefined)) {
+        errors.push({ code: 'mcpImportPairValue', params: { field } })
+      }
+    }
+    // Expressions are passed as `{ __jsExpr }` markers, not as the editor's
+    // `{ js }` draft shape: normalizeEntry converts the marker once.
+    const wireValue = value => {
+      const parsed = importValue(value)
+      return isPlainObject(parsed) && typeof parsed.js === 'string'
+        ? { __jsExpr: parsed.js }
+        : parsed
+    }
+    const wireArgs = Array.isArray(args) ? args.map(wireValue) : args
+    const wireRecord = record => {
+      if (!isPlainObject(record)) return record
+      return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, wireValue(value)]))
+    }
+    const draft = normalizeEntry({
+      ...rawEntry,
+      ...(transport === undefined ? {} : { transport }),
+      ...(rawEntry.command === undefined ? {} : { command: wireValue(rawEntry.command) }),
+      ...(rawEntry.cwd === undefined ? {} : { cwd: wireValue(rawEntry.cwd) }),
+      ...(rawEntry.url === undefined ? {} : { url: wireValue(rawEntry.url) }),
+      ...(args === undefined ? {} : { args: wireArgs }),
+      env: wireRecord(rawEntry.env),
+      headers: wireRecord(rawEntry.headers),
+    })
+    // Skip the ordinary transport-field check when the transport itself is
+    // unsupported: "url is required" would only hide the real problem.
+    if (transport !== undefined) {
+      const validation = validateDraft(draft, { name })
+      for (const code of Object.values(validation.errors)) errors.push({ code })
+    }
+    claimed.add(name)
+    servers.push({ name, draft, errors })
+  }
+  return { servers }
+}
+
+/** Turn a `{ __jsExpr }` marker into the same `!!js ` spelling the form uses. */
+function jsonValue(value) {
+  if (isExpression(value)) return `!!js ${value[EXPRESSION_KEY]}`
+  if (Array.isArray(value)) return value.map(jsonValue)
+  if (isPlainObject(value)) {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) out[key] = jsonValue(item)
+    return out
+  }
+  return value
+}
+
+/**
+ * One draft in the common `mcpServers` JSON shape. stdio omits `type`; remote
+ * entries use `"type": "http"`, which is the spelling most clients accept.
+ * DSH-only advanced fields (timeouts, reconnect, disabled) are kept when set so
+ * an export is also a usable backup for this plugin.
+ * @param {object} draft Server draft.
+ * @returns {object}
+ */
+export function jsonEntryOfDraft(draft) {
+  const entry = serializeEntry(draft)
+  const out = {}
+  if (entry.transport === 'stdio') {
+    if (entry.command !== undefined) out.command = jsonValue(entry.command)
+    if (entry.args !== undefined) out.args = jsonValue(entry.args)
+    if (entry.env !== undefined) out.env = jsonValue(entry.env)
+    if (entry.cwd !== undefined) out.cwd = jsonValue(entry.cwd)
+  } else {
+    // Keep an unfamiliar third-party transport verbatim instead of relabeling
+    // it as HTTP; only the manager's HTTP transport gets the common spelling.
+    out.type = entry.transport === 'streamable-http' ? 'http' : entry.transport
+    if (entry.url !== undefined) out.url = jsonValue(entry.url)
+    if (entry.headers !== undefined) out.headers = jsonValue(entry.headers)
+  }
+  if (entry.enabled === false) out.enabled = false
+  for (const key of NUMERIC_KEYS) {
+    if (entry[key] !== undefined) out[key] = entry[key]
+  }
+  if (entry.reconnect !== undefined) out.reconnect = entry.reconnect
+  return out
+}
+
+/**
+ * Serialize configured servers as `{ "mcpServers": { … } }`. Registrations and
+ * retained runtime entries have no editable draft and are omitted by the caller.
+ * @param {Array<{ name: string, draft: object }>} servers Configured views.
+ * @returns {string}
+ */
+export function serverJsonText(servers) {
+  const mcpServers = {}
+  for (const server of servers) {
+    if (server?.draft === undefined) continue
+    mcpServers[server.name] = jsonEntryOfDraft(server.draft)
+  }
+  return `${JSON.stringify({ mcpServers }, null, 2)}\n`
 }

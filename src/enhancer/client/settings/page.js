@@ -1,9 +1,13 @@
 import React from 'react'
-import { DEFAULT_PROFILE_ID } from '../../profiles.js'
 import { ChevronDownIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, PromptLogoIcon, TrashIcon, UploadIcon } from '../icons.js'
 import { Styles } from '../styles.js'
-import { CustomEditor, ContextToggle, DefaultEditor, Notice, ProfilePreviewPanel, ProfileSummaryCard } from './components.js'
-import { profileName } from './helpers.js'
+import {
+  ContextToggle, CustomEditor, DefaultEditor, DocumentLimitSelect, Notice,
+  ProfilePreviewPanel, ProfileSummaryCard,
+} from './components.js'
+import { DOCUMENT_LIMITS, documentCharLimit, isDocumentCharChoice } from '../../documents.js'
+import { ruleProfileOptions } from './helpers.js'
+import { CONTEXT_PREFERENCES, preferenceEnabled } from './preferences.js'
 import { downloadTextFile } from './transfer.js'
 import { usePreviewRunner } from './use-preview.js'
 import { PENDING_PROFILE_VALUE, useProfileEditor } from './use-profile-editor.js'
@@ -15,7 +19,7 @@ export { PENDING_PROFILE_VALUE }
 /** The Prompt enhancement settings section. */
 export function ProfileSettingsPage({ form, navigation, listModels, draftStore, t, preview }) {
   const {
-    snapshot, value, active, profiles, activeProfile, activeExists,
+    snapshot, value, active, profiles, activeProfile, activeBuiltin, activeExists,
     models, loadModels, busy, notice, error,
     detailsOpen, promptOpen, confirmDelete,
     draft, dirty, writable, validation, isCreating,
@@ -25,12 +29,15 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
   } = useProfileEditor({ form, navigation, draftStore, listModels, t })
   const previewRunner = usePreviewRunner({ preview, t, resetKey: active })
 
-  // The context switch is the one setting the settings page owns directly. It
-  // rides the same configuration form, so one write persists it in the profile.
-  const setContextEnabled = value => {
-    void actions.write([{ op: 'set', path: ['contextEnabled'], value }], t('contextSaved'), t('saveFailed'))
+  // Preferences write one field at a time through the same config form.
+  const setPreference = (path, enabled) => {
+    void actions.write([{ op: 'set', path: [path], value: enabled }], t('contextSaved'), t('saveFailed'))
   }
-  const contextOn = value?.contextEnabled === true
+  const shortcutOn = value?.enhanceShortcutEnabled !== false
+  const documentChars = documentCharLimit(value?.documentMaxChars)
+  const documentChoices = isDocumentCharChoice(documentChars)
+    ? DOCUMENT_LIMITS.choices
+    : [...DOCUMENT_LIMITS.choices, documentChars].sort((left, right) => left - right)
 
   const importInput = React.useRef(null)
   const onExport = () => {
@@ -77,8 +84,11 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 onChange: event => { void actions.selectProfile(event.target.value) },
               },
               !activeExists ? h('option', { value: active, disabled: true }, t('invalidActiveOption')) : null,
-              h('option', { value: DEFAULT_PROFILE_ID }, t('defaultProfile')),
-              profiles.map(profile => h('option', { key: profile.id, value: profile.id }, profileName(profile))),
+              ruleProfileOptions(profiles, t).map(option => h('option', {
+                key: option.id,
+                value: option.id,
+                'data-builtin': option.builtin ? 'true' : undefined,
+              }, option.name)),
               isCreating ? h('option', { value: PENDING_PROFILE_VALUE }, pendingLabel) : null),
               h('span', { className: 'dsh-pe-select-chevron', 'aria-hidden': true }, h(ChevronDownIcon))),
             h('button', {
@@ -118,7 +128,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
               title: detailsOpen ? t('collapseDetails') : t('details'),
               onClick: actions.toggleDetails,
             }, h(EditIcon)) : null,
-            !isCreating && activeExists && active !== DEFAULT_PROFILE_ID ? h('button', {
+            !isCreating && activeProfile !== undefined ? h('button', {
               type: 'button',
               className: `dsh-pe-icon-btn dsh-pe-icon-btn-danger${confirmDelete === active ? ' dsh-pe-icon-btn-danger-confirm' : ''}`,
               disabled: busy || !writable || dirty,
@@ -147,17 +157,40 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
               onClick: previewRunner.toggle,
             }, h(PlayIcon)))),
         value !== undefined && value !== null
-          ? h('div', { className: 'dsh-pe-context-card' },
-            h(ContextToggle, {
-              inputId: 'dsh-pe-context-enabled',
-              titleId: 'dsh-pe-context-title',
-              hintId: 'dsh-pe-context-hint',
-              title: t('contextToggleTitle'),
-              hint: t('contextToggleHint'),
-              checked: contextOn,
-              disabled: busy || !writable,
-              onChange: setContextEnabled,
-            }))
+          ? h('div', { className: 'dsh-pe-preferences' },
+            h('div', { className: 'dsh-pe-context-card' },
+              h('strong', { className: 'dsh-pe-preferences-title' }, t('contextSourcesTitle')),
+              CONTEXT_PREFERENCES.map(preference => h(ContextToggle, {
+                key: preference.path,
+                inputId: `dsh-pe-${preference.path}`,
+                titleId: `dsh-pe-${preference.path}-title`,
+                hintId: `dsh-pe-${preference.path}-hint`,
+                title: t(preference.titleKey),
+                hint: t(preference.hintKey),
+                checked: preferenceEnabled(value, preference.source),
+                disabled: busy || !writable,
+                onChange: enabled => setPreference(preference.path, enabled),
+              }))),
+              h(DocumentLimitSelect, {
+                inputId: 'dsh-pe-document-max-chars',
+                label: t('documentMaxCharsTitle'),
+                hint: t('documentMaxCharsHint'),
+                value: documentChars,
+                choices: documentChoices,
+                disabled: busy || !writable || !preferenceEnabled(value, 'files'),
+                onChange: chars => setPreference('documentMaxChars', chars),
+              }),
+            h('div', { className: 'dsh-pe-context-card' },
+              h(ContextToggle, {
+                inputId: 'dsh-pe-enhance-shortcut-enabled',
+                titleId: 'dsh-pe-enhance-shortcut-title',
+                hintId: 'dsh-pe-enhance-shortcut-hint',
+                title: t('enhanceShortcutTitle'),
+                hint: t('enhanceShortcutHint'),
+                checked: shortcutOn,
+                disabled: busy || !writable,
+                onChange: enabled => setPreference('enhanceShortcutEnabled', enabled),
+              })))
           : null,
         showModelStatus ? h('div', { className: 'dsh-pe-model-status' },
           models.status === 'loading' ? h('span', { className: 'dsh-pe-hint' }, t('modelsLoading')) : null,
@@ -166,7 +199,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
             h('button', { type: 'button', className: 'dsh-pe-btn', onClick: () => { void loadModels() } }, t('retryModels'))) : null,
           models.status === 'ready' && models.routes.length === 0 ? h('span', { className: 'dsh-pe-hint' }, t('noModelsHint')) : null) : null,
         detailsOpen ? null : h(ProfileSummaryCard, {
-          t, profile: activeProfile, active, activeExists, isCreating,
+          t, profile: activeProfile, activeBuiltin, active, activeExists, isCreating,
           routes: models.routes, modelsStatus: models.status,
         }),
         !isCreating && !activeExists
@@ -186,8 +219,15 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 onCancelCreate: actions.cancelCreate,
                 onTogglePrompt: actions.togglePrompt,
               })
-              : active === DEFAULT_PROFILE_ID
-                ? h(DefaultEditor, { t, promptOpen, setPromptOpen: actions.togglePrompt })
+              : activeBuiltin !== undefined
+                ? h(DefaultEditor, {
+                  t,
+                  rule: activeBuiltin,
+                  promptOpen,
+                  setPromptOpen: actions.togglePrompt,
+                  onDuplicate: actions.duplicateBuiltin,
+                  duplicateDisabled: addDisabled,
+                })
                 : h(CustomEditor, {
                   t, draft, writable, busy, dirty, isCreating: false,
                   validation: draft === undefined ? null : validation,

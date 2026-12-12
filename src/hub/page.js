@@ -1,0 +1,180 @@
+/**
+ * 专家 · 技能 · 连接器 hub: one left-navigation entry and one full page with
+ * three tabs.
+ *
+ * The entry uses the Host's own global-panel mechanism: an icon registered in
+ * `sidebar.panellist` and a page registered in the `main` keyed slot under the
+ * same id, which is how the shipped Plugins and Automation panels are built.
+ * Every tab stays mounted while inactive, so a search or a half-written form
+ * survives a tab switch.
+ */
+import React, { useEffect, useRef, useState } from 'react'
+import { DIALOG_STYLES } from '../client/dialog.js'
+import { SETTINGS_STYLES } from '../client/settings-ui.js'
+import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
+import { McpSettingsPage } from '../mcp/page.js'
+import { ExpertsTab } from './experts-tab.js'
+import { SkillsTab } from './skills-tab.js'
+import { HubPanelIcon } from './icons.js'
+import { callHubRemote } from './remote-call.js'
+import { HUB_STYLES } from './styles.js'
+
+const NS = 'chat-toolbox'
+const h = React.createElement
+
+/** Panel id shared by the sidebar launcher and the main-slot page. */
+export const HUB_PANEL_ID = 'chat-toolbox-hub'
+/** Launcher order among the sidebar's global panels (Plugins 0, automation 10). */
+const HUB_PANEL_ORDER = 20
+const TABS = Object.freeze([
+  { id: 'experts', label: 'hubTabExperts' },
+  { id: 'skills', label: 'hubTabSkills' },
+  { id: 'connectors', label: 'hubTabConnectors' },
+])
+
+/**
+ * The hub page: three tabs, each owning its own toolbar and data.
+ * @param {{ remote: object, t: (key: string, params?: object) => string, startSession?: (presetId: string) => void, sessionId?: string, selection?: object }} props
+ */
+const noopSubscribe = () => () => {}
+const undefinedSnapshot = () => undefined
+
+export function HubPage({ remote, t, startSession, sessionId: explicitSessionId, selection }) {
+  const hasSelection = selection && typeof selection.subscribe === 'function'
+  const storedSessionId = React.useSyncExternalStore(
+    hasSelection ? listener => selection.subscribe(listener) : noopSubscribe,
+    hasSelection ? () => selection.getSnapshot()?.sessionId : undefinedSnapshot,
+    undefinedSnapshot,
+  )
+  const sessionId = explicitSessionId ?? storedSessionId
+  const [tab, setTab] = useState('experts')
+  const [status, setStatus] = useState(undefined)
+  const tabRefs = useRef([])
+  // One toast list for the whole page: every tab reports into it, so toasts
+  // from different tabs stack in one place instead of overlapping.
+  const toasts = useToasts()
+
+  // One read-only answer says what each tab can show. A build without it keeps
+  // the static subtitle and nothing else changes.
+  useEffect(() => {
+    let disposed = false
+    void callHubRemote(remote, 'hubStatus')
+      .then(value => { if (!disposed) setStatus(value) })
+      .catch(() => { /* the subtitle still describes the page */ })
+    return () => { disposed = true }
+  }, [remote])
+
+  const summary = status === undefined ? '' : [
+    status.experts?.available === true ? t('hubExpertsSummary', { count: status.experts.count ?? 0 }) : undefined,
+    status.skills?.registry === true || status.skills?.sessionCatalog === true ? t('hubSkillsSummary') : undefined,
+    status.connectors?.available === true
+      ? t('hubConnectorsSummary', {
+        count: status.connectors.count ?? 0,
+        mode: t(status.connectors.writable === true ? 'hubWritable' : 'hubReadOnly'),
+      })
+      : undefined,
+  ].filter(Boolean).join(' · ')
+
+  // The arrow keys, Home, and End move between the tabs and select the one
+  // they land on, as a tab list is expected to behave.
+  const moveTab = (event, index) => {
+    const last = TABS.length - 1
+    const next = event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+      : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? last
+      : undefined
+    if (next === undefined) return
+    event.preventDefault()
+    setTab(TABS[next].id)
+    tabRefs.current[next]?.focus?.()
+  }
+
+  return h('div', { className: 'dsh-ct-hub' },
+    h('style', null, SETTINGS_STYLES, HUB_STYLES, DIALOG_STYLES, TOAST_STYLES),
+    h('header', { className: 'dsh-ct-hub-head' },
+      h('h2', null, t('hubTitle')),
+      h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle')),
+      summary === '' ? null : h('p', { className: 'dsh-ct-hub-summary' }, summary)),
+    h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel') },
+      // One pill behind the buttons, moved by a whole column plus the grid gap.
+      h('span', {
+        className: 'dsh-ct-hub-tab-indicator',
+        'aria-hidden': true,
+        style: { transform: `translateX(calc(${String(TABS.findIndex(entry => entry.id === tab) * 100)}% + ${String(TABS.findIndex(entry => entry.id === tab) * 2)}px))` },
+      }),
+      TABS.map((entry, index) => h('button', {
+        key: entry.id,
+        ref: node => { tabRefs.current[index] = node },
+        type: 'button',
+        role: 'tab',
+        id: `dsh-ct-hub-tab-${entry.id}`,
+        className: 'dsh-mr-tab',
+        'aria-selected': tab === entry.id,
+        'aria-controls': `dsh-ct-hub-panel-${entry.id}`,
+        tabIndex: tab === entry.id ? 0 : -1,
+        onClick: () => { setTab(entry.id) },
+        onKeyDown: event => moveTab(event, index),
+      }, t(entry.label)))),
+    h('div', { className: 'dsh-ct-hub-body' },
+      TABS.map(entry => h('div', {
+        key: entry.id,
+        role: 'tabpanel',
+        id: `dsh-ct-hub-panel-${entry.id}`,
+        'aria-labelledby': `dsh-ct-hub-tab-${entry.id}`,
+        className: 'dsh-ct-hub-panel',
+        hidden: tab !== entry.id,
+      }, entry.id === 'experts'
+        ? h(ExpertsTab, { remote, t, startSession, toasts })
+        : entry.id === 'skills'
+          ? h(SkillsTab, { remote, t, sessionId, toasts })
+          : h(McpSettingsPage, { remote, t, embedded: true, active: tab === 'connectors', toasts })))),
+    h(ToastViewport, { toasts: toasts.toasts, onDismiss: toasts.dismiss, closeLabel: t('hubCloseToast') }))
+}
+
+/**
+ * Register the hub's two surfaces. Each is registered on its own so a renamed
+ * slot in a future DSH disables only that surface, never the rest of the plugin.
+ * @param {object} ctx Client context.
+ * @param {object} remote The plugin's `chatToolbox` Remote namespace.
+ * @returns {() => void} Disposer that withdraws both registrations.
+ */
+export function registerHub(ctx, remote) {
+  const t = ctx.locale.bind(NS)
+  // Starting a session with one preset is the Host workspace UI's own action;
+  // a build without it leaves 「使用」 unavailable instead of failing the page.
+  const startSession = typeof ctx.uiWorkspace?.startSession === 'function'
+    ? (presetId) => { ctx.uiWorkspace.startSession(undefined, { agentPreset: presetId }) }
+    : undefined
+  // The current Session selects the skill view (cwd + preset). Its observable
+  // selection store is read by HubPage with useSyncExternalStore.
+  const selection = ctx.uiWorkspace?.selection
+  const disposers = []
+  const guarded = (label, register) => {
+    try {
+      disposers.push(register())
+    } catch (error) {
+      console.warn(`chat-toolbox: ${label} unavailable in this DSH version: ${error?.message ?? error}`)
+    }
+  }
+  guarded('sidebar.panellist', () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: HUB_PANEL_ID,
+    order: HUB_PANEL_ORDER,
+    locale: NS,
+    label: () => t('hubNav'),
+  }, HubPanelIcon)))
+  guarded('main', () => ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: HUB_PANEL_ID,
+    locale: NS,
+    inject: () => ({ remote, startSession, selection }),
+  }, HubPage)))
+  return () => {
+    for (const dispose of [...disposers].reverse()) {
+      try {
+        if (typeof dispose === 'function') dispose()
+      } catch { /* already withdrawn */ }
+    }
+  }
+}

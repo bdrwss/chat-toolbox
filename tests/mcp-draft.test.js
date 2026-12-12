@@ -10,13 +10,18 @@ import {
   formatPairs,
   hasConfigValue,
   isExpression,
+  jsonEntryOfDraft,
   normalizeEntry,
   normalizeStatus,
   normalizeTransport,
   parseExpressionText,
   parseList,
   parsePairs,
+  parseServerJson,
   serializeEntry,
+  serverJsonText,
+  suggestServerName,
+  uniqueServerName,
   validateDraft,
 } from '../src/mcp/draft.js'
 
@@ -175,6 +180,10 @@ test('validateDraft checks the name, the transport fields, and the timers', () =
   )
 
   assert.equal(validateDraft({ transport: 'stdio' }, { name: 'x' }).errors.command, 'mcpErrorCommandRequired')
+  assert.equal(
+    validateDraft({ transport: 'stdio', command: 'https://mcp.context7.com/mcp' }, { name: 'x' }).errors.command,
+    'mcpErrorCommandLooksLikeUrl',
+  )
   assert.equal(validateDraft({ transport: 'streamable-http' }, { name: 'x' }).errors.url, 'mcpErrorUrlRequired')
   assert.equal(
     validateDraft({ transport: 'streamable-http', url: 'ftp://example.com' }, { name: 'x' }).errors.url,
@@ -259,6 +268,141 @@ test('normalizeStatus flattens every manager state the page labels', () => {
   assert.deepEqual(normalizeStatus({ state: 'closed', result: { closeConfirmed: true } }), { state: 'closed', closeConfirmed: true })
   assert.deepEqual(normalizeStatus({ state: 'disabled' }), { state: 'disabled' })
   assert.deepEqual(normalizeStatus({ state: 'waiting-credentials', lastError: '' }), { state: 'waiting-credentials' })
+})
+
+test('parseServerJson reads the usual mcpServers document into form drafts', () => {
+  const result = parseServerJson(JSON.stringify({
+    mcpServers: {
+      filesystem: {
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem', 1],
+        env: { LOG_LEVEL: 'info', PORT: 3000 },
+      },
+      remote: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer x' } },
+    },
+  }))
+  assert.equal(result.error, undefined)
+  assert.deepEqual(result.servers.map(entry => entry.name), ['filesystem', 'remote'])
+  assert.deepEqual(result.servers.map(entry => entry.errors), [[], []])
+  const [stdio, http] = result.servers.map(entry => entry.draft)
+  assert.equal(stdio.transport, 'stdio')
+  assert.equal(stdio.command, 'npx')
+  assert.deepEqual(stdio.args, ['-y', '@modelcontextprotocol/server-filesystem', '1'])
+  assert.deepEqual(stdio.env, { LOG_LEVEL: 'info', PORT: '3000' })
+  assert.equal(http.transport, 'streamable-http')
+  assert.equal(http.url, 'https://example.invalid/mcp')
+  assert.deepEqual(http.headers, { Authorization: 'Bearer x' })
+})
+
+test('parseServerJson accepts the manager key and a bare server map', () => {
+  assert.equal(parseServerJson(JSON.stringify({ servers: { a: { command: 'a' } } })).servers.length, 1)
+  const bare = parseServerJson(JSON.stringify({ a: { command: 'a' }, b: { url: 'https://b.invalid/mcp' } }))
+  assert.equal(bare.error, undefined)
+  assert.deepEqual(bare.servers.map(entry => entry.name), ['a', 'b'])
+  // An empty or unrelated object is not a server map.
+  assert.equal(parseServerJson('{}').error.code, 'mcpImportShape')
+  assert.equal(parseServerJson('{"mcpServers":{}}').error.code, 'mcpImportNoEntries')
+  assert.equal(parseServerJson('not json').error.code, 'mcpImportJsonSyntax')
+  assert.equal(parseServerJson('[]').error.code, 'mcpImportShape')
+})
+
+test('parseServerJson reports bad names, conflicts, shapes, and unsupported transports', () => {
+  const existing = parseServerJson(JSON.stringify({
+    mcpServers: {
+      'Bad Name': { command: 'x' },
+      taken: { command: 'x' },
+      sse: { type: 'sse', url: 'https://example.invalid/sse' },
+      broken: { args: '-y' },
+      weird: { env: { TOKEN: { value: 'x' } } },
+      scalar: 'npx',
+      empty: {},
+    },
+  }), { existingNames: ['taken'] })
+  const byName = Object.fromEntries(existing.servers.map(entry => [entry.name, entry.errors.map(issue => issue.code)]))
+  assert.ok(byName['Bad Name'].includes('mcpErrorNamePattern'))
+  assert.ok(byName.taken.includes('mcpErrorNameTaken'))
+  assert.deepEqual(byName.sse, ['mcpImportUnsupportedTransport'])
+  assert.ok(byName.broken.includes('mcpImportArgsShape'))
+  assert.ok(byName.weird.includes('mcpImportPairValue'))
+  assert.ok(byName.scalar.includes('mcpImportEntryShape'))
+  assert.ok(byName.empty.includes('mcpErrorCommandRequired'))
+
+  // The server being edited keeps its own name available.
+  const editing = parseServerJson(JSON.stringify({ mcpServers: { taken: { command: 'y' } } }), {
+    existingNames: ['taken'], originalName: 'taken',
+  })
+  assert.deepEqual(editing.servers[0].errors, [])
+})
+
+test('JSON export uses the common shape and parses back to the same drafts', () => {
+  const stdio = normalizeEntry({ command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: 'x' }, enabled: false })
+  const http = normalizeEntry({ transport: 'streamable-http', url: 'https://example.invalid/mcp' })
+  assert.deepEqual(jsonEntryOfDraft(stdio), {
+    command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: 'x' }, enabled: false,
+  })
+  assert.deepEqual(jsonEntryOfDraft(http), { type: 'http', url: 'https://example.invalid/mcp' })
+
+  const text = serverJsonText([
+    { name: 'a', draft: stdio },
+    { name: 'b', draft: http },
+    { name: 'registered-only' },
+  ])
+  const document = JSON.parse(text)
+  assert.deepEqual(Object.keys(document.mcpServers), ['a', 'b'])
+  const reparsed = parseServerJson(text)
+  assert.deepEqual(reparsed.servers.map(entry => entry.draft), [stdio, http])
+
+  // Expression markers export as the same `!!js ` text the form uses and come
+  // back as expressions, not as literal commands.
+  const expressed = normalizeEntry({
+    command: { __jsExpr: 'process.env.MCP_CMD' },
+    env: { TOKEN: { __jsExpr: 'process.env.TOKEN' } },
+  })
+  const expressionJson = JSON.stringify(jsonEntryOfDraft(expressed))
+  assert.ok(expressionJson.includes('!!js process.env.MCP_CMD'))
+  const importedExpression = parseServerJson(`{"mcpServers":{"x":${expressionJson}}}`)
+  assert.deepEqual(importedExpression.servers[0].draft, expressed)
+  assert.equal(serverJsonText([]), '{\n  "mcpServers": {}\n}\n')
+})
+
+test('suggestServerName derives short names from packages, scripts, and URLs', () => {
+  const stdio = (command, args) => ({ transport: 'stdio', command, args })
+  assert.equal(suggestServerName(stdio('npx', ['-y', '@upstash/context7-mcp'])), 'context7')
+  assert.equal(suggestServerName(stdio('npx', ['-y', '@modelcontextprotocol/server-filesystem'])), 'filesystem')
+  assert.equal(suggestServerName(stdio('npx', ['-y', 'mcp-server-github'])), 'github')
+  assert.equal(suggestServerName(stdio('uvx', ['mcp-server-fetch'])), 'fetch')
+  assert.equal(suggestServerName(stdio('node', ['C:/tools/my-server/index.js'])), 'index')
+  assert.equal(suggestServerName(stdio('C:\\tools\\custom-mcp.exe', [])), 'custom')
+  assert.equal(suggestServerName({
+    transport: 'stdio',
+    command: 'npx',
+    args: ['--api-key', 'secret', '-y', '@upstash/context7-mcp@latest'],
+  }), 'context7')
+
+  assert.equal(suggestServerName({ transport: 'stdio', command: 'https://mcp.context7.com/mcp' }), 'context7')
+  assert.equal(suggestServerName({ transport: 'streamable-http', url: 'https://mcp.context7.com/mcp' }), 'context7')
+  assert.equal(suggestServerName({ transport: 'streamable-http', url: 'https://example.com/mcp' }), 'example')
+  assert.equal(suggestServerName({ transport: 'streamable-http', url: 'http://localhost:3000/mcp' }), 'local')
+
+  // Nothing identifiable yet: do not invent "npx" or an empty name.
+  assert.equal(suggestServerName(stdio('npx', [])), undefined)
+  assert.equal(suggestServerName(stdio('npx', ['--api-key', 'secret'])), undefined)
+  assert.equal(suggestServerName({ transport: 'streamable-http', url: 'not a url' }), undefined)
+  assert.equal(suggestServerName({ transport: 'streamable-http', url: { js: 'process.env.MCP_URL' } }), undefined)
+  assert.equal(suggestServerName(undefined), undefined)
+})
+
+test('suggestServerName avoids existing names and can keep the edited name free', () => {
+  const draft = { transport: 'stdio', command: 'npx', args: ['-y', '@upstash/context7-mcp'] }
+  assert.equal(suggestServerName(draft, { existingNames: ['firecrawl'] }), 'context7')
+  assert.equal(suggestServerName(draft, { existingNames: ['context7'] }), 'context7-2')
+  assert.equal(suggestServerName(draft, { existingNames: ['context7', 'context7-2'] }), 'context7-3')
+  assert.equal(suggestServerName(draft, { existingNames: ['context7'], originalName: 'context7' }), 'context7')
+
+  const shortened2 = `${'a'.repeat(30)}-2`
+  const shortened3 = `${'a'.repeat(30)}-3`
+  assert.equal(uniqueServerName('a'.repeat(40), ['a'.repeat(32)]), shortened2)
+  assert.equal(uniqueServerName('a'.repeat(40), ['a'.repeat(32), shortened2]), shortened3)
 })
 
 test('configEqual compares nested entries independent of key order', () => {
