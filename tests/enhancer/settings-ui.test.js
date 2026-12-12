@@ -1443,7 +1443,7 @@ test('independent context switches inherit legacy values and write only their ow
   const { renderer, form } = await renderPage({
     value: { activeProfile: 'default', profiles: [], contextEnabled: false },
   })
-  const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled']
+  const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled', 'dsh-pe-rule-picker-shortcut-enabled']
   for (const id of ids.slice(0, 3)) {
     assert.equal(renderer.root.findByProps({ id }).props.checked, false)
   }
@@ -1468,6 +1468,12 @@ test('independent context switches inherit legacy values and write only their ow
   })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
   assert.deepEqual(form.mutations[1], [{ op: 'set', path: ['enhanceShortcutEnabled'], value: false }])
+
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-rule-picker-shortcut-enabled' }).props.onChange({ target: { checked: false } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.deepEqual(form.mutations[2], [{ op: 'set', path: ['rulePickerShortcutEnabled'], value: false }])
 
   await act(async () => {
     renderer.root.findByProps({ id: 'dsh-pe-referenceFiles' }).props.onChange({ target: { checked: true } })

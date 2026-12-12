@@ -16,7 +16,7 @@ const SECTION_ID = SETTINGS_SECTION_ID
  * `registerPromptContextMenu`, so a DSH build without the shared context-menu
  * service still gets the settings surfaces (and the reverse).
  */
-export function registerPromptSettings(ctx, { form, navigation, listModels, preview }) {
+export function registerPromptSettings(ctx, { form, navigation, listModels, preview, shortcuts, changelog }) {
   const t = ctx.locale.bind(NS)
   const openPage = () => openSettingsSection(ctx, SECTION_ID)
   const draftStore = createProfileDraftStore()
@@ -45,7 +45,7 @@ export function registerPromptSettings(ctx, { form, navigation, listModels, prev
     order: 25,
     label: () => t('settingsNav'),
     locale: NS,
-    inject: () => ({ form, navigation, listModels, draftStore, preview }),
+    inject: () => ({ form, navigation, listModels, draftStore, preview, shortcuts, changelog }),
   }, ProfileSettingsPage)))
   guarded('settings.section.icon', () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon',

@@ -42,6 +42,7 @@ export const configFields = {
   referenceFiles: z.boolean().volatile(),
   documentMaxChars: z.number().step(1).min(1000).max(100000).default(6000).volatile(),
   enhanceShortcutEnabled: z.boolean().default(true).volatile(),
+  rulePickerShortcutEnabled: z.boolean().default(true).volatile(),
   historyMaxMessages: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxMessages),
   historyMaxBytes: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxHistoryBytes),
   contextMaxBytes: z.number().step(1).min(1).default(CONTEXT_LIMITS.maxContextBytes),

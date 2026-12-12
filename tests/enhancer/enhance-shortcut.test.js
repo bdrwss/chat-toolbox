@@ -42,6 +42,26 @@ test('enhance command defaults cover desktop and web, and the live switch can pa
   assert.deepEqual(definition.resolve(), { status: 'pass' })
 })
 
+test('a rejected all-platform default still retries the active platform', () => {
+  const definitions = []
+  const ctx = {
+    get() {
+      return {
+        runtime: 'web',
+        platform: 'windows',
+        register(definition) {
+          if (Object.keys(definition.defaults).length !== 1) throw new Error('one unsupported platform rejects all')
+          definitions.push(definition)
+          return () => {}
+        },
+      }
+    },
+  }
+  registerEnhanceShortcut(ctx, createEnhanceShortcutController(), key => key, () => true)
+  assert.equal(definitions.length, 1)
+  assert.deepEqual(Object.keys(definitions[0].defaults), ['web:windows'])
+})
+
 test('enhance shortcut falls back to unbound and never throws when registration fails', () => {
   const definitions = []
   const ctx = {

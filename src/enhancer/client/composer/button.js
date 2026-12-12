@@ -4,7 +4,8 @@ import {
   enhancementBlockReason, enhancementErrorKey, hasDraftText, restoreOriginalDraft,
 } from '../../workflow.js'
 import { describeContextNotes } from './notes.js'
-import { preferenceEnabled } from '../settings/preferences.js'
+import { copyFailureCode, enhancementFailureDetail } from './error-detail.js'
+import { collectRequestAttachments, collectRequestDocuments } from './run-enhancement.js'
 import { DOCUMENT_LIMITS } from '../../documents.js'
 import { createRulePickerController, currentRuleSelection, useRulePicker } from './rule-picker.js'
 import { RulePicker } from './rule-picker-view.js'
@@ -20,33 +21,6 @@ function runMatchesCurrentInput(run, current) {
     && current.input.draft === run.originalDraft
     && current.input.draftRev === run.draftRev
     && enhancementBlockReason(current.input, current.removed) === null
-}
-
-/**
- * The composer's images for one enhancement run, in draft order.
- *
- * The switch is Host-owned and read from the profile snapshot; an absent value
- * still sends the attachments, because "not loaded yet" is not "off".
- */
-function collectRequestAttachments(input, profileSnapshot, collectImages, signal) {
-  const ids = input.attachmentIds
-  if (!Array.isArray(ids) || ids.length === 0) return []
-  if (!preferenceEnabled(profileSnapshot.value, 'images')) return []
-  if (typeof collectImages !== 'function') return []
-  return collectImages(ids, signal)
-}
-
-/**
- * Non-image chips in the same draft. The @-reference switch also owns these:
- * both are file material, and one toggle must be enough to keep them out.
- */
-function collectRequestDocuments(input, profileSnapshot, collectDocuments, signal) {
-  const ids = input.attachmentIds
-  const empty = { documents: [], skipped: 0 }
-  if (!Array.isArray(ids) || ids.length === 0) return empty
-  if (!preferenceEnabled(profileSnapshot.value, 'files')) return empty
-  if (typeof collectDocuments !== 'function') return empty
-  return collectDocuments(ids, signal, profileSnapshot.value?.documentMaxChars)
 }
 
 /**
@@ -136,9 +110,14 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     setToastPaused(false)
   }, [])
   const setToastPausedCallback = useCallback(value => { setToastPaused(value) }, [])
-  const showError = text => {
+  const showError = (text, error) => {
     setToastPaused(false)
-    setToast({ kind: 'error', text, sessionId: latest.current.sessionId })
+    setToast({
+      kind: 'error',
+      text,
+      sessionId: latest.current.sessionId,
+      ...(error === undefined ? {} : { detail: enhancementFailureDetail(error, text, t) }),
+    })
   }
   const showSuccess = text => {
     setToastPaused(false)
@@ -247,7 +226,8 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
         return
       }
       if (!result.ok) {
-        showError(t(enhancementErrorKey(result.error)))
+        const error = result.error
+        showError(t(enhancementErrorKey(error)), error)
         return
       }
       if (result.value.text === run.prompt) {
@@ -268,14 +248,14 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
       setUndoState({ sessionId, original: run.original, enhanced: enhancedSnapshot })
       const summary = describeContextNotes(t, result.value.notes)
       showSuccess(summary === '' ? t('applied') : t('contextApplied', { applied: t('applied'), notes: summary }))
-    } catch {
+    } catch (error) {
       if (runRef.current !== run) return
       if (!runMatchesCurrentInput(run, latest.current)) {
         runRef.current = null
         setBusy(false)
         return
       }
-      showError(t('error.failed'))
+      showError(t('error.failed'), error)
     } finally {
       if (runRef.current === run) {
         runRef.current = null
@@ -411,6 +391,13 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     h(Toast, {
       toast: toast?.sessionId === sessionId ? toast : null,
       paused: toastPaused,
+      t,
+      onCopyCode: code => {
+        void copyFailureCode(code, globalThis.navigator?.clipboard).then(copied => {
+          if (copied) showInfo(t('errorCodeCopied'))
+          else showError(t('copyErrorCodeFailed'))
+        }).catch(() => { showError(t('copyErrorCodeFailed')) })
+      },
       onClose: closeToast,
       onPauseChange: setToastPausedCallback,
       // Short confirmations expire quickly; error messages stay readable longer.

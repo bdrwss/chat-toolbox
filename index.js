@@ -24,6 +24,7 @@ import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } fr
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
 import { stat as statAsync, unlink as unlinkAsync, readFile as readFileAsync } from 'node:fs/promises'
 
@@ -113,6 +114,9 @@ const WORKSPACE_SCAN_IGNORES = Object.freeze([
 const WORKSPACE_SCAN_MAX_FILES = 20000
 /** Persisted workspace baselines so created-file cleanup survives a DSH restart. */
 const BASELINES_STATE_PATH = join(SNAPSHOT_STATE_DIR, 'workspace-baselines.json')
+/** Changelog shown inside PromptCraft; the package ships this exact file. */
+const CHANGELOG_PATH = fileURLToPath(new URL('./CHANGELOG.md', import.meta.url))
+const CHANGELOG_MAX_CHARS = 20000
 /** Cap the number of persisted baselines independently of `maxMessages` to bound the file. */
 const BASELINE_MAX_MESSAGES = 40
 /** How many of the newest baselines keep their memory-only content pre-images. */
@@ -485,6 +489,7 @@ export default class ChatToolboxService extends TypertRemoteService {
     markRemote(this, 'purgeResidues')
     markRemote(this, 'archiveChild')
     markRemote(this, 'uiOptions')
+    markRemote(this, 'changelog')
     markRemote(this, 'scanSlash')
     markRemote(this, 'translateSlash')
     markRemote(this, 'translateChat')
@@ -1262,6 +1267,24 @@ export default class ChatToolboxService extends TypertRemoteService {
       chatZhTarget: configuredChatZhTarget(this.config),
       chatZhTranslator: hasTranslator(this.ctx.get('translator')),
       chatZhDict: this.readChatZhDict(),
+    }
+  }
+
+  /** Read the shipped release notes for the in-settings changelog panel. */
+  async changelog(signal) {
+    signal?.throwIfAborted()
+    try {
+      const source = readFileSync(this.changelogPath ?? CHANGELOG_PATH, 'utf8')
+      signal?.throwIfAborted()
+      return {
+        text: source.slice(0, CHANGELOG_MAX_CHARS),
+        truncated: source.length > CHANGELOG_MAX_CHARS,
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error
+      // A missing/unreadable package asset leaves the panel with a retryable
+      // empty state instead of turning a settings visit into an RPC failure.
+      return { text: '', truncated: false }
     }
   }
 

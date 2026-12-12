@@ -53,6 +53,11 @@ export function createHostManifest() {
           summary: 'Read the live UI feature toggles derived from the plugin configuration.',
         }, {
           kind: 'method',
+          name: 'changelog',
+          signature: '@Remote changelog(signal: AbortSignal): Promise<ChangelogResult>',
+          summary: 'Read the shipped release notes for the settings panel.',
+        }, {
+          kind: 'method',
           name: 'scanSlash',
           signature: '@Remote scanSlash(request: ScanSlashRequest, signal: AbortSignal): Promise<ScanSlashResult>',
           summary: 'List every slash-menu row (commands + skills) for a session with its source description.',
@@ -157,6 +162,7 @@ export function createHostManifest() {
           { name: 'PurgeResiduesRequest', declaration: '{ sessionId: string; paths: string[] }' },
           { name: 'PurgeResiduesResult', declaration: '{ removed: string[]; failed: Array<{ path: string; message: string }> }' },
           { name: 'UiOptionsResult', declaration: '{ sidebarActivityBar: boolean; slashMenuZh: boolean; slashZhOverrides: Record<string, string>; chatZh: boolean; chatZhMode: "bilingual" | "zh"; chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string> }' },
+          { name: 'ChangelogResult', declaration: '{ text: string; truncated: boolean }' },
           { name: 'ScanSlashRequest', declaration: '{ sessionId?: string }' },
           { name: 'SlashRow', declaration: '{ source: "command" | "skill"; name: string; description: string }' },
           { name: 'ScanSlashResult', declaration: '{ rows: SlashRow[]; overrides: Record<string, string> }' },

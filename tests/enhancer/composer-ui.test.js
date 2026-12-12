@@ -4,6 +4,7 @@ import React from 'react'
 import TestRenderer from 'react-test-renderer'
 import { EnhancePromptButton } from '../../src/enhancer/client/composer/button.js'
 import { zh } from '../../src/enhancer/client/locale.js'
+import { copyFailureCode, enhancementFailureDetail } from '../../src/enhancer/client/composer/error-detail.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // react-test-renderer renders portals inline but commits them through the
@@ -177,12 +178,69 @@ test('a business error maps to a stable key and renders an error toast', async (
 test('a rejected request surfaces the generic failure key without provider details', async () => {
   const { renderer } = await renderButton({
     harness: createHarness(),
-    enhance: async () => { throw new Error('AUTH') },
+    enhance: async () => { throw new Error('AUTH secret-account provider detail') },
   })
   await act(async () => { findMainButton(renderer.root).props.onClick() })
   const toast = findToast(renderer.root)[0]
   assert.match(textOf(toast), new RegExp(t('error.failed')))
+  assert.equal(textOf(toast).includes('secret-account'), false)
   await act(async () => { renderer.unmount() })
+})
+
+test('error details expose only the stable code and can be expanded and copied', async () => {
+  const copied = []
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async code => { copied.push(code) } } },
+  })
+  const { renderer } = await renderButton({
+    harness: createHarness(),
+    enhance: async () => ({
+      ok: false,
+      error: { code: 'promptEnhancer/timeout', message: 'https://account.example/internal?token=secret' },
+    }),
+  })
+  await act(async () => { findMainButton(renderer.root).props.onClick() })
+  const toggle = renderer.root.findByProps({ className: 'dsh-pe-toast-text dsh-pe-toast-toggle' })
+  assert.equal(toggle.props['aria-expanded'], false)
+  assert.equal(findToast(renderer.root).some(node => String(node.props.className).includes('is-expanded')), false)
+
+  await act(async () => { toggle.props.onClick() })
+  assert.equal(toggle.props['aria-expanded'], true)
+  const expanded = findToast(renderer.root).find(node => String(node.props.className).includes('is-expanded'))
+  assert.ok(expanded)
+  assert.match(textOf(expanded), /promptEnhancer\/timeout/u)
+  assert.ok(textOf(expanded).includes(t('errorDetailHint')))
+  assert.equal(textOf(expanded).includes('account.example'), false)
+  assert.equal(textOf(expanded).includes('token=secret'), false)
+
+  await act(async () => {
+    renderer.root.findByProps({ className: 'dsh-pe-toast-copy' }).props.onClick()
+    await Promise.resolve()
+  })
+  assert.deepEqual(copied, ['promptEnhancer/timeout'])
+  assert.ok(findToast(renderer.root).some(node => textOf(node).includes(t('errorCodeCopied'))))
+  await act(async () => { renderer.unmount() })
+  delete globalThis.navigator
+})
+
+test('failure codes are allow-listed and clipboard absence is reported as false', async () => {
+  const detail = enhancementFailureDetail({ code: 'promptEnhancer/timeout' }, 'visible', t)
+  assert.equal(detail.code, 'promptEnhancer/timeout')
+  for (const error of [
+    undefined,
+    {},
+    { code: 'provider/raw-secret' },
+    { code: 'promptEnhancer/timeout?message=secret' },
+    { code: 42 },
+  ]) {
+    assert.equal(enhancementFailureDetail(error, 'visible', t).code, 'promptEnhancer/failed')
+  }
+  assert.equal(await copyFailureCode('promptEnhancer/failed'), false)
+  assert.equal(await copyFailureCode('promptEnhancer/failed', {}), false)
+  await assert.rejects(copyFailureCode('promptEnhancer/failed', {
+    writeText: async () => { throw new Error('denied') },
+  }), /denied/u)
 })
 
 test('clicking while busy aborts the in-flight request', async () => {

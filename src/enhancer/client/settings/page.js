@@ -9,6 +9,10 @@ import { DOCUMENT_LIMITS, documentCharLimit, isDocumentCharChoice } from '../../
 import { ruleProfileOptions } from './helpers.js'
 import { CONTEXT_PREFERENCES, preferenceEnabled } from './preferences.js'
 import { downloadTextFile } from './transfer.js'
+import { ShortcutPreference } from './shortcut-controls.js'
+import { ChangelogPanel } from './changelog-panel.js'
+import { ENHANCE_SHORTCUT_COMMAND_ID } from '../composer/enhance-shortcut.js'
+import { RULE_PICKER_SHORTCUT_COMMAND_ID } from '../composer/shortcuts.js'
 import { usePreviewRunner } from './use-preview.js'
 import { PENDING_PROFILE_VALUE, useProfileEditor } from './use-profile-editor.js'
 
@@ -17,7 +21,7 @@ const h = React.createElement
 export { PENDING_PROFILE_VALUE }
 
 /** The Prompt enhancement settings section. */
-export function ProfileSettingsPage({ form, navigation, listModels, draftStore, t, preview }) {
+export function ProfileSettingsPage({ form, navigation, listModels, draftStore, t, preview, shortcuts, changelog }) {
   const {
     snapshot, value, active, profiles, activeProfile, activeBuiltin, activeExists,
     models, loadModels, busy, notice, error,
@@ -34,6 +38,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
     void actions.write([{ op: 'set', path: [path], value: enabled }], t('contextSaved'), t('saveFailed'))
   }
   const shortcutOn = value?.enhanceShortcutEnabled !== false
+  const rulePickerShortcutOn = value?.rulePickerShortcutEnabled !== false
   const documentChars = documentCharLimit(value?.documentMaxChars)
   const documentChoices = isDocumentCharChoice(documentChars)
     ? DOCUMENT_LIMITS.choices
@@ -181,7 +186,10 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 onChange: chars => setPreference('documentMaxChars', chars),
               }),
             h('div', { className: 'dsh-pe-context-card' },
-              h(ContextToggle, {
+              h(ShortcutPreference, {
+                commandId: ENHANCE_SHORTCUT_COMMAND_ID,
+                shortcuts,
+                t,
                 inputId: 'dsh-pe-enhance-shortcut-enabled',
                 titleId: 'dsh-pe-enhance-shortcut-title',
                 hintId: 'dsh-pe-enhance-shortcut-hint',
@@ -190,6 +198,19 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 checked: shortcutOn,
                 disabled: busy || !writable,
                 onChange: enabled => setPreference('enhanceShortcutEnabled', enabled),
+              }),
+              h(ShortcutPreference, {
+                commandId: RULE_PICKER_SHORTCUT_COMMAND_ID,
+                shortcuts,
+                t,
+                inputId: 'dsh-pe-rule-picker-shortcut-enabled',
+                titleId: 'dsh-pe-rule-picker-shortcut-title',
+                hintId: 'dsh-pe-rule-picker-shortcut-hint',
+                title: t('rulePickerShortcutTitle'),
+                hint: t('rulePickerShortcutHint'),
+                checked: rulePickerShortcutOn,
+                disabled: busy || !writable,
+                onChange: enabled => setPreference('rulePickerShortcutEnabled', enabled),
               })))
           : null,
         showModelStatus ? h('div', { className: 'dsh-pe-model-status' },
@@ -251,7 +272,8 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
         !activeExists ? h(Notice, { kind: 'warn' }, t('invalidActive')) : null,
         readOnlyNotice ? h(Notice, { kind: 'warn' }, t('readOnly')) : null,
         error !== undefined ? h(Notice, { kind: 'error' }, error) : null,
-        notice !== undefined ? h(Notice, { kind: 'ok' }, notice.text) : null) : null)
+        notice !== undefined ? h(Notice, { kind: 'ok' }, notice.text) : null) : null,
+      h(ChangelogPanel, { changelog, t }))
 
   return h('div', { className: 'dsh-pe-settings-page', 'aria-busy': busy },
     h(Styles),

@@ -250,7 +250,9 @@ export async function apply(ctx) {
       // Prompt enhancement: sparkle button, its settings section, and its own
       // locale namespace. It shares this bundle and this Loader row, so it reads
       // the same configuration form the toolbox settings page edits.
-      mountEnhancerSurfaces(child, child.remote.promptEnhancer)
+      mountEnhancerSurfaces(child, child.remote.promptEnhancer, {
+        changelog: (signal) => child.remote.chatToolbox.changelog(signal),
+      })
 
       // MCP server management lives in the hub's 连接器 tab. It deliberately
       // has no separate Settings navigation entry.

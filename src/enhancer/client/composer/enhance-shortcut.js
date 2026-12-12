@@ -1,4 +1,5 @@
-const COMMAND_ID = 'prompt-enhancer.enhance'
+export const ENHANCE_SHORTCUT_COMMAND_ID = 'prompt-enhancer.enhance'
+const COMMAND_ID = ENHANCE_SHORTCUT_COMMAND_ID
 
 /** Per-composer handlers; only the visible Session owns a global shortcut. */
 export function createEnhanceShortcutController() {
@@ -55,9 +56,18 @@ export function registerEnhanceShortcut(ctx, controller, t, enabled) {
     `web:${platform}`,
     { code: 'KeyE', modifiers: ['control', 'alt'] },
   ]))
+  const allDefaults = { ...desktop, ...web }
   try {
-    return shortcuts.register(definition({ ...desktop, ...web }))
+    return shortcuts.register(definition(allDefaults))
   } catch {
+    // Registration validates all profiles atomically; retain a valid binding
+    // for this runtime/platform even when another platform rejects its default.
+    const currentProfile = `${shortcuts.runtime ?? 'desktop'}:${shortcuts.platform ?? 'windows'}`
+    if (allDefaults[currentProfile] !== undefined) {
+      try {
+        return shortcuts.register(definition({ [currentProfile]: allDefaults[currentProfile] }))
+      } catch {}
+    }
     try { return shortcuts.register(definition({})) } catch { return () => {} }
   }
 }

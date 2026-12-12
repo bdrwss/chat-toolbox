@@ -117,11 +117,12 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 ## Prompt enhancement
 
 - **Sparkle button**: sits at the right of the composer and appears only while the draft holds text worth enhancing — an empty draft, or one that is only a slash command or a reference chip, hides it. Clicking it rewrites the draft in place; it never sends the message and never starts a turn.
-- **Inline undo**: a success toast confirms the change and the sparkle turns into an undo icon; one click restores the original draft. Editing again returns the button to the sparkle, and the editor's native undo keeps working.
+- **`/rewrite`**: type `/rewrite` at the start of a draft and press Enter (or pick it from the `/` menu) to run the same enhancement without sending the message. The temporary token is removed from the result, while `@`-reference chips and composer attachments survive. The request stays attached to its original session: switching conversations does not cancel it, and completion/error notices land in that session's composer. If the draft changed while the model was working, the result is not written over it. Unlike the sparkle button, `/rewrite` has no inline one-click undo. It uses the same in-place text-gap writer, so an unsupported atomic block is reported as a conflict rather than rebuilt or deleted; a failed request leaves the `/rewrite` line intact.
+- **Inline undo**: a success toast confirms the button-triggered change and the sparkle turns into an undo icon; one click restores the original draft. Editing again returns the button to the sparkle, and the editor's native undo keeps working.
 - **Chip-safe**: for a slash command only the arguments are rewritten, and the command chip stays in front of the result. A skill picked from the `/` menu lands as *plain text* (`/skill-name `) rather than a chip, so that leading token is protected the same way: only the text after it is sent, and a result that repeats the token is rejected. Structured references (files, folders, sessions) are sent as numbered markers. Before write-back every marker must appear exactly once, in the original order — one automatic repair is attempted, and a result that still loses, duplicates, reorders, or invents a marker is rejected with a notice while the draft stays unchanged.
 - **Profiles**: the default profile follows the current session model, uses the adapter's default temperature and the least supported reasoning effort, and its built-in prompt is read-only. Each custom profile saves its own provider, model, temperature, reasoning effort, and prompt; the plugin appends the command/reference marker protocol, so a custom prompt only describes the rewriting style.
 - **Manage and preview**: **Settings → General → PromptCraft settings** (or the **PromptCraft** section in the settings navigation) switches the active profile, edits it, exports every custom profile to JSON, imports that format back, and runs **Try the current profile** — one enhancement of sample text whose result stays in the panel. Right-click the sparkle button → **Configure prompt** opens the same section.
-- **Failure is safe**: empty output, persistent truncation, tool calls, timeouts, and model errors never write partial text back. A request waits up to 180 seconds (`timeoutMs`, including retries) and can be cancelled by clicking the spinner or by editing the draft. On a token-limit stop the Host makes at most two fresh attempts with a larger output ceiling, capped at 16000 tokens and the route's advertised `defaultMaxTokens` when lower; the success toast reports the retries and final ceiling.
+- **Failure is safe**: empty output, persistent truncation, tool calls, timeouts, and model errors never write partial text back. A button request waits up to 180 seconds (`timeoutMs`, including retries) and can be cancelled by clicking the spinner or by editing the draft. On a token-limit stop the Host makes at most two fresh attempts with a larger output ceiling, capped at 16000 tokens and the route's advertised `defaultMaxTokens` when lower; the success toast reports the retries and final ceiling. Error toasts can be expanded to copy a stable `promptEnhancer/*` code; raw provider messages are deliberately never shown because they can contain account, URL, or request details.
 - **Model and privacy**: the plugin reuses the models and credentials already configured in DSH and stores none of its own. A request carries the command name, the arguments to rewrite, the references' readable labels and clipboard text, the context it read for this run, and the images and current-composer documents the user attached. Local paths are reduced to file names before a document leaves the browser.
 
 ### What it reads
@@ -148,7 +149,7 @@ With the three **reference switches** on (the default), the rewrite sees the mat
 The plugin has **two settings sections**, both linked from rows under General settings and editing the same configuration form — the single `chat-toolbox` Loader row. MCP has no separate settings section; it lives in the workspace hub and edits the profile's `mcp-manager` row:
 
 - **Settings → Chat toolbox** — the toolbox tools and how much recall data is kept.
-- **Settings → PromptCraft** — the enhancement profiles, context/shortcut controls, their import/export, and the sample preview.
+- **Settings → PromptCraft** — the enhancement profiles, context/shortcut controls, their import/export, the sample preview, and the package changelog.
 - **Experts · Skills · Connectors → Connectors** — the profile's MCP servers: status, enable/disable, connection test, restart, and add/edit/remove.
 
 The Chat toolbox and PromptCraft values are stored in the DSH profile through the plugin config; invalid stored values fall back to their defaults individually. The MCP page writes the profile's `mcp-manager` row instead (see below).
@@ -184,7 +185,8 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | `referenceFiles` | inherits `contextEnabled` | on/off | Read `@`-referenced file text, folder listings, session transcripts, and up to 2 non-image files still in the composer. Reference markers themselves are always preserved. |
 | `documentMaxChars` | 6000 | 1000–100000 | Per-file character cap for non-image composer attachments. The settings page offers 6000 / 20000 / 50000 / 100000. The total model-context byte budget can still cut the text that is actually sent. |
 | `contextEnabled` | on | legacy fallback | Former master switch. Used only when the corresponding new `reference*` key is absent, preserving an old all-off choice. |
-| `enhanceShortcutEnabled` | on | on/off | Enable the DSH enhance command's key binding. The command remains configurable in DSH shortcut settings. Desktop default: Ctrl/Cmd+E; Web default: Ctrl+Alt+E, with an unbound fallback if the host rejects it. |
+| `enhanceShortcutEnabled` | on | on/off | Enable the DSH enhance command's key binding. The command remains configurable in DSH shortcut settings and directly in PromptCraft. Desktop default: Ctrl/Cmd+E; Web default: Ctrl+Alt+E. Defaults are retried for the active platform if DSH rejects another platform's combination. |
+| `rulePickerShortcutEnabled` | on | on/off | Enable the separate rule-picker command binding. The rule badge remains available when off. Desktop default: Ctrl+J; Web starts unbound because Ctrl+J is not an allowed Web default, and can be rebound directly in PromptCraft or DSH shortcut settings. |
 | `historyMaxMessages` | 24 | ≥ 1 | Most recent readable turns to include. Config-only: the page has no field for it. |
 | `historyMaxBytes` | 48000 | ≥ 1 | Character budget for the conversation. Config-only. |
 | `contextMaxBytes` | 786432 | ≥ 1 | Total byte budget for one assembly, also bounded by 25% of the model window. Config-only. |
@@ -271,8 +273,10 @@ src/
     host/                   schema.js / payload.js / context.js / stream.js / repair.js / errors.js
                             context.js holds the pure budget planners and the assembleContext
                             orchestrator that reads files, the log, and the attachment store
-    client/                 Composer button, tooltip, toast, image collection, notes, and the
-                            settings UI (index.js mounts them)
+    client/                 Composer button, /rewrite trigger, shared request runner, tooltip,
+                            toast, image/document collection, notes, and the settings UI
+                            (index.js mounts them); settings/ holds profile editing, shortcut
+                            recording, and the lazy changelog panel
   vendor/                   Vendored Typert Remote info helper
 scripts/
   build.mjs                 esbuild bundle build (npm run build:watch adds --watch)

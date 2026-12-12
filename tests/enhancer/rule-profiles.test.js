@@ -132,6 +132,7 @@ test('shortcut registration keeps desktop Ctrl+J when free and degrades to unbou
   const resolution = registered[0].resolve()
   resolution.run()
   assert.equal(controller.getSnapshot().open, false) // no owner registered yet
+
   dispose()
   assert.equal(controller.getSnapshot().shortcutConflict, false)
 
@@ -142,6 +143,31 @@ test('shortcut registration keeps desktop Ctrl+J when free and degrades to unbou
   assert.equal('web:windows' in free[0].defaults, false)
   assert.equal(free[0].id, 'prompt-enhancer.rule-picker')
   assert.deepEqual(free[0].regions, ['editable', 'page'])
+
+  let enabled = false
+  registerRulePickerShortcut(freeCtx, createRulePickerController(), key => key, () => enabled)
+  const gatedDefinition = free.at(-1)
+  assert.deepEqual(gatedDefinition.resolve(), { status: 'pass' })
+  enabled = true
+  assert.equal(gatedDefinition.resolve().status, 'handled')
+})
+
+test('rule shortcut retries only the active desktop profile after an atomic rejection', () => {
+  const definitions = []
+  const ctx = {
+    shortcuts: {
+      runtime: 'desktop',
+      platform: 'windows',
+      register(definition) {
+        if (Object.keys(definition.defaults).length !== 1) throw new Error('atomic default rejection')
+        definitions.push(definition)
+        return () => {}
+      },
+    },
+  }
+  registerRulePickerShortcut(ctx, createRulePickerController(), key => key)
+  assert.equal(definitions.length, 1)
+  assert.deepEqual(Object.keys(definitions[0].defaults), ['desktop:windows'])
 })
 
 test('a Web-only host that rejects Ctrl+J still registers unbound without touching ctx.console', () => {

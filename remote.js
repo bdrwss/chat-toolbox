@@ -17,6 +17,7 @@ let purgeResiduesRequestSchemaValue
 let strictPurgeResiduesRequestSchemaValue
 let purgeResiduesResultSchemaValue
 let uiOptionsResultSchemaValue
+let changelogResultSchemaValue
 
 const recallRequestFields = () => ({
   sessionId: z.string().min(1),
@@ -103,6 +104,21 @@ const uiOptionsResultSchema = () => (uiOptionsResultSchemaValue ??= z.object({
   chatZhTranslator: z.boolean().optional(),
   chatZhDict: z.record(z.string(), z.string()).optional(),
 }))
+
+const changelogResultSchema = () => (changelogResultSchemaValue ??= z.object({
+  text: z.string().max(20000),
+  truncated: z.boolean(),
+}))
+
+const changelogResultJsonSchema = {
+  type: 'object',
+  properties: {
+    text: { type: 'string', maxLength: 20000 },
+    truncated: { type: 'boolean' },
+  },
+  required: ['text', 'truncated'],
+  additionalProperties: true,
+}
 
 const recallRequestJsonSchema = additionalProperties => ({
   type: 'object',
@@ -1431,7 +1447,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Outcome of recalling the targeted message, including replacement session id and recalled text.',
         jsonSchema: recallResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 852, column: 3 },
+      sourceLocation: { file: 'index.js', line: 857, column: 3 },
     },
     'chatToolbox/finalizeArchive': {
       service: 'chatToolbox',
@@ -1465,7 +1481,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1113, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1118, column: 3 },
     },
     'chatToolbox/undoRecall': {
       service: 'chatToolbox',
@@ -1499,7 +1515,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restoration confirmation.',
         jsonSchema: undoResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1128, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1133, column: 3 },
     },
     'chatToolbox/archiveChild': {
       service: 'chatToolbox',
@@ -1533,7 +1549,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Archive confirmation.',
         jsonSchema: archiveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1172, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1177, column: 3 },
     },
     'chatToolbox/purgeResidues': {
       service: 'chatToolbox',
@@ -1565,7 +1581,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Paths removed from disk and per-path failures.',
         jsonSchema: purgeResiduesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 791, column: 3 },
+      sourceLocation: { file: 'index.js', line: 796, column: 3 },
     },
     'chatToolbox/uiOptions': {
       service: 'chatToolbox',
@@ -1580,7 +1596,22 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).',
         jsonSchema: uiOptionsResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1254, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1259, column: 3 },
+    },
+    'chatToolbox/changelog': {
+      service: 'chatToolbox',
+      description: 'Read the plugin package CHANGELOG text for the in-settings release-notes panel.',
+      invocation: { kind: 'direct' },
+      parameters: [],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: `${PACKAGE}#ChangelogResult`,
+        create: changelogResultSchema,
+        description: 'Plain-text release notes capped at 20000 characters and whether the file was cut.',
+        jsonSchema: changelogResultJsonSchema,
+      },
+      sourceLocation: { file: 'index.js', line: 1274, column: 3 },
     },
     'chatToolbox/scanSlash': {
       service: 'chatToolbox',
@@ -1614,7 +1645,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'All slash-menu rows with source group, name, and source description.',
         jsonSchema: scanSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1281, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1304, column: 3 },
     },
     'chatToolbox/translateSlash': {
       service: 'chatToolbox',
@@ -1648,7 +1679,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Chinese translations keyed by source group and name.',
         jsonSchema: translateSlashResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1336, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1359, column: 3 },
     },
     'chatToolbox/translateChat': {
       service: 'chatToolbox',
@@ -1682,7 +1713,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.',
         jsonSchema: translateChatResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1384, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1407, column: 3 },
     },
     'chatToolbox/saveSlashOverrides': {
       service: 'chatToolbox',
@@ -1716,7 +1747,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The merged override dictionary after persisting.',
         jsonSchema: saveSlashOverridesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1437, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1460, column: 3 },
     },
     'chatToolbox/mcpOverview': {
       service: 'chatToolbox',
@@ -1731,7 +1762,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.',
         jsonSchema: mcpOverviewJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1462, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1485, column: 3 },
     },
     'chatToolbox/mcpStatuses': {
       service: 'chatToolbox',
@@ -1746,7 +1777,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'One normalized runtime status per server the manager reports.',
         jsonSchema: mcpStatusesResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1477, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1500, column: 3 },
     },
     'chatToolbox/mcpSaveServer': {
       service: 'chatToolbox',
@@ -1778,7 +1809,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The stored server name and the owning manager row id.',
         jsonSchema: mcpSaveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1493, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1516, column: 3 },
     },
     'chatToolbox/mcpRemoveServer': {
       service: 'chatToolbox',
@@ -1810,7 +1841,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Removal confirmation.',
         jsonSchema: mcpRemoveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1509, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1532, column: 3 },
     },
     'chatToolbox/mcpProbeServer': {
       service: 'chatToolbox',
@@ -1842,7 +1873,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Stage-classified probe outcome with tool names and independent cleanup result.',
         jsonSchema: mcpProbeResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1524, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1547, column: 3 },
     },
     'chatToolbox/mcpRestartServer': {
       service: 'chatToolbox',
@@ -1874,7 +1905,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Restart confirmation.',
         jsonSchema: mcpRestartResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1539, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1562, column: 3 },
     },
     'chatToolbox/hubStatus': {
       service: 'chatToolbox',
@@ -1889,7 +1920,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Availability of the agent-preset registry, of the skill registry and the Session-addressed catalog, and of the MCP manager row.',
         jsonSchema: hubStatusJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1555, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1578, column: 3 },
     },
     'chatToolbox/expertsOverview': {
       service: 'chatToolbox',
@@ -1904,7 +1935,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.',
         jsonSchema: expertsOverviewJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1571, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1594, column: 3 },
     },
     'chatToolbox/expertsRead': {
       service: 'chatToolbox',
@@ -1936,7 +1967,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'One preset composition or one stored expert, distinguished by kind.',
         jsonSchema: expertsReadResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1586, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1609, column: 3 },
     },
     'chatToolbox/expertsSave': {
       service: 'chatToolbox',
@@ -1968,7 +1999,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The stored expert with its registration state.',
         jsonSchema: expertsSaveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1601, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1624, column: 3 },
     },
     'chatToolbox/expertsRemove': {
       service: 'chatToolbox',
@@ -2000,7 +2031,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Removal confirmation.',
         jsonSchema: expertsRemoveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1616, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1639, column: 3 },
     },
     'chatToolbox/skillsOverview': {
       service: 'chatToolbox',
@@ -2033,7 +2064,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The user skill root, discovery source, and visible skills.',
         jsonSchema: skillsOverviewResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1632, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1655, column: 3 },
     },
     'chatToolbox/skillsRead': {
       service: 'chatToolbox',
@@ -2065,7 +2096,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Skill metadata and, for a local file, its bounded text content.',
         jsonSchema: skillsReadResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1650, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1673, column: 3 },
     },
     'chatToolbox/skillsSave': {
       service: 'chatToolbox',
@@ -2097,7 +2128,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'The written skill name and absolute SKILL.md path.',
         jsonSchema: skillsSaveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1669, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1692, column: 3 },
     },
     'chatToolbox/skillsRemove': {
       service: 'chatToolbox',
@@ -2129,7 +2160,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'Removal confirmation and whether the skill directory itself was removed.',
         jsonSchema: skillsRemoveResultJsonSchema,
       },
-      sourceLocation: { file: 'index.js', line: 1684, column: 3 },
+      sourceLocation: { file: 'index.js', line: 1707, column: 3 },
     },
     'promptEnhancer/enhance': {
       service: 'promptEnhancer',

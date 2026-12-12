@@ -246,6 +246,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   markRemote(instance, 'undoRecall')
   markRemote(instance, 'archiveChild')
   markRemote(instance, 'uiOptions')
+  markRemote(instance, 'changelog')
   markRemote(instance, 'scanSlash')
   markRemote(instance, 'translateSlash')
   markRemote(instance, 'translateChat')
@@ -272,7 +273,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.deepEqual(
     descriptor.methods.map(m => m.method).sort(),
     [
-      'archiveChild', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus', 'mcpOverview',
+      'archiveChild', 'changelog', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus', 'mcpOverview',
       'mcpProbeServer', 'mcpRemoveServer', 'mcpRestartServer', 'mcpSaveServer', 'mcpStatuses', 'purgeResidues', 'recall',
       'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
       'translateSlash', 'uiOptions', 'undoRecall',
@@ -284,11 +285,12 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 28)
+  assert.equal(manifest.invocations.length, 29)
   assert.deepEqual(
     Object.keys(TYPERT_REMOTE.methods).sort(),
     [
       'chatToolbox/archiveChild',
+      'chatToolbox/changelog',
       'chatToolbox/expertsOverview',
       'chatToolbox/expertsRead',
       'chatToolbox/expertsRemove',
@@ -365,6 +367,34 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   // The Host always reports chatZhTranslator, so the manifest type must carry it.
   const uiOptionsType = servicesByKey.get('chatToolbox').types.find(type => type.name === 'UiOptionsResult')
   assert.match(uiOptionsType.declaration, /chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string>/)
+})
+
+test('changelog reads only the package asset, caps length, and degrades when unavailable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-changelog-'))
+  const file = join(dir, 'CHANGELOG.md')
+  const host = await createMockHost()
+  try {
+    host.service.changelogPath = file
+    await writeFile(file, '# 4.2.0\n\nRelease notes', 'utf8')
+    assert.deepEqual(await host.service.changelog(), {
+      text: '# 4.2.0\n\nRelease notes', truncated: false,
+    })
+
+    await writeFile(file, 'x'.repeat(20001), 'utf8')
+    const capped = await host.service.changelog()
+    assert.equal(capped.text.length, 20000)
+    assert.equal(capped.truncated, true)
+
+    host.service.changelogPath = join(dir, 'missing.md')
+    assert.deepEqual(await host.service.changelog(), { text: '', truncated: false })
+
+    const controller = new AbortController()
+    controller.abort(new Error('cancelled'))
+    await assert.rejects(host.service.changelog(controller.signal), /cancelled/u)
+  } finally {
+    await host.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('uiOptions reports the live sidebarActivityBar toggle', async () => {
@@ -958,7 +988,7 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
 test('recall removes pending next-step steering message in place without forking', async () => {
   const host = await createMockHost()
   try {
-    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 28), true)
+    assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 29), true)
     const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
     host.sessionsMap.set('s-1', session)
     host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

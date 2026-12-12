@@ -75,8 +75,11 @@ test('mounting the enhancement half reads the merged config form and registers e
     listModels: (...args) => { calls.push(['listModels', args]); return Promise.resolve({ ok: true }) },
     preview: (...args) => { calls.push(['preview', args]); return Promise.resolve({ ok: true }) },
   }
+  const toolboxRemote = {
+    changelog: (...args) => { calls.push(['changelog', args]); return Promise.resolve({ ok: true, value: { text: 'notes', truncated: false } }) },
+  }
 
-  mountEnhancerSurfaces(harness.ctx, remote)
+  mountEnhancerSurfaces(harness.ctx, remote, toolboxRemote)
 
   // The merged row owns the only configuration form.
   assert.deepEqual(harness.lookups, ['chat-toolbox'])
@@ -109,7 +112,10 @@ test('mounting the enhancement half reads the merged config form and registers e
   // Without a conversation service, image and document collection answer empty.
   assert.deepEqual(await actions.collectImages([], new AbortController().signal), [])
   assert.deepEqual(await actions.collectDocuments([], new AbortController().signal), { documents: [], skipped: 0 })
-  assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview'])
+  const settingsRegistration = harness.registered.find(entry => entry.options.name === 'settings.section')
+  const sectionActions = settingsRegistration.options.inject()
+  await sectionActions.changelog()
+  assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview', 'changelog'])
 })
 
 test('without a configuration form the enhancement half stays inert instead of throwing', () => {

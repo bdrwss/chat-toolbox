@@ -5,8 +5,9 @@ import { EnhancePromptButton } from './composer/button.js'
 import { collectDraftImages } from './composer/images.js'
 import { collectDraftDocuments } from './composer/documents.js'
 import { createRulePickerController } from './composer/rule-picker.js'
-import { registerRulePickerShortcut } from './composer/shortcuts.js'
+import { getShortcutService, registerRulePickerShortcut } from './composer/shortcuts.js'
 import { createEnhanceShortcutController, registerEnhanceShortcut } from './composer/enhance-shortcut.js'
+import { createRewriteController, registerRewriteTrigger } from './composer/rewrite.js'
 
 export { EnhancePromptButton, en, ja, ko, zh }
 export { registerPromptContextMenu, registerPromptSettings }
@@ -31,7 +32,7 @@ export const CONFIG_FORM_ID = 'chat-toolbox'
  * @param ctx - Client context with `slots`, `locale`, and `remote.promptEnhancer`.
  * @param remote - The `ctx.remote.promptEnhancer` namespace.
  */
-export function mountEnhancerSurfaces(ctx, remote) {
+export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
   ctx.effect(
     () => ctx.locale.register(ENHANCER_NS, { zh, en, ja, ko }),
     'prompt-enhancer: dictionaries',
@@ -49,10 +50,12 @@ export function mountEnhancerSurfaces(ctx, remote) {
     const enhanceShortcut = createEnhanceShortcutController()
     const t = formCtx.locale.bind(ENHANCER_NS)
     const shortcutEnabled = () => form.getSnapshot?.()?.value?.enhanceShortcutEnabled !== false
+    const rulePickerEnabled = () => form.getSnapshot?.()?.value?.rulePickerShortcutEnabled !== false
+    const shortcuts = getShortcutService(formCtx)
     // Keyboard-only features must never take down the composer button and
     // settings section with them.
     try {
-      const disposeShortcut = registerRulePickerShortcut(formCtx, rulePicker, t)
+      const disposeShortcut = registerRulePickerShortcut(formCtx, rulePicker, t, rulePickerEnabled)
       formCtx.effect(() => disposeShortcut, 'prompt-enhancer: rule-picker shortcut')
       const disposeEnhance = registerEnhanceShortcut(formCtx, enhanceShortcut, t, shortcutEnabled)
       formCtx.effect(() => disposeEnhance, 'prompt-enhancer: enhance shortcut')
@@ -82,11 +85,28 @@ export function mountEnhancerSurfaces(ctx, remote) {
       rulePicker,
       enhanceShortcut,
     }
+    const inputFor = sessionId => {
+      let actx
+      try { actx = ctx.get('sessions')?.scope?.(sessionId) } catch { actx = undefined }
+      if (actx === undefined) return undefined
+      try { return ctx.get('conversation')?.input?.for?.(actx) } catch { return undefined }
+    }
+    const rewrite = createRewriteController({
+      t,
+      profileForm: form,
+      enhance: actions.enhance,
+      collectImages: actions.collectImages,
+      collectDocuments: actions.collectDocuments,
+      inputFor,
+    })
+    ctx.effect(() => registerRewriteTrigger(ctx, rewrite, t), 'prompt-enhancer: /rewrite trigger')
     registerPromptSettings(formCtx, {
       form,
       navigation,
       listModels: actions.listModels,
       preview: actions.preview,
+      shortcuts,
+      changelog: (signal) => toolboxRemote.changelog?.(signal),
     })
     formCtx.inject(['contextMenus'], (menuCtx) => {
       registerPromptContextMenu(menuCtx, { form, navigation, rulePicker })
