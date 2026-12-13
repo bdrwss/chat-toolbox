@@ -1,0 +1,285 @@
+#!/usr/bin/env node
+/** Isolated Chromium smoke test for the workspace controller (no DSH data). */
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { build } from 'esbuild'
+import { launchBrowser, openPage, evaluate } from './lib/cdp.mjs'
+
+const result = await build({
+  entryPoints: ['src/client/workspace-switcher.js'],
+  bundle: true,
+  format: 'iife',
+  globalName: 'WorkspaceSwitcherTest',
+  platform: 'browser',
+  write: false,
+})
+const source = result.outputFiles[0].text
+const browser = await launchBrowser({ headless: true })
+let cdp
+try {
+  cdp = await openPage(browser)
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 640, deviceScaleFactor: 1, mobile: false })
+  await cdp.send('Runtime.evaluate', { expression: source })
+  const outcome = await evaluate(cdp, async () => {
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const T = globalThis.WorkspaceSwitcherTest
+    const listeners = new Map()
+    const state = {
+      workspaces: {
+        items: [
+          { workspaceId: 'a', title: 'alpha-project', path: 'C:\\work\\alpha-project', sessionIds: ['sa1', 'sa2'] },
+          { workspaceId: 'b', title: 'beta-long-workspace-name-that-must-ellipsize', path: 'C:\\work\\beta', sessionIds: ['sb1'] },
+        ],
+        archivedSessionIds: [], pinnedSessionIds: [],
+      },
+      sessions: {
+        ids: ['sa1', 'sa2', 'sb1'],
+        byId: {
+          sa1: { id: 'sa1', title: 'A running task', blank: false, updatedAt: 200, retainedBy: { mainView: 1 } },
+          sa2: { id: 'sa2', title: 'A older history', blank: false, updatedAt: 100 },
+          sb1: { id: 'sb1', title: 'B history', blank: false, updatedAt: 150 },
+        },
+        phase: 'ready',
+      },
+      menu: null,
+    }
+    const sourceOf = key => ({
+      getSnapshot: () => state[key],
+      subscribe(fn) { const set = listeners.get(key) ?? new Set(); set.add(fn); listeners.set(key, set); return () => set.delete(fn) },
+      set(next) { state[key] = next; for (const fn of listeners.get(key) ?? []) fn() },
+    })
+    const workspaces = sourceOf('workspaces')
+    const sessions = sourceOf('sessions')
+    const menu = sourceOf('menu')
+    const calls = []
+    const layout = sourceOf('layout')
+    layout.getSnapshot = () => ({ layoutInfo: { sidebar: 264 } })
+    layout.actions = { setSidebar(width) { calls.push(['setSidebar', width]); layout.getSnapshot = () => ({ layoutInfo: { sidebar: width } }) } }
+    const registered = []
+    const errors = []
+    document.documentElement.style.setProperty('--dsw-alias-label-secondary', '#666')
+    document.documentElement.style.setProperty('--dsw-alias-label-tertiary', '#8a8a8a')
+    document.documentElement.style.setProperty('--dsw-alias-label-primary', '#222')
+    document.documentElement.style.setProperty('--dsw-alias-interactive-bg-hover', '#ececec')
+    document.body.style.cssText = 'margin:0;background:#f7f8fa;font:14px system-ui,"Segoe UI",sans-serif'
+    document.body.innerHTML = `
+      <aside data-slot="sidebar" style="width:280px;padding:12px 10px;box-sizing:border-box">
+        <div data-sidebar-workspace-header style="display:flex;align-items:center;gap:4px;height:36px;padding-left:8px;overflow:visible">
+          <span class="stock-title" style="color:#8a8a8a;white-space:nowrap">工作区</span>
+          <div class="searchSlot">
+            <div class="search">
+              <input type="text" tabindex="-1" style="flex:1;width:0;min-width:0;opacity:0" aria-label="搜索会话">
+              <button class="searchButton" aria-label="搜索会话" style="flex:none;width:28px;height:28px">S</button>
+            </div>
+          </div>
+          <div class="headerActions">
+            <button class="iconButton" aria-label="视图选项" style="width:28px;height:28px">V</button>
+            <button class="iconButton" aria-label="添加工作区" style="width:28px;height:28px">+</button>
+          </div>
+        </div>
+        <div data-sidebar-list-area>
+          <div class="group-a"><div data-row-key="workspace:a" role="treeitem" aria-expanded="true"><button data-context-menu-trigger aria-label="A actions">…</button><button aria-label="在 A 中新建会话">＋</button></div>
+            <div data-row-key="session:sa1" role="treeitem">A running task</div>
+            <div data-row-key="session:sa2" role="treeitem">A older history</div>
+          </div>
+          <div class="group-b"><div data-row-key="workspace:b" role="treeitem" aria-expanded="true"><button data-context-menu-trigger aria-label="B actions">…</button><button aria-label="在 B 中新建会话">＋</button></div>
+            <div data-row-key="session:sb1" role="treeitem">B history</div>
+          </div>
+        </div>
+      </aside>`
+    for (const row of document.querySelectorAll('[data-row-key="workspace:a"],[data-row-key="workspace:b"]')) {
+      row.addEventListener('click', () => row.setAttribute('aria-expanded', row.getAttribute('aria-expanded') === 'true' ? 'false' : 'true'))
+      for (const button of row.querySelectorAll('button')) {
+        button.addEventListener('click', event => {
+          event.stopPropagation()
+          calls.push(['original:' + button.getAttribute('aria-label')])
+        })
+      }
+    }
+    const contextMenus = {
+      active: menu,
+      register(def) { registered.push(def); return () => {} },
+      open(target, point) { calls.push(['menu', target.kind, target.value.workspaceId, point.x]); state.menu = target; for (const fn of listeners.get('menu') ?? []) fn() },
+      close() { state.menu = null; for (const fn of listeners.get('menu') ?? []) fn() },
+    }
+    const uiWorkspace = {
+      openSession(id) { calls.push(['openSession', id]) },
+      openWorkspace(id) { calls.push(['openWorkspace', id]); return Promise.resolve() },
+      startSession(id) { calls.push(['startSession', id]) },
+      cancel() { throw new Error('cancel must never be called') },
+      stop() { throw new Error('stop must never be called') },
+      archiveSession() { throw new Error('archive must never be called') },
+    }
+    const dispose = T.createWorkspaceSwitcher({
+      workspaces: { list: workspaces }, sessions: { list: sessions }, uiWorkspace, contextMenus,
+      slots: { entries: name => name === 'root' ? [{ store: { create: () => layout } }] : [] },
+      t: (key, params = {}) => ({
+        'workspace.switch': '切换工作区', 'workspace.ungrouped': '未分组', 'workspace.defaultName': '默认工作区',
+        'workspace.moreActions': '工作区“{name}”的操作', 'workspace.newSessionIn': '在“{name}”中新建会话',
+      })[key]?.replaceAll('{name}', params.name ?? '') ?? key,
+      onError: (message, error) => errors.push([message, String(error)]),
+    })
+    const name = document.querySelector('[data-chat-toolbox-workspace-name]')
+    const more = document.querySelector('[data-chat-toolbox-workspace-more]')
+    const plus = document.querySelector('[data-chat-toolbox-workspace-plus]')
+    if (!name || !more || !plus) {
+      return { fatal: 'switcher controls missing', html: document.body.innerHTML, errors, registered: registered.length }
+    }
+    const visible = selector => !document.querySelector(selector).hasAttribute('data-chat-toolbox-workspace-hidden')
+      && getComputedStyle(document.querySelector(selector)).display !== 'none'
+    const initial = {
+      title: name.textContent,
+      plusLabel: plus.getAttribute('aria-label'),
+      aSession: visible('[data-row-key="session:sa1"]'),
+      bSession: visible('[data-row-key="session:sb1"]'),
+      bGroupHidden: document.querySelector('.group-b').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      stockTitleHidden: document.querySelector('.stock-title').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      headerWidth: document.querySelector('[data-sidebar-workspace-header]').getBoundingClientRect().width,
+      switcherWidth: name.getBoundingClientRect().width,
+      scrollWidth: document.querySelector('[data-sidebar-workspace-header]').scrollWidth,
+      clientWidth: document.querySelector('[data-sidebar-workspace-header]').clientWidth,
+    }
+    plus.click()
+    more.click()
+    const moreA = calls.at(-1)
+    name.click()
+    const switcherOpen = calls.at(-1)
+    const definition = registered.find(item => item.target === T.WORKSPACE_MENU_KIND)
+    const chooseB = definition.resolve().find(item => item.id === 'workspace:b')
+    chooseB.run()
+    await nextFrame()
+    const afterMenu = {
+      title: name.textContent,
+      plusLabel: plus.getAttribute('aria-label'),
+      open: calls.filter(call => call[0] === 'openSession'),
+      bSession: visible('[data-row-key="session:sb1"]'),
+      aSessionHidden: document.querySelector('[data-row-key="session:sa1"]').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      aGroupHidden: document.querySelector('.group-a').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      moreTargetReady: true,
+    }
+    const wheel = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, bubbles: true, cancelable: true })
+    const notPrevented = name.dispatchEvent(wheel)
+    await nextFrame()
+    const afterWheel = {
+      title: name.textContent,
+      defaultPrevented: !notPrevented,
+      opens: calls.filter(call => call[0] === 'openSession'),
+    }
+    globalThis.__disposeWorkspaceSwitcher = dispose
+    return { initial, moreA, switcherOpen, afterMenu, afterWheel, errors, calls }
+  })
+  const widths = [300, 320, 360, 420]
+  const measurements = []
+  for (const sidebarWidth of widths) {
+    await evaluate(cdp, (width) => {
+      const sidebar = document.querySelector('[data-slot="sidebar"]')
+      sidebar.style.width = `${width}px`
+      sidebar.style.boxSizing = 'border-box'
+      const header = document.querySelector('[data-sidebar-workspace-header]')
+      // The activity-bar stylesheet offsets the whole content column by 46px;
+      // include it here so the width check measures the real remaining room.
+      header.parentElement.style.paddingLeft = '46px'
+      header.parentElement.style.paddingRight = '0'
+      header.style.paddingLeft = '12px'
+      header.style.paddingRight = '1px'
+      header.style.marginRight = '-4px'
+    }, sidebarWidth)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    measurements.push(await evaluate(cdp, (width) => {
+      const header = document.querySelector('[data-sidebar-workspace-header]')
+      const controls = [
+        ['more', '[data-chat-toolbox-workspace-more]'],
+        ['plus', '[data-chat-toolbox-workspace-plus]'],
+        ['search', '[data-sidebar-workspace-header] button[aria-label="搜索会话"]'],
+        ['view', '[data-sidebar-workspace-header] [aria-label="视图选项"]'],
+        ['add', '[data-sidebar-workspace-header] [aria-label="添加工作区"]'],
+      ].map(([id, selector]) => {
+        const el = document.querySelector(selector)
+        const r = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return {
+          id, left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width),
+          height: Math.round(r.height), display: style.display, visibility: style.visibility,
+          opacity: style.opacity,
+        }
+      })
+      const hr = header.getBoundingClientRect()
+      const ancestry = ['[data-chat-toolbox-workspace-name]', '[data-chat-toolbox-workspace-plus]', 'button[aria-label="搜索会话"]', '[aria-label="视图选项"]'].map((selector) => {
+        let el = document.querySelector(selector)
+        const chain = []
+        while (el && el !== document.body) {
+          const r = el.getBoundingClientRect()
+          const s = getComputedStyle(el)
+          chain.push({ tag: el.tagName, cls: String(el.className).slice(0, 70), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), margin: s.margin, padding: s.padding, gap: s.gap, flex: s.flex, maxWidth: s.maxWidth, overflow: s.overflow })
+          el = el.parentElement
+        }
+        return { selector, chain }
+      })
+      return {
+        width, header: { left: Math.round(hr.left), right: Math.round(hr.right), width: Math.round(hr.width) },
+        scrollWidth: header.scrollWidth, clientWidth: header.clientWidth, controls, ancestry,
+      }
+    }, sidebarWidth))
+  }
+  await evaluate(cdp, () => { document.querySelector('[data-slot="sidebar"]').style.width = '280px' })
+  if (outcome.fatal) {
+    await mkdir('e2e/artifacts', { recursive: true })
+    await writeFile('e2e/artifacts/workspace-dom-failure.json', JSON.stringify(outcome, null, 2))
+    throw new Error(`${outcome.fatal}: ${JSON.stringify(outcome.errors)}\n${outcome.html?.slice(0, 2000)}`)
+  }
+  assert.equal(outcome.initial.title, 'alpha-project')
+  assert.match(outcome.initial.plusLabel, /alpha-project/)
+  assert.equal(outcome.initial.aSession, true)
+  assert.equal(outcome.initial.bSession, false)
+  assert.equal(outcome.initial.bGroupHidden, true)
+  assert.equal(outcome.initial.stockTitleHidden, true)
+  assert.ok(outcome.initial.switcherWidth > 40)
+  assert.ok(outcome.initial.scrollWidth <= outcome.initial.clientWidth + 1, 'header must not overflow')
+  assert.equal(outcome.moreA[1], 'workspace')
+  assert.equal(outcome.moreA[2], 'a')
+  assert.equal(outcome.switcherOpen[1], TKind())
+  assert.deepEqual(outcome.afterMenu.open, [['openSession', 'sb1']])
+  assert.match(outcome.afterMenu.plusLabel, /beta-long/)
+  assert.equal(outcome.afterMenu.bSession, true)
+  assert.equal(outcome.afterMenu.aSessionHidden, true)
+  assert.equal(outcome.afterMenu.aGroupHidden, true)
+  assert.equal(outcome.afterWheel.title, 'alpha-project')
+  assert.equal(outcome.afterWheel.defaultPrevented, true)
+  assert.deepEqual(outcome.afterWheel.opens, [['openSession', 'sb1'], ['openSession', 'sa1']])
+  const cleaned = await evaluate(cdp, () => {
+    globalThis.__disposeWorkspaceSwitcher()
+    return {
+      rootRemoved: document.querySelector('[data-chat-toolbox-workspace-switcher]') === null,
+      hiddenLeft: document.querySelectorAll('[data-chat-toolbox-workspace-hidden]').length,
+      stockTitleRestored: !document.querySelector('.stock-title').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      styleRemoved: document.querySelector('[data-chat-toolbox-workspace-switcher-styles]') === null,
+    }
+  })
+  await mkdir('e2e/artifacts', { recursive: true })
+  await writeFile('e2e/artifacts/workspace-dom-result.json', JSON.stringify({ outcome, measurements }, null, 2))
+  assert.deepEqual(cleaned, { rootRemoved: true, hiddenLeft: 0, stockTitleRestored: true, styleRemoved: true })
+  assert.deepEqual(outcome.errors, [])
+  assert.ok(outcome.calls.some(call => call[0] === 'setSidebar' && call[1] === 300), 'expected 264px to be raised to 300px')
+  for (const measurement of measurements) {
+    const visible = measurement.controls.filter(control => control.width >= 24 && control.height >= 24
+      && control.display !== 'none' && control.visibility !== 'hidden' && control.opacity !== '0')
+    assert.equal(visible.length, 5, `${measurement.width}px: expected five visible controls, got ${JSON.stringify(measurement.controls)}`)
+    for (const control of measurement.controls) {
+      assert.ok(control.left >= measurement.header.left - 1, `${measurement.width}px: ${control.id} clipped left`)
+      assert.ok(control.right <= measurement.header.right + 1, `${measurement.width}px: ${control.id} clipped right (${control.right} > ${measurement.header.right})`)
+    }
+    const gaps = measurement.controls.slice(1).map((control, index) => control.left - measurement.controls[index].right)
+    // Name-to-search is the flexible spacer; the four gaps between the five
+    // action buttons themselves must share the same 4px rhythm.
+    for (const gap of gaps) assert.ok(Math.abs(gap - 4) <= 1, `${measurement.width}px: inconsistent action gap ${gaps.join(',')}`)
+  }
+  await mkdir('e2e/artifacts', { recursive: true })
+  await writeFile('e2e/artifacts/workspace-dom-result.json', JSON.stringify(outcome, null, 2))
+  console.log('PASS isolated workspace DOM smoke')
+  console.log(JSON.stringify({ initial: outcome.initial, widths: measurements.map(item => ({ width: item.width, header: item.header, scrollWidth: item.scrollWidth, clientWidth: item.clientWidth, controls: item.controls.map(control => ({ id: control.id, left: control.left, right: control.right, width: control.width })) })), afterMenu: outcome.afterMenu, afterWheel: outcome.afterWheel, cleaned }, null, 2))
+} finally {
+  cdp?.close()
+  await browser.close()
+}
+
+function TKind() { return 'chatToolboxWorkspaceSwitcher' }

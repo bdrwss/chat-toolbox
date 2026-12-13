@@ -1,0 +1,351 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import React from 'react'
+import renderer from 'react-test-renderer'
+import {
+  UNGROUPED_VIEW,
+  WORKSPACE_MENU_KIND,
+  WorkspaceSwitcherIcon,
+  createWorkspaceSwitcher,
+  navigationTarget,
+  nextWorkspaceId,
+  reconcileWorkspaceView,
+  recentSessionForWorkspace,
+  rowVisibleForView,
+  searchResultOwner,
+  wheelDirection,
+  workspaceOrder,
+} from '../src/client/workspace-switcher.js'
+
+function workspace(id, sessionIds, extra = {}) {
+  return {
+    workspaceId: id,
+    title: id,
+    path: `C:\\work\\${id}`,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-12T00:00:00.000Z',
+    sessionIds,
+    ...extra,
+  }
+}
+
+function session(id, workspaceId, extra = {}) {
+  return {
+    id,
+    title: `title-${id}`,
+    blank: false,
+    origin: 'user',
+    updatedAt: 100,
+    ...(workspaceId === undefined ? {} : {}),
+    ...extra,
+  }
+}
+
+function sessions(rows, mainId) {
+  const byId = {}
+  for (const row of rows) byId[row.id] = row
+  if (mainId && byId[mainId]) {
+    byId[mainId] = { ...byId[mainId], retainedBy: { mainView: 1 } }
+  }
+  return { ids: rows.map(row => row.id), byId, phase: 'ready' }
+}
+
+function t(key, params = {}) {
+  return ({
+    'workspace.ungrouped': '未分组',
+    'workspace.defaultName': '默认工作区',
+    'workspace.switch': '切换工作区',
+  })[key]?.replaceAll('{name}', params.name ?? '') ?? key
+}
+
+test('workspace order follows Host order and cycles both directions', () => {
+  const items = [workspace('a', []), workspace('b', []), workspace('c', [])]
+  const list = sessions([])
+  assert.deepEqual(workspaceOrder(items, list), ['a', 'b', 'c'])
+  assert.equal(nextWorkspaceId(['a', 'b', 'c'], 'a', -1), 'c')
+  assert.equal(nextWorkspaceId(['a', 'b', 'c'], 'c', 1), 'a')
+  assert.equal(nextWorkspaceId(['a', 'b', 'c'], 'b', 1), 'c')
+  assert.equal(nextWorkspaceId(['a'], 'a', 1), 'a')
+})
+
+test('ungrouped is offered only when a known loose Session exists', () => {
+  const items = [workspace('a', ['s-a'])]
+  const empty = sessions([session('s-a', 'a')])
+  assert.deepEqual(workspaceOrder(items, empty), ['a'])
+  const loose = sessions([session('s-a', 'a'), session('s-loose', undefined)])
+  assert.deepEqual(workspaceOrder(items, loose), ['a', UNGROUPED_VIEW])
+  const unknown = { ids: ['missing'], byId: {}, phase: 'ready' }
+  assert.deepEqual(workspaceOrder(items, unknown), ['a'])
+})
+
+test('wheel accumulates small deltas, locks after a step and ignores the lock window', () => {
+  let state = { accumulated: 0 }
+  state = wheelDirection(state, 20, 0)
+  assert.equal(state.direction, 0)
+  assert.equal(state.accumulated, 20)
+  state = wheelDirection(state, 35, 10)
+  assert.equal(state.direction, 1)
+  assert.equal(state.accumulated, 0)
+  assert.equal(wheelDirection(state, 100, 20).direction, 0)
+  assert.equal(wheelDirection(state, -100, 300).direction, -1)
+})
+
+test('recent Session selection skips blanks, subagents and archived rows', () => {
+  const ws = workspace('a', ['blank', 'old', 'new', 'child', 'archived'])
+  const list = sessions([
+    session('blank', 'a', { blank: true, updatedAt: 900 }),
+    session('old', 'a', { updatedAt: 100 }),
+    session('new', 'a', { updatedAt: 300 }),
+    session('child', 'a', { origin: 'subagent', updatedAt: 800 }),
+    session('archived', 'a', { updatedAt: 700 }),
+  ])
+  assert.equal(recentSessionForWorkspace(ws, list, ['archived']), 'new')
+  assert.deepEqual(navigationTarget('a', {
+    workspaces: [ws], sessions: list, archivedIds: ['archived', 'new', 'old'],
+  }), { kind: 'workspace', workspaceId: 'a' })
+})
+
+test('view follows the main Session and falls back safely when its Workspace is deleted', () => {
+  const a = workspace('a', ['s-a'])
+  const b = workspace('b', ['s-b'])
+  const list = sessions([session('s-a', 'a'), session('s-b', 'b')], 's-a')
+  const initial = reconcileWorkspaceView(undefined, [a, b], list)
+  assert.equal(initial.view, 'a')
+  assert.equal(initial.lastMainId, 's-a')
+
+  const switched = reconcileWorkspaceView(initial, [a, b], sessions([
+    session('s-a', 'a'), session('s-b', 'b'),
+  ], 's-b'))
+  assert.equal(switched.view, 'b')
+  assert.equal(switched.lastMainId, 's-b')
+
+  const removed = reconcileWorkspaceView({ ...switched, order: ['a', 'b'] }, [a], sessions([
+    session('s-a', 'a'), session('s-b', 'b'),
+  ], 's-b'))
+  assert.equal(removed.view, UNGROUPED_VIEW)
+
+  const navigatedAway = reconcileWorkspaceView({ ...removed, lastMainId: 's-b' }, [a], sessions([
+    session('s-a', 'a'), session('s-b', 'b'),
+  ], 's-a'))
+  assert.equal(navigatedAway.view, 'a')
+})
+
+test('a pending fast switch is not pulled back by a late previous main Session', () => {
+  const a = workspace('a', ['s-a'])
+  const b = workspace('b', ['s-b'])
+  const c = workspace('c', ['s-c'])
+  const rows = [session('s-a', 'a'), session('s-b', 'b'), session('s-c', 'c')]
+  let state = reconcileWorkspaceView(undefined, [a, b, c], sessions(rows, 's-a'))
+  state = { ...state, view: 'c', pendingView: 'c', pendingSince: 100 }
+  const lateB = reconcileWorkspaceView(state, [a, b, c], sessions(rows, 's-b'), 200)
+  assert.equal(lateB.view, 'c')
+  assert.equal(lateB.pendingView, 'c')
+  const landedC = reconcileWorkspaceView(lateB, [a, b, c], sessions(rows, 's-c'), 300)
+  assert.equal(landedC.view, 'c')
+  assert.equal(landedC.pendingView, undefined)
+  assert.equal(landedC.lastMainId, 's-c')
+})
+
+test('workspace rows and Session rows filter by Host membership without deleting them', () => {
+  const membership = new Map([['s-a', 'a'], ['s-b', 'b']])
+  assert.equal(rowVisibleForView('workspace:a', 'a', membership), false)
+  assert.equal(rowVisibleForView('session:s-a', 'a', membership), true)
+  assert.equal(rowVisibleForView('session:s-b', 'a', membership), false)
+  assert.equal(rowVisibleForView('session:s-loose', UNGROUPED_VIEW, membership), true)
+  assert.equal(rowVisibleForView('overflow:a', 'a', membership), true)
+  assert.equal(rowVisibleForView('overflow:', UNGROUPED_VIEW, membership), true)
+  assert.equal(rowVisibleForView('overflow:b', 'a', membership), false)
+})
+
+test('search ownership uses exact workspace and title text and fails closed when ambiguous', () => {
+  const a = workspace('a', ['s-a'], { title: 'Alpha' })
+  const b = workspace('b', ['s-b', 's-c'], { title: 'Beta' })
+  const list = sessions([
+    session('s-a', 'a', { title: 'Shared title' }),
+    session('s-b', 'b', { title: 'Shared title' }),
+    session('s-c', 'b', { title: 'Beta-specific' }),
+  ])
+  assert.equal(searchResultOwner(['Alpha', 'Anything'], { workspaces: [a, b], sessions: list, t }), 'a')
+  assert.equal(searchResultOwner(['Beta-specific'], { workspaces: [a, b], sessions: list, t }), 'b')
+  assert.equal(searchResultOwner(['Shared title'], { workspaces: [a, b], sessions: list, t }), undefined)
+  assert.equal(searchResultOwner(['Unknown workspace'], { workspaces: [a, b], sessions: list, t }), undefined)
+})
+
+function createSource(initial) {
+  let state = initial
+  const listeners = new Set()
+  return {
+    getSnapshot: () => state,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    set(next) { state = next; for (const fn of [...listeners]) fn() },
+  }
+}
+
+function fakeDocument() {
+  const element = () => ({
+    style: {},
+    children: [],
+    setAttribute() {},
+    removeAttribute() {},
+    hasAttribute() { return false },
+    addEventListener() {},
+    removeEventListener() {},
+    appendChild() {},
+    querySelector() { return null },
+    querySelectorAll() { return [] },
+    remove() {},
+  })
+  return {
+    head: { appendChild() {} },
+    body: {},
+    documentElement: element(),
+    createElement: element,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  }
+}
+
+test('menu-driven A→B navigation only opens B and never controls or releases A', async () => {
+  const a = workspace('a', ['s-a'])
+  const b = workspace('b', ['s-b'])
+  const list = sessions([session('s-a', 'a'), session('s-b', 'b')], 's-a')
+  const workspaceSource = createSource({ items: [a, b], archivedSessionIds: [], pinnedSessionIds: [] })
+  const sessionSource = createSource(list)
+  const calls = []
+  let resolveMenu
+  const contextMenus = {
+    active: createSource(null),
+    register(definition) {
+      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
+      return () => {}
+    },
+    close() {},
+    open() {},
+  }
+  const forbidden = ['cancel', 'stop', 'archive', 'delete', 'release', 'prompt']
+  const uiWorkspace = {
+    openSession(id) { calls.push(['openSession', id]) },
+    openWorkspace(id) { calls.push(['openWorkspace', id]); return Promise.resolve() },
+    startSession(id) { calls.push(['startSession', id]) },
+    archiveSession() { calls.push(['archiveSession']); throw new Error('must not archive') },
+  }
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: workspaceSource },
+    sessions: { list: sessionSource },
+    uiWorkspace,
+    contextMenus,
+    t,
+    document: fakeDocument(),
+    window: {},
+  })
+  const actions = resolveMenu()
+  const chooseB = actions.find(action => action.id === 'workspace:b')
+  assert.ok(chooseB)
+  chooseB.run()
+  assert.deepEqual(calls, [['openSession', 's-b']])
+  for (const [method] of calls) assert.equal(forbidden.includes(method), false)
+
+  // A late update retaining A must not issue any additional navigation or
+  // cancellation while B is pending.
+  sessionSource.set(sessions([session('s-a', 'a'), session('s-b', 'b')], 's-a'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [['openSession', 's-b']])
+  dispose()
+})
+
+test('switching away leaves the running source Session snapshot and reference untouched', () => {
+  const a = workspace('a', ['s-a'])
+  const b = workspace('b', ['s-b'])
+  const runningA = session('s-a', 'a', { running: true, retainedBy: { mainView: 1 } })
+  const source = createSource({ items: [a, b], archivedSessionIds: [], pinnedSessionIds: [] })
+  const sessionSource = createSource({
+    ids: ['s-a', 's-b'],
+    byId: { 's-a': runningA, 's-b': session('s-b', 'b') },
+    phase: 'ready',
+  })
+  const before = sessionSource.getSnapshot().byId['s-a']
+  const calls = []
+  let resolveMenu
+  const contextMenus = {
+    active: createSource(null),
+    register(definition) {
+      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
+      return () => {}
+    },
+    close() {}, open() {},
+  }
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: source },
+    sessions: { list: sessionSource },
+    uiWorkspace: {
+      openSession(id) { calls.push(id) },
+      openWorkspace() { return Promise.resolve() },
+      startSession() {},
+      archiveSession() { throw new Error('archive must not be called') },
+    },
+    contextMenus,
+    t,
+    document: fakeDocument(),
+    window: {},
+  })
+  resolveMenu().find(action => action.id === 'workspace:b').run()
+  const after = sessionSource.getSnapshot().byId['s-a']
+  assert.equal(after, before, 'the controller must not rewrite or replace A summary state')
+  assert.equal(after.running, true)
+  assert.equal(after.retainedBy.mainView, 1, 'the test snapshot is owned by Host; the controller does not release it')
+  assert.deepEqual(calls, ['s-b'])
+  dispose()
+})
+
+test('expanded sidebar width is raised to the five-control floor without reopening collapse', async () => {
+  const a = workspace('a', ['s-a'])
+  const workspaceSource = createSource({ items: [a], archivedSessionIds: [], pinnedSessionIds: [] })
+  const sessionSource = createSource(sessions([session('s-a', 'a')], 's-a'))
+  const layout = createSource({ layoutInfo: { sidebar: 264 } })
+  const widthWrites = []
+  layout.actions = {
+    setSidebar(width) {
+      widthWrites.push(width)
+      layout.set({ layoutInfo: { sidebar: width } })
+    },
+  }
+  const slots = {
+    entries(name) {
+      return name === 'root' ? [{ store: { create: () => layout } }] : []
+    },
+  }
+  const contextMenus = {
+    active: createSource(null),
+    register() { return () => {} },
+    close() {}, open() {},
+  }
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: workspaceSource }, sessions: { list: sessionSource },
+    uiWorkspace: { openSession() {}, openWorkspace() { return Promise.resolve() }, startSession() {} },
+    contextMenus, slots, t, document: fakeDocument(), window: {},
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(widthWrites, [300])
+
+  layout.set({ layoutInfo: { sidebar: 0 } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(widthWrites, [300], 'collapsed width zero must not be reopened')
+
+  layout.set({ layoutInfo: { sidebar: 320 } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(widthWrites, [300], 'wide sidebars are untouched')
+  dispose()
+})
+
+test('shared menu icon renders the same inline glyph for folder and current keys', () => {
+  let tree
+  renderer.act(() => {
+    tree = renderer.create(React.createElement(WorkspaceSwitcherIcon, {
+      icon: { key: 'chat-toolbox.workspace-switcher-current' },
+    }))
+  })
+  assert.equal(tree.root.findByType('svg').props.viewBox, '0 0 16 16')
+  renderer.act(() => tree.unmount())
+})

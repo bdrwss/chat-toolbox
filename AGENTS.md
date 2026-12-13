@@ -139,6 +139,17 @@ is not part of the plugin runtime, is not listed in `files`, and no test depends
 on it. `graphify cluster-only` may rename a community when re-clustering changes
 the community count; `graphify label` refreshes the curated names if that happens.
 
+Git hooks are optional local setup: `graphify hook install` writes the
+`post-commit`, `post-checkout`, `post-merge` and `post-rewrite` hooks into
+`.git/hooks` and a `merge.graphify` driver into `.git/config`, both untracked. The
+hooks rebuild code in the background after a commit, so a commit that edits only
+code needs no manual step — but a commit that edits docs leaves the doc-side nodes
+stale, so run `graphify update .` and then `npm run graphify:edges:apply`. The
+installer also appends `graphify-out/graph.json merge=graphify` to
+`.gitattributes`; while `graphify-out/` stays git-ignored that line can never
+fire, so revert it rather than commit it (`git checkout -- .gitattributes`). The
+hooks never rebuild a doc, so they do not replace the manual update above.
+
 ## Runtime data
 
 Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The turn-start workspace baselines live beside it at `%USERPROFILE%\.dsh\chat-toolbox\workspace-baselines.json` (manifests only — paths and sizes, never file bytes; content pre-images for in-place restore are memory-only). The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.

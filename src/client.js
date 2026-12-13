@@ -22,6 +22,39 @@ import {
 } from './client/guards.js'
 import { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY } from './client/panel-menu.js'
 import { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD } from './client/panel-pins.js'
+import {
+  DOCK_COUNT_VAR,
+  DOCK_MENU_KIND,
+  DOCK_MENU_LABEL_CLASS,
+  DOCK_MENU_PIN_ATTR,
+  DOCK_MENU_ROW_ATTR,
+  DOCK_MENU_STYLES,
+  DOCK_STATE_ATTR,
+  DOCKED_VALUE,
+  FOOTER_SLOT,
+  MENU_VALUE,
+  dockButtonOf,
+  dockLabelOf,
+  dockRowAlignment,
+  dockVisible,
+  footerOccupantOf,
+  mountSidebarEntryDock,
+} from './client/sidebar-entry.js'
+import {
+  WORKSPACE_MENU_ICON_KEY,
+  WORKSPACE_CURRENT_ICON_KEY,
+  WorkspaceSwitcherIcon,
+  createWorkspaceSwitcher,
+  workspaceOrder,
+  nextWorkspaceId,
+  reconcileWorkspaceView,
+  recentSessionForWorkspace,
+  recentUngroupedSession,
+  navigationTarget,
+  rowVisibleForView,
+  searchResultOwner,
+  wheelDirection,
+} from './client/workspace-switcher.js'
 import { mountStylesheet } from './client/stylesheet.js'
 import {
   SLASH_ZH_DEFAULTS,
@@ -71,8 +104,44 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
+export {
+  WORKSPACE_MENU_KIND,
+  WORKSPACE_MENU_ID,
+  WORKSPACE_MENU_ICON_KEY,
+  WORKSPACE_CURRENT_ICON_KEY,
+  WorkspaceSwitcherIcon,
+  createWorkspaceSwitcher,
+  workspaceOrder,
+  nextWorkspaceId,
+  reconcileWorkspaceView,
+  recentSessionForWorkspace,
+  recentUngroupedSession,
+  navigationTarget,
+  rowVisibleForView,
+  searchResultOwner,
+  wheelDirection,
+  UNGROUPED_VIEW,
+} from './client/workspace-switcher.js'
 export { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY }
 export { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD }
+export {
+  DOCK_COUNT_VAR,
+  DOCK_MENU_KIND,
+  DOCK_MENU_LABEL_CLASS,
+  DOCK_MENU_PIN_ATTR,
+  DOCK_MENU_ROW_ATTR,
+  DOCK_MENU_STYLES,
+  DOCK_STATE_ATTR,
+  DOCKED_VALUE,
+  FOOTER_SLOT,
+  MENU_VALUE,
+  dockButtonOf,
+  dockLabelOf,
+  dockRowAlignment,
+  dockVisible,
+  footerOccupantOf,
+  mountSidebarEntryDock,
+}
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
 export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
@@ -292,10 +361,27 @@ export async function apply(ctx) {
         // Keyed icon occupant for the item's left edge: the same filled pushpin
         // glyph the launcher row's unpin control draws.
         menuCtx.effect(() => registerPanelMenuIcons(child.slots), 'chat-toolbox: panel menu icon')
+        menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
+          name: 'contextMenu.icon', key: WORKSPACE_MENU_ICON_KEY,
+        }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher folder icon')
+        menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
+          name: 'contextMenu.icon', key: WORKSPACE_CURRENT_ICON_KEY,
+        }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher current icon')
         menuCtx.effect(
           () => mountPanelContextMenu({ contextMenus: menuCtx.contextMenus, t: child.locale.bind(NS) }),
           'chat-toolbox: panel context menu',
         )
+        // One current Workspace in the sidebar. The controller reads the same
+        // public snapshots as the stock browser and only changes view/navigation.
+        child.effect(() => createWorkspaceSwitcher({
+          workspaces: child.workspaces,
+          sessions: child.sessions,
+          uiWorkspace: child.uiWorkspace,
+          contextMenus: menuCtx.contextMenus,
+          remoteAccess: child.get('remoteAccess'),
+          slots: child.slots,
+          t: child.locale.bind(NS),
+        }), 'chat-toolbox: single workspace view')
       })
 
       // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
@@ -453,6 +539,18 @@ export async function apply(ctx) {
         // launcher. The plugin's own `panelPins` field remembers the user's choice
         // and replays it through the host's own unpin controls on the next start.
         settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
+        // Sidebar footer dock: plugin buttons in the sidebar footer
+        // (ds-harness-remote's Remote seat and any other plugin's) dock as icon
+        // buttons in the activity-bar column above the account launcher, and can
+        // be unpinned into the account (avatar) menu. Optional: without the
+        // shared context-menu service, right-click unpins directly.
+        settingsCtx.inject(['contextMenus'], (menuCtx) => {
+          settingsCtx.effect(() => mountSidebarEntryDock({
+            form,
+            t: child.locale.bind(NS),
+            contextMenus: menuCtx.contextMenus,
+          }), 'chat-toolbox: sidebar entry dock')
+        })
         try {
           registerRetentionSettings(child, form)
         } catch (error) {

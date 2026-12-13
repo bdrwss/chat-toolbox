@@ -5,6 +5,7 @@
  */
 
 import { CHAT_BUBBLE_MASK } from '../icons.js'
+import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, FOOTER_SLOT, MENU_VALUE } from '../sidebar-entry.js'
 
 /* Sidebar shell selectors. The expanded column is the one carrying
    [data-sidebar-scrollport]; the collapsed rail is the same root without it.
@@ -54,6 +55,12 @@ const SB_RAIL_SETTINGS = `${SB_RAIL_FOOT} > div:has(> [data-slot='sidebar.settin
 /* DS Bot's "Back to DS Bot" footer action, guarded to the expanded sidebar or the collapsed rail. */
 const SB_RETURN = `:is(${SB_WIDE}, ${SB_RAIL}) button.bt-return`
 const ACTIVITY_NAV_SELECTOR = `${SB_NAV}, ${SB_RAIL_NAV}`
+/* Sidebar footer dock: the footer lane (sidebar.footer.action occupants) and
+   its per-occupant wrapper, in the expanded column and on the Windows rail. */
+const SB_FOOT_LANE = `${SB_WIDE} > div > div:has(> [data-slot='${FOOTER_SLOT}'])`
+const SB_FOOT_OCC = `${SB_FOOT_LANE} > [data-slot='${FOOTER_SLOT}']`
+const SB_FOOT_RAIL_LANE = `${SB_RAIL_FOOT} > div:has(> [data-slot='${FOOTER_SLOT}'])`
+const SB_FOOT_RAIL_OCC = `${SB_FOOT_RAIL_LANE} > [data-slot='${FOOTER_SLOT}']`
 /* Set for the layout frame that hosts the sidebar transition. It disables the
    grid-track transition only for a sidebar toggle, so the centre column cannot
    slide across the rail while the column is still narrower than it. */
@@ -772,6 +779,215 @@ ${SB_RAIL_SETTINGS} button.bt-settings-trigger > .bt-settings-trigger-label {
   display: none;
 }
 
+/* --- sidebar entry dock -----------------------------------------------------
+   Plugin buttons contributed to the sidebar footer (ds-harness-remote's
+   「Remote」seat and any other plugin's) dock into the icon column above the
+   account launcher. src/client/sidebar-entry.js marks each footer occupant
+   with [data-chat-toolbox-dock-state]: "docked" paints here, "menu" is
+   unpinned and lives in the account (avatar) menu instead.
+
+   The occupant wrapper is a 40px nowrap row: one item on a 40px row is far
+   below the host footer-lane contract's 112px labelled seat, so a labelled
+   entry (Remote renders name + exit link when there is room) renders itself
+   icon-only through the host's own logic — no per-plugin styling needed. The
+   lane stacks those rows vertically, one 4px gap above the avatar exactly like
+   the nav's own 4px icon spacing, and the docked-entry count
+   (--dsh-mr-dock-count, set by the dock module) shifts the neighbouring pinned
+   stacks (session import, DS Bot's return action) above the column. */
+${SB_FOOT_LANE} {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 3px;
+  inset-block-end: 52px;
+  box-sizing: border-box;
+  width: 40px;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+
+/* Shift the neighbouring pinned stacks above the docked icons; with no docked
+   entries (count 0) these are the exact offsets the activity bar already used. */
+${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settings'])) {
+  inset-block-end: calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
+${SB_NEW_SESSION} {
+  inset-block: 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
+${SB_WIDE}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
+  inset-block-end: calc(92px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
+${SB_FOOT_OCC} {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-items: center;
+  width: 40px;
+  min-width: 0;
+  margin: 0;
+}
+
+${SB_FOOT_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
+  display: none !important;
+}
+
+${SB_FOOT_OCC} > * {
+  margin: 0;
+  max-width: 100%;
+}
+
+${SB_FOOT_OCC} button {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  min-width: 0;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  border: 0;
+  border-inline: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  background-clip: border-box;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+${SB_FOOT_OCC} button:hover:not(:disabled) {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+${SB_FOOT_OCC} button:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+/* Icon-only: the accessible name and the host tooltip carry the label. Keep
+   the first child (a badge/dot wrapper) and hide label text after it. */
+${SB_FOOT_OCC} button > span:not(:first-child),
+${SB_FOOT_OCC} .dshRemoteSidebarLabel,
+${SB_FOOT_OCC} .dshRemoteExitLink {
+  display: none;
+}
+
+${SB_FOOT_OCC} svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+/* Collapsed Windows rail: the host hides the whole foot area there. Restore it
+   so the docked icons stack above the avatar inside the same pinned foot. */
+${SB_RAIL_FOOT} {
+  display: flex;
+}
+
+${SB_FOOT_RAIL_LANE} {
+  position: static;
+  box-sizing: border-box;
+  width: 56px;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+
+${SB_FOOT_RAIL_OCC} {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-items: center;
+  width: 56px;
+  min-width: 0;
+  margin: 0;
+}
+
+${SB_FOOT_RAIL_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
+  display: none !important;
+}
+
+${SB_FOOT_RAIL_OCC} > * {
+  margin: 0;
+  max-width: 100%;
+}
+
+${SB_FOOT_RAIL_OCC} button {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  min-width: 0;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  border: 0;
+  border-inline: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  background-clip: border-box;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+${SB_FOOT_RAIL_OCC} button:hover:not(:disabled) {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+${SB_FOOT_RAIL_OCC} button:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+${SB_FOOT_RAIL_OCC} button > span:not(:first-child),
+${SB_FOOT_RAIL_OCC} .dshRemoteSidebarLabel,
+${SB_FOOT_RAIL_OCC} .dshRemoteExitLink {
+  display: none;
+}
+
+${SB_FOOT_RAIL_OCC} svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+/* Rail offsets shift above the docked icons the same way. */
+${SB_RAIL_NAV} {
+  padding: 0 10px calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
+${SB_RAIL_NEW_SESSION} {
+  margin: 0 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
+${SB_RAIL}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
+  margin-bottom: calc(92px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+}
+
 /* The host fades and slides the collapsed rail's controls in (.railIn:
    opacity 0 plus a 49px translation). The activity bar now occupies the same
    coordinates in both states, so that entry animation reads as the navigation
@@ -779,6 +995,10 @@ ${SB_RAIL_SETTINGS} button.bt-settings-trigger > .bt-settings-trigger-label {
    column track animate. */
 ${SB_NAV},
 ${SB_RAIL_NAV},
+${SB_FOOT_LANE},
+${SB_FOOT_OCC},
+${SB_FOOT_RAIL_LANE},
+${SB_FOOT_RAIL_OCC},
 ${SB_RAIL_LOGO_ROW},
 ${SB_RAIL_TOGGLE},
 ${SB_RAIL_NEW_SESSION} > [data-slot='sidebar.session.action'] > *,

@@ -45,9 +45,12 @@ const SIDEBAR_SEAT = "[data-slot='sidebar']"
 /** The expanded sidebar's scroll region; the panel nav is its direct child. */
 const SCROLLPORT_ATTR = 'data-sidebar-scrollport'
 
-/** Filled pushpin, the glyph the host's own unpin control uses (pin-fill). */
-const PIN_BODY = 'M9.96976 1.70572L13.1554 3.93629L10.9019 8.12317L11.5158 11.605L10.7192 12.7427L2.52767 7.00693L3.3243 5.86922L6.80612 5.25528L9.96976 1.70572Z'
-const PIN_NEEDLE = 'M6.05285 9.47511C6.27284 9.16094 6.70586 9.08458 7.02003 9.30457C7.3342 9.52455 7.41055 9.95757 7.19057 10.2717L3.98587 14.4708L3.21223 13.9291L6.05285 9.47511Z'
+/**
+ * Filled pushpin, the glyph the host's own unpin control uses (pin-fill).
+ * Exported for the sidebar dock, whose account-menu pin items share the glyph.
+ */
+export const PIN_BODY = 'M9.96976 1.70572L13.1554 3.93629L10.9019 8.12317L11.5158 11.605L10.7192 12.7427L2.52767 7.00693L3.3243 5.86922L6.80612 5.25528L9.96976 1.70572Z'
+export const PIN_NEEDLE = 'M6.05285 9.47511C6.27284 9.16094 6.70586 9.08458 7.02003 9.30457C7.3342 9.52455 7.41055 9.95757 7.19057 10.2717L3.98587 14.4708L3.21223 13.9291L6.05285 9.47511Z'
 
 /**
  * Menu-row pin glyph. Drawn from the host icon set's `pin-fill` paths so the
