@@ -105,12 +105,19 @@ export function sessionWorkspaceMap(workspaces) {
   return owner
 }
 
-export function hasUngroupedSessions(workspaces, sessions) {
+/**
+ * Whether the Ungrouped account has a row the stock tree would show.
+ * Archived rows are hidden by the default filter, so an archived loose Session
+ * must not create a menu entry that opens onto an empty view — the same rule
+ * recentUngroupedSession uses when it picks a Session to open.
+ */
+export function hasUngroupedSessions(workspaces, sessions, archivedIds = []) {
   const accounted = new Set(asArray(workspaces).flatMap(workspace => asArray(workspace.sessionIds)))
+  const archived = new Set(asArray(archivedIds))
   const mainId = currentMainSessionId(sessions)
   return asArray(sessions?.ids).some((id) => {
     const summary = sessions?.byId?.[id]
-    if (!summary || accounted.has(id) || summary.origin === 'subagent') return false
+    if (!summary || accounted.has(id) || summary.origin === 'subagent' || archived.has(id)) return false
     // Match the stock tree: among blank placeholders only the selected one
     // is visible, so hidden blanks must not create an Ungrouped menu entry.
     return !summary.blank || id === mainId
@@ -118,11 +125,11 @@ export function hasUngroupedSessions(workspaces, sessions) {
 }
 
 /** Selector order in Host registry order, with Ungrouped only when populated. */
-export function workspaceOrder(workspaces, sessions) {
+export function workspaceOrder(workspaces, sessions, archivedIds = []) {
   const ids = asArray(workspaces)
     .map(workspace => workspace.workspaceId)
     .filter(id => typeof id === 'string' && id !== '')
-  if (hasUngroupedSessions(workspaces, sessions)) ids.push(UNGROUPED_VIEW)
+  if (hasUngroupedSessions(workspaces, sessions, archivedIds)) ids.push(UNGROUPED_VIEW)
   return ids
 }
 
@@ -154,10 +161,12 @@ function fallbackView(order, previousOrder, removedView) {
  * its selection stays authoritative even if the old main Session is still
  * retained or an earlier navigation lands late. Once the requested account
  * owns the main Session, ordinary external-navigation following resumes.
+ * `archivedIds` filters the Ungrouped account the same way the stock tree's
+ * default view does; `now` stays a test seam for the pending-navigation clock.
  */
-export function reconcileWorkspaceView(state, workspaces, sessions, now = Date.now()) {
+export function reconcileWorkspaceView(state, workspaces, sessions, now = Date.now(), archivedIds = []) {
   const items = asArray(workspaces)
-  const order = workspaceOrder(items, sessions)
+  const order = workspaceOrder(items, sessions, archivedIds)
   const mainId = currentMainSessionId(sessions)
   const owner = mainId === undefined ? undefined : sessionWorkspaceMap(items).get(mainId)
   let view = state?.view
@@ -403,6 +412,7 @@ export function createWorkspaceSwitcher(options) {
   const getWorkspaceSnapshot = () => observableSnapshot(workspaces?.list) ?? {}
   const getWorkspaces = () => getWorkspaceSnapshot().items ?? []
   const getSessions = () => observableSnapshot(sessions?.list) ?? { byId: {}, ids: [] }
+  const getArchivedIds = () => getWorkspaceSnapshot().archivedSessionIds ?? []
   const getMenuTarget = () => observableSnapshot(contextMenus?.active)
   const layoutStore = () => {
     if (layoutStoreInstance) return layoutStoreInstance
@@ -430,7 +440,7 @@ export function createWorkspaceSwitcher(options) {
     const target = navigationTarget(view, {
       workspaces: getWorkspaces(),
       sessions: getSessions(),
-      archivedIds: getWorkspaceSnapshot().archivedSessionIds ?? [],
+      archivedIds: getArchivedIds(),
     })
     if (!target) return
     viewState = {
@@ -465,7 +475,7 @@ export function createWorkspaceSwitcher(options) {
   }
 
   function activate(view) {
-    const order = workspaceOrder(getWorkspaces(), getSessions())
+    const order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())
     if (!order.includes(view)) return
     if (view === viewState.view && view !== retryView) {
       contextMenus?.close?.()
@@ -480,7 +490,7 @@ export function createWorkspaceSwitcher(options) {
   }
 
   function cycle(direction) {
-    const order = workspaceOrder(getWorkspaces(), getSessions())
+    const order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())
     if (order.length < 2) return
     const next = nextWorkspaceId(order, viewState.view, direction)
     if (next && next !== viewState.view) activate(next)
@@ -813,14 +823,15 @@ export function createWorkspaceSwitcher(options) {
     enforceMinimumSidebarWidth()
     const workspaces = getWorkspaces()
     const sessions = getSessions()
-    viewState = reconcileWorkspaceView(viewState, workspaces, sessions)
+    const archivedIds = getArchivedIds()
+    viewState = reconcileWorkspaceView(viewState, workspaces, sessions, undefined, archivedIds)
     const menu = getMenuTarget()
     const searchQuery = doc.querySelector?.(`${HEADER_SELECTOR} input[type="text"]`)?.value ?? ''
     const signature = JSON.stringify([
       viewState.view,
       viewState.lastMainId,
       workspaces.map(item => [item.workspaceId, item.title, item.sessionIds]),
-      getWorkspaceSnapshot().archivedSessionIds ?? [],
+      archivedIds,
       getWorkspaceSnapshot().pinnedSessionIds ?? [],
       sessions.ids,
       searchQuery,
@@ -899,7 +910,7 @@ export function createWorkspaceSwitcher(options) {
           key: workspace.workspaceId === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
         },
         run: () => activate(workspace.workspaceId),
-      })).concat(hasUngroupedSessions(getWorkspaces(), getSessions()) ? [{
+      })).concat(hasUngroupedSessions(getWorkspaces(), getSessions(), getArchivedIds()) ? [{
         id: `workspace:${UNGROUPED_VIEW}`,
         label: t('workspace.ungrouped'),
         icon: { key: viewState.view === UNGROUPED_VIEW ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY },

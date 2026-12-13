@@ -7,6 +7,7 @@ import {
   WORKSPACE_MENU_KIND,
   WorkspaceSwitcherIcon,
   createWorkspaceSwitcher,
+  hasUngroupedSessions,
   navigationTarget,
   nextWorkspaceId,
   reconcileWorkspaceView,
@@ -76,6 +77,21 @@ test('ungrouped is offered only when a known loose Session exists', () => {
   assert.deepEqual(workspaceOrder(items, loose), ['a', UNGROUPED_VIEW])
   const unknown = { ids: ['missing'], byId: {}, phase: 'ready' }
   assert.deepEqual(workspaceOrder(items, unknown), ['a'])
+  const archivedOnly = sessions([session('s-a', 'a'), session('s-loose', undefined)])
+  assert.equal(hasUngroupedSessions(items, archivedOnly, ['s-loose']), false)
+  assert.deepEqual(workspaceOrder(items, archivedOnly, ['s-loose']), ['a'],
+    'an archived loose Session has no visible row under the default filter')
+  assert.deepEqual(workspaceOrder(items, loose, ['s-a']), ['a', UNGROUPED_VIEW],
+    'archiving an accounted Session does not hide a different loose Session')
+})
+
+test('reconcile drops Ungrouped when its only loose Session becomes archived', () => {
+  const a = workspace('a', ['s-a'])
+  const loose = sessions([session('s-a', 'a'), session('s-loose', undefined)], 's-loose')
+  const state = reconcileWorkspaceView(undefined, [a], loose)
+  assert.equal(state.view, UNGROUPED_VIEW)
+  const archived = reconcileWorkspaceView(state, [a], loose, undefined, ['s-loose'])
+  assert.equal(archived.view, 'a')
 })
 
 test('wheel accumulates small deltas, locks after a step and ignores the lock window', () => {
@@ -206,6 +222,29 @@ function fakeDocument() {
     removeEventListener() {},
   }
 }
+
+test('the switcher menu omits Ungrouped when its only loose Session is archived', () => {
+  const a = workspace('a', ['s-a'])
+  const list = sessions([session('s-a', 'a'), session('s-loose', undefined)], 's-a')
+  const workspaceSource = createSource({ items: [a], archivedSessionIds: ['s-loose'], pinnedSessionIds: [] })
+  const sessionSource = createSource(list)
+  let resolveMenu
+  const contextMenus = {
+    active: createSource(null),
+    register(definition) {
+      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
+      return () => {}
+    },
+    close() {}, open() {},
+  }
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: workspaceSource }, sessions: { list: sessionSource },
+    uiWorkspace: { openSession() {}, openWorkspace() { return Promise.resolve() }, startSession() {} },
+    contextMenus, t, document: fakeDocument(), window: {},
+  })
+  assert.deepEqual(resolveMenu().map(action => action.id), ['workspace:a'])
+  dispose()
+})
 
 test('menu-driven A→B navigation only opens B and never controls or releases A', async () => {
   const a = workspace('a', ['s-a'])
