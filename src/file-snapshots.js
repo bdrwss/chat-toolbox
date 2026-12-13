@@ -369,6 +369,10 @@ export class FileSnapshotStore extends JsonStore {
    * Mark `paths` as "absent before this message" so `restore` unlinks them.
    * Existing captures win. Workspace scans pass temporary additions directly
    * to restore so repeated recalls compare the tree again after Undo.
+   *
+   * The Host detects these by diffing the turn-start baseline and passes them to
+   * `restore` as null additions (`src/host/workspace-restore.js`); this entry
+   * point is for a caller that knows the created path directly.
    * @param {string} messageId
    * @param {readonly string[]} paths Absolute paths.
    * @returns {number} How many new entries were added.
@@ -389,6 +393,10 @@ export class FileSnapshotStore extends JsonStore {
    * Seed a pre-image captured outside the file tools (a workspace-baseline content
    * snapshot) so `restore` writes it back. Used to undo an in-place edit or a
    * deletion made by a shell command. An existing capture wins.
+   *
+   * The Host seeds the same bytes through `restore({ additions })` from its
+   * baseline content. This entry point is for a caller holding the bytes already,
+   * and it is the only path that marks an entry memory-only.
    * @param {string} messageId
    * @param {string} path Absolute path.
    * @param {Buffer} content Original bytes (use `null` to mean "did not exist").
