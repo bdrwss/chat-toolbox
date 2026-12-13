@@ -150,6 +150,15 @@ installer also appends `graphify-out/graph.json merge=graphify` to
 fire, so revert it rather than commit it (`git checkout -- .gitattributes`). The
 hooks never rebuild a doc, so they do not replace the manual update above.
 
+Keep `.graphifyignore` (no UTF-8 BOM!) excluding `graphify-out/`, `.trae/` and
+`Microsoft/`: hook rebuilds use `gitignore=False`, so a `.gitignore`-only
+exclusion is ignored and gets re-ingested through the fail-closed keep path.
+A BOM on line 1 silently defeats the first pattern, so write that file with a
+BOM-free encoder. `graphify-out/.graphify_build.json` also carries
+`{"code_only": true}` so hook rebuilds skip the Markdown AST quick-scan that
+re-mints self-referential nodes from `graphify-out/memory/*.md`; keep that key
+set even though the file is gitignored.
+
 ## Runtime data
 
 Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The turn-start workspace baselines live beside it at `%USERPROFILE%\.dsh\chat-toolbox\workspace-baselines.json` (manifests only — paths and sizes, never file bytes; content pre-images for in-place restore are memory-only). The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.
