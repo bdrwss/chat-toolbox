@@ -159,6 +159,14 @@ BOM-free encoder. `graphify-out/.graphify_build.json` also carries
 re-mints self-referential nodes from `graphify-out/memory/*.md`; keep that key
 set even though the file is gitignored.
 
+To restore community names after a re-cluster, use a **non-reasoning** Ollama
+model: `graphify label . --missing-only --backend=ollama --model=qwen2.5:7b`.
+The qwen3 reasoning models return an empty `content` for the JSON label prompt
+and silently fail every batch; qwen2.5 emits clean JSON. The ollama backend
+needs the `openai` package in the tool env (`uv pip install --python <tool-python>
+openai`). Hub-style names (`Ae`, `Le`, `FakeElement`, …) on `client.js` are
+minified bundle/test symbols: they are honest labels and are left as-is.
+
 ## Runtime data
 
 Snapshot and undo state lives outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. The turn-start workspace baselines live beside it at `%USERPROFILE%\.dsh\chat-toolbox\workspace-baselines.json` (manifests only — paths and sizes, never file bytes; content pre-images for in-place restore are memory-only). The user dictionaries are beside it (`slash-zh.json`, `chat-zh.json`). Never commit any of them, and never point tests at that path — tests use temporary directories.
