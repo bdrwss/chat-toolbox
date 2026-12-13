@@ -104,9 +104,9 @@ npm.cmd run test:e2e:sidebar-footer
 
 | Local check | Reference | Rebuilt checkout |
 | --- | ---: | ---: |
-| Tests passed | 699 / 699 | 803 / 803 |
+| Tests passed | 699 / 699 | 804 / 804 |
 | Line coverage | 93.38% | 94.47% |
-| Branch coverage | 80.12% | 82.38% |
+| Branch coverage | 80.12% | 82.39% |
 | Function coverage | 88.82% | 89.66% |
 
-The checkout passed syntax and lint checks, the build equality test, the three isolated sidebar checks and the coverage floors of 90% lines and 77% branches. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts. The real Web run exercises a smaller set of actions. Other operating systems, live model routes, real third-party connector traffic, long-running sessions and all possible Host configurations remain outside these results. Tests cannot establish complete behavioral equivalence or the absence of defects.
+The checkout passed syntax and lint checks, the build equality test, the three isolated sidebar checks and the coverage floors of 90% lines and 77% branches. A cross-version check ran the reference release from its Git tree beside this checkout: a state document written by either side was read into the other with matching records, active message and counter; a recall restored the same bytes and removed the same created file; and each side read the undo record the other wrote. That check needs both trees, so it stays manual, while the committed suite pins the same document format with a fixed fixture. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts. The real Web run exercises a smaller set of actions. Other operating systems, live model routes, real third-party connector traffic, long-running sessions and all possible Host configurations remain outside these results. Tests cannot establish complete behavioral equivalence or the absence of defects.

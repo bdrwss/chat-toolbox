@@ -369,6 +369,35 @@ test('a replaced pre-image is re-encoded instead of reusing the cached fragment'
   assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
 })
 
+test('a document written by the previous release loads, restores and writes back unchanged', async t => {
+  const dir = await scratch(t)
+  const alpha = join(dir, 'alpha.txt')
+  const created = join(dir, 'created.txt')
+  const statePath = join(dir, 'state.json')
+  const original = Buffer.from('alpha-original')
+  const undoBytes = Buffer.from('before-undo')
+  // Exactly what 4.0.x wrote: version 2, a captured pre-image, a created-file
+  // marker stored as null, and a wrapped undo entry.
+  const document = '{"version":2,"counter":2,"activeMessage":{"s":"m2"},"byMessage":{'
+    + `"m1":{"order":1,"createdAt":7,"files":{${JSON.stringify(alpha)}:"${original.toString('base64')}",${JSON.stringify(created)}:null}},`
+    + '"m2":{"order":2,"createdAt":9,"files":{}}},'
+    + `"redo":{"undo-old":{"createdAt":5,"files":{${JSON.stringify(alpha)}:"${undoBytes.toString('base64')}"}}}}`
+  await writeFile(statePath, document)
+  await writeFile(alpha, 'changed-after-the-release')
+  await writeFile(created, 'made-after-the-release')
+  const store = new FileSnapshotStore(undefined, { statePath, now: () => 100 })
+  assert.equal(store.serializeText(), document, 'the loaded document is reproduced byte for byte')
+  assert.deepEqual(store.peekRedo('undo-old').get(alpha), undoBytes, 'an older undo record stays readable')
+  const recall = await store.restore(['m1', 'm2'], 'undo-new')
+  assert.deepEqual(recall.failed, [])
+  assert.equal(await readFile(alpha, 'utf8'), original.toString(), 'the captured pre-image is restored')
+  assert.equal(await exists(created), false, 'the created-file marker still removes the file')
+  assert.equal(recall.redo.size, 2, 'undo covers the restored file and the removed one')
+  const onDisk = JSON.parse(await readFile(statePath, 'utf8'))
+  assert.equal(onDisk.redo['undo-new'].files[alpha], Buffer.from('changed-after-the-release').toString('base64'))
+  assert.equal(onDisk.redo['undo-old'].files[alpha], undoBytes.toString('base64'))
+})
+
 test('prunes oldest message snapshots and redo entries beyond limits', async () => {
   const store = new FileSnapshotStore(undefined, { maxMessages: 2, maxRedo: 1 })
   store.setActiveMessage('s1', 'm1')
