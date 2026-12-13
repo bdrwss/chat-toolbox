@@ -6,7 +6,11 @@ export function readJson(path, cache, parse, fallback) {
   try {
     const { mtimeMs, ctimeMs, size } = statSync(path)
     if (cache?.path === path && cache.mtimeMs === mtimeMs && cache.ctimeMs === ctimeMs && cache.size === size) return cache
-    return { path, mtimeMs, ctimeMs, size, value: parse(JSON.parse(readFileSync(path, 'utf8'))) }
+    // A just-written value has no trusted file metadata yet. Reuse it only
+    // after comparing the complete document, then release the serialized copy.
+    const text = readFileSync(path, 'utf8')
+    const value = cache?.path === path && cache.text === text ? cache.value : parse(JSON.parse(text))
+    return { path, mtimeMs, ctimeMs, size, value }
   } catch (error) {
     return { value: fallback, error: error?.code === 'ENOENT' ? undefined : error }
   }
@@ -24,6 +28,7 @@ export function writeJson(path, value) {
   try {
     writeFileSync(tmp, data, createOnly)
     renameSync(tmp, path)
+    return data
   } catch (error) {
     if (error.code !== 'EEXIST') {
       try { unlinkSync(tmp) } catch { /* Preserve the original error. */ }

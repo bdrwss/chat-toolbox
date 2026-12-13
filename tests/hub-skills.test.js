@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { scratch } from './isolated-home.js'
 import {
   isPathInside,
   renderSkillMarkdown,
@@ -43,8 +43,8 @@ function registry(skills, { fail = false } = {}) {
   }
 }
 
-async function withStore(options, run) {
-  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-skills-'))
+async function fixture(options = {}) {
+  const dir = await scratch('skills-')
   const root = join(dir, 'skills')
   const stateFile = join(dir, 'plugin-state', 'created-skills.json')
   const store = createSkillStore({
@@ -53,11 +53,7 @@ async function withStore(options, run) {
     sessionCatalog: () => options.sessionCatalog,
     registry: () => options.registry,
   })
-  try {
-    await run({ store, dir, root, stateFile })
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  return { store, dir, root, stateFile }
 }
 
 const discovered = (overrides = {}) => ({
@@ -117,19 +113,18 @@ test('path containment is segment-aware', () => {
 test('overview prefers the session catalog and marks a managed path', async () => {
   const catalogSkills = []
   const catalog = sessionCatalog(catalogSkills)
-  await withStore({
+  const { store, root } = await fixture({
     sessionCatalog: catalog,
     registry: registry([discovered({ name: 'registry-only' })]),
-  }, async ({ store, root }) => {
-    await store.save(VALID)
-    const file = join(root, VALID.name, 'SKILL.md')
-    catalogSkills.push(discovered({ path: file }))
-    const overview = await store.overview({ sessionId: 'session-1' })
-    assert.equal(overview.source, 'session')
-    assert.equal(overview.sessionScoped, true)
-    assert.equal(overview.skills[0].managed, true)
-    assert.deepEqual(catalog.calls[0].request, { sessionId: 'session-1' })
   })
+  await store.save(VALID)
+  const file = join(root, VALID.name, 'SKILL.md')
+  catalogSkills.push(discovered({ path: file }))
+  const overview = await store.overview({ sessionId: 'session-1' })
+  assert.equal(overview.source, 'session')
+  assert.equal(overview.sessionScoped, true)
+  assert.equal(overview.skills[0].managed, true)
+  assert.deepEqual(catalog.calls[0].request, { sessionId: 'session-1' })
 })
 
 test('overview creates the user root before discovery so its watcher can attach', async () => {
@@ -141,26 +136,24 @@ test('overview creates the user root before discovery so its watcher can attach'
       return []
     },
   }
-  await withStore({ registry: reg }, async (context) => {
-    root = context.root
-    await context.store.overview({})
-    assert.equal(existedAtList, true, 'the root exists by the time discovery lists skills')
-  })
+  const context = await fixture({ registry: reg })
+  root = context.root
+  await context.store.overview({})
+  assert.equal(existedAtList, true, 'the root exists by the time discovery lists skills')
 })
 
 test('an owned skill missing from the Host cache is still listed and readable', async () => {
-  await withStore({ registry: registry([]) }, async ({ store }) => {
-    const saved = await store.save(VALID)
-    const overview = await store.overview({})
-    const skill = overview.skills.find(item => item.name === VALID.name)
-    assert.equal(skill.managed, true)
-    assert.equal(skill.pendingDiscovery, true)
-    assert.equal(skill.path, saved.path)
+  const { store } = await fixture({ registry: registry([]) })
+  const saved = await store.save(VALID)
+  const overview = await store.overview({})
+  const skill = overview.skills.find(item => item.name === VALID.name)
+  assert.equal(skill.managed, true)
+  assert.equal(skill.pendingDiscovery, true)
+  assert.equal(skill.path, saved.path)
 
-    const detail = await store.read({ name: VALID.name })
-    assert.equal(detail.pendingDiscovery, true)
-    assert.match(detail.content, /# 会议纪要/)
-  })
+  const detail = await store.read({ name: VALID.name })
+  assert.equal(detail.pendingDiscovery, true)
+  assert.match(detail.content, /# 会议纪要/)
 })
 
 test('overview without a session filters registry rows the user cannot invoke', async () => {
@@ -169,178 +162,170 @@ test('overview without a session filters registry rows the user cannot invoke', 
     discovered({ name: 'hidden', invocation: { userInvocable: false, modelInvocable: true } }),
     discovered({ name: 'flat', invocation: { userInvocable: true, modelInvocable: false } }),
   ])
-  await withStore({ registry: reg }, async ({ store }) => {
-    const overview = await store.overview({})
-    assert.equal(overview.source, 'registry')
-    assert.equal(overview.sessionScoped, false)
-    assert.deepEqual(overview.skills.map(skill => skill.name), ['flat', 'visible'])
-  })
+  const { store } = await fixture({ registry: reg })
+  const overview = await store.overview({})
+  assert.equal(overview.source, 'registry')
+  assert.equal(overview.sessionScoped, false)
+  assert.deepEqual(overview.skills.map(skill => skill.name), ['flat', 'visible'])
 })
 
 test('a failed session catalog falls back to the registry with a warning', async () => {
-  await withStore({
+  const { store } = await fixture({
     sessionCatalog: sessionCatalog([], { fail: true }),
     registry: registry([discovered({ name: 'fallback' })]),
-  }, async ({ store }) => {
-    const overview = await store.overview({ sessionId: 's-1' })
-    assert.equal(overview.source, 'registry')
-    assert.equal(overview.warning, 'session-catalog-failed')
-    assert.match(overview.detail, /session unavailable/)
-    assert.equal(overview.skills[0].name, 'fallback')
   })
+  const overview = await store.overview({ sessionId: 's-1' })
+  assert.equal(overview.source, 'registry')
+  assert.equal(overview.warning, 'session-catalog-failed')
+  assert.match(overview.detail, /session unavailable/)
+  assert.equal(overview.skills[0].name, 'fallback')
+})
+
+test('a malformed session result falls back to usable registry entries', async () => {
+  const { store } = await fixture({ sessionCatalog: sessionCatalog(null), registry: registry([null, { name: '' }, discovered()]) })
+  const view = await store.overview({ sessionId: 's-1' })
+  assert.equal(view.warning, 'session-catalog-failed')
+  assert.deepEqual(view.skills.map(skill => skill.name), [VALID.name])
 })
 
 test('both discovery sources failing is an error, not an empty catalog', async () => {
-  await withStore({
+  const { store } = await fixture({
     sessionCatalog: sessionCatalog([], { fail: true }),
     registry: registry([], { fail: true }),
-  }, async ({ store }) => {
-    await assert.rejects(() => store.overview({ sessionId: 's-1' }), error => error.code === 'skill-list-failed')
   })
+  await assert.rejects(() => store.overview({ sessionId: 's-1' }), error => error.code === 'skill-list-failed')
 })
 
 test('no discovery service yields an explicit empty source', async () => {
-  await withStore({}, async ({ store }) => {
-    const overview = await store.overview({})
-    assert.equal(overview.source, 'none')
-    assert.deepEqual(overview.skills, [])
-  })
+  const { store } = await fixture()
+  const overview = await store.overview({})
+  assert.equal(overview.source, 'none')
+  assert.deepEqual(overview.skills, [])
 })
 
 test('save writes SKILL.md and the ownership manifest; reading returns the body', async () => {
-  await withStore({}, async ({ store, root, stateFile }) => {
-    const saved = await store.save(VALID)
-    const file = join(root, VALID.name, 'SKILL.md')
-    assert.equal(saved.path, file)
-    assert.equal(saved.managed, true)
-    const markdown = await readFile(file, 'utf8')
-    assert.match(markdown, /^name: meeting-notes$/m)
-    assert.match(markdown, /# 会议纪要/)
-    const manifest = JSON.parse(await readFile(stateFile, 'utf8'))
-    assert.equal(manifest.skills[VALID.name].path, file)
-    assert.match(manifest.skills[VALID.name].sha256, /^[a-f0-9]{64}$/)
+  const { store, root, stateFile } = await fixture()
+  const saved = await store.save(VALID)
+  const file = join(root, VALID.name, 'SKILL.md')
+  assert.equal(saved.path, file)
+  assert.equal(saved.managed, true)
+  const markdown = await readFile(file, 'utf8')
+  assert.match(markdown, /^name: meeting-notes$/m)
+  assert.match(markdown, /# 会议纪要/)
+  const manifest = JSON.parse(await readFile(stateFile, 'utf8'))
+  assert.equal(manifest.skills[VALID.name].path, file)
+  assert.match(manifest.skills[VALID.name].sha256, /^[a-f0-9]{64}$/)
 
-    const local = createSkillStore({
-      root,
-      stateFile,
-      sessionCatalog: () => sessionCatalog([discovered({ path: file })]),
-    })
-    const detail = await local.read({ name: VALID.name, sessionId: 's-1' })
-    assert.equal(detail.managed, true)
-    assert.match(detail.content, /# 会议纪要/)
-    assert.equal(detail.truncated, false)
+  const local = createSkillStore({
+    root,
+    stateFile,
+    sessionCatalog: () => sessionCatalog([discovered({ path: file })]),
   })
+  const detail = await local.read({ name: VALID.name, sessionId: 's-1' })
+  assert.equal(detail.managed, true)
+  assert.match(detail.content, /# 会议纪要/)
+  assert.equal(detail.truncated, false)
 })
 
 test('managed skills support ordinary names inherited by Object and bounded UTF-8 previews', async () => {
-  await withStore({}, async ({ store }) => {
-    const name = 'constructor'
-    const saved = await store.save({ ...VALID, name })
-    await writeFile(saved.path, '汉'.repeat(100_000))
-    const detail = await store.read({ name })
-    assert.equal(detail.truncated, true)
-    assert.equal(detail.content, '汉'.repeat(Math.floor(256 * 1024 / 3)))
-    const controller = new AbortController()
-    controller.abort()
-    await assert.rejects(store.read({ name }, controller.signal), { name: 'AbortError' })
-    await store.remove({ name })
-  })
+  const { store } = await fixture()
+  const name = 'constructor'
+  const saved = await store.save({ ...VALID, name })
+  await writeFile(saved.path, '汉'.repeat(100_000))
+  const detail = await store.read({ name })
+  assert.equal(detail.truncated, true)
+  assert.equal(detail.content, '汉'.repeat(Math.floor(256 * 1024 / 3)))
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(store.read({ name }, controller.signal), { name: 'AbortError' })
+  await store.remove({ name })
 })
 
 test('missing or malformed ownership maps block writes without losing existing data', async () => {
-  await withStore({}, async ({ store, stateFile }) => {
-    await mkdir(join(stateFile, '..'), { recursive: true })
-    for (const raw of ['{"unrelated":1}', '{"skills":[]}', '{"skills":null}']) {
-      await writeFile(stateFile, raw)
-      assert.equal((await store.overview()).manifestWarning, 'manifest-invalid')
-      await assert.rejects(store.save(VALID), { code: 'skill-manifest-invalid' })
-      assert.equal(await readFile(stateFile, 'utf8'), raw)
-    }
-  })
+  const { store, stateFile } = await fixture()
+  await mkdir(join(stateFile, '..'), { recursive: true })
+  for (const raw of ['{"unrelated":1}', '{"skills":[]}', '{"skills":null}']) {
+    await writeFile(stateFile, raw)
+    assert.equal((await store.overview()).manifestWarning, 'manifest-invalid')
+    await assert.rejects(store.save(VALID), { code: 'skill-manifest-invalid' })
+    assert.equal(await readFile(stateFile, 'utf8'), raw)
+  }
 })
 
 test('save refuses to overwrite an existing unowned skill directory', async () => {
-  await withStore({}, async ({ store, root }) => {
-    const directory = join(root, VALID.name)
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'SKILL.md'), 'user-owned', 'utf8')
-    await assert.rejects(() => store.save(VALID), error => error.code === 'skill-exists')
-    assert.equal(await readFile(join(directory, 'SKILL.md'), 'utf8'), 'user-owned')
-  })
+  const { store, root } = await fixture()
+  const directory = join(root, VALID.name)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'SKILL.md'), 'user-owned', 'utf8')
+  await assert.rejects(() => store.save(VALID), error => error.code === 'skill-exists')
+  assert.equal(await readFile(join(directory, 'SKILL.md'), 'utf8'), 'user-owned')
 })
 
 test('save refuses a duplicate managed name without touching the file', async () => {
-  await withStore({}, async ({ store, root }) => {
-    await store.save(VALID)
-    const file = join(root, VALID.name, 'SKILL.md')
-    const before = await readFile(file, 'utf8')
-    await assert.rejects(() => store.save({ ...VALID, body: 'replacement' }), error => error.code === 'skill-exists')
-    assert.equal(await readFile(file, 'utf8'), before)
-  })
+  const { store, root } = await fixture()
+  await store.save(VALID)
+  const file = join(root, VALID.name, 'SKILL.md')
+  const before = await readFile(file, 'utf8')
+  await assert.rejects(() => store.save({ ...VALID, body: 'replacement' }), error => error.code === 'skill-exists')
+  assert.equal(await readFile(file, 'utf8'), before)
 })
 
 test('a malformed ownership manifest blocks writes and deletes but not listing', async () => {
-  await withStore({}, async ({ store, stateFile }) => {
-    await mkdir(join(stateFile, '..'), { recursive: true })
-    await writeFile(stateFile, '{not json', 'utf8')
-    const overview = await store.overview({})
-    assert.equal(overview.manifestWarning, 'manifest-invalid')
-    await assert.rejects(() => store.save(VALID), error => error.code === 'skill-manifest-invalid')
-    await assert.rejects(() => store.remove({ name: VALID.name }), error => error.code === 'skill-manifest-invalid')
-  })
+  const { store, stateFile } = await fixture()
+  await mkdir(join(stateFile, '..'), { recursive: true })
+  await writeFile(stateFile, '{not json', 'utf8')
+  const overview = await store.overview({})
+  assert.equal(overview.manifestWarning, 'manifest-invalid')
+  await assert.rejects(() => store.save(VALID), error => error.code === 'skill-manifest-invalid')
+  await assert.rejects(() => store.remove({ name: VALID.name }), error => error.code === 'skill-manifest-invalid')
 })
 
 test('remove deletes only a managed skill and its empty directory', async () => {
-  await withStore({}, async ({ store, root, stateFile }) => {
-    await store.save(VALID)
-    const result = await store.remove({ name: VALID.name })
-    assert.deepEqual(result, { removed: true, directoryRemoved: true })
-    await assert.rejects(() => stat(join(root, VALID.name)), { code: 'ENOENT' })
-    const manifest = JSON.parse(await readFile(stateFile, 'utf8'))
-    assert.deepEqual(manifest.skills, {})
-  })
+  const { store, root, stateFile } = await fixture()
+  await store.save(VALID)
+  const result = await store.remove({ name: VALID.name })
+  assert.deepEqual(result, { removed: true, directoryRemoved: true })
+  await assert.rejects(() => stat(join(root, VALID.name)), { code: 'ENOENT' })
+  const manifest = JSON.parse(await readFile(stateFile, 'utf8'))
+  assert.deepEqual(manifest.skills, {})
 })
 
 test('remove keeps a directory that still contains resources', async () => {
-  await withStore({}, async ({ store, root }) => {
-    await store.save(VALID)
-    await writeFile(join(root, VALID.name, 'reference.md'), 'keep me', 'utf8')
-    const result = await store.remove({ name: VALID.name })
-    assert.equal(result.directoryRemoved, false)
-    assert.equal(await readFile(join(root, VALID.name, 'reference.md'), 'utf8'), 'keep me')
-  })
+  const { store, root } = await fixture()
+  await store.save(VALID)
+  await writeFile(join(root, VALID.name, 'reference.md'), 'keep me', 'utf8')
+  const result = await store.remove({ name: VALID.name })
+  assert.equal(result.directoryRemoved, false)
+  assert.equal(await readFile(join(root, VALID.name, 'reference.md'), 'utf8'), 'keep me')
 })
 
 test('remove refuses an unmanaged skill even when it exists in the user root', async () => {
-  await withStore({}, async ({ store, root }) => {
-    const directory = join(root, 'hand-written')
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, 'SKILL.md'), '---\nname: hand-written\ndescription: x\n---\nbody', 'utf8')
-    await assert.rejects(() => store.remove({ name: 'hand-written' }), error => error.code === 'skill-not-managed')
-    assert.ok(await stat(join(directory, 'SKILL.md')))
-  })
+  const { store, root } = await fixture()
+  const directory = join(root, 'hand-written')
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'SKILL.md'), '---\nname: hand-written\ndescription: x\n---\nbody', 'utf8')
+  await assert.rejects(() => store.remove({ name: 'hand-written' }), error => error.code === 'skill-not-managed')
+  assert.ok(await stat(join(directory, 'SKILL.md')))
 })
 
 test('remove refuses a manifest whose record points outside the skill root', async () => {
-  await withStore({}, async ({ store, stateFile, dir }) => {
-    const outside = join(dir, 'outside.md')
-    await writeFile(outside, 'do not delete', 'utf8')
-    await mkdir(join(stateFile, '..'), { recursive: true })
-    await writeFile(stateFile, JSON.stringify({
-      skills: { 'evil-skill': { path: outside } },
-    }), 'utf8')
-    await assert.rejects(() => store.remove({ name: 'evil-skill' }), error => error.code === 'skill-manifest-invalid')
-    assert.equal(await readFile(outside, 'utf8'), 'do not delete')
-  })
+  const { store, stateFile, dir } = await fixture()
+  const outside = join(dir, 'outside.md')
+  await writeFile(outside, 'do not delete', 'utf8')
+  await mkdir(join(stateFile, '..'), { recursive: true })
+  await writeFile(stateFile, JSON.stringify({
+    skills: { 'evil-skill': { path: outside } },
+  }), 'utf8')
+  await assert.rejects(() => store.remove({ name: 'evil-skill' }), error => error.code === 'skill-manifest-invalid')
+  assert.equal(await readFile(outside, 'utf8'), 'do not delete')
 })
 
 test('an aborted discovery call rejects instead of falling back', async () => {
   const controller = new AbortController()
   controller.abort()
-  await withStore({
+  const { store } = await fixture({
     sessionCatalog: sessionCatalog([], { fail: true }),
     registry: registry([]),
-  }, async ({ store }) => {
-    await assert.rejects(() => store.overview({ sessionId: 's-1' }, controller.signal))
   })
+  await assert.rejects(() => store.overview({ sessionId: 's-1' }, controller.signal))
 })

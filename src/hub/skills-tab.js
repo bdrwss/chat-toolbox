@@ -3,9 +3,10 @@ import React from 'react'
 import { Notice } from '../client/settings-ui.js'
 import { SkillIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
+import { SKILL_LIMITS as SKILL_FIELD_LIMITS } from './fields.js'
 
 const h = React.createElement
-export const SKILL_FIELD_LIMITS = Object.freeze({ name: 64, description: 1024, whenToUse: 1024, body: 100000 })
+export { SKILL_FIELD_LIMITS }
 
 function badges(skill, t) {
   return h('div', { className: 'dsh-ct-hub-badges' },

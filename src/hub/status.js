@@ -1,69 +1,27 @@
-/**
- * Host side of the expert / skill / connector hub: report which of the three
- * sources the running DSH exposes, so the page can explain an unavailable
- * source instead of showing an empty list.
- *
- * Every source is optional and read through the services the Host already
- * mounts. Nothing here writes, and one source that cannot be read is reported
- * as unavailable instead of failing the whole answer.
- */
+/** Each Hub source is optional. Distinguish a failed read from an empty list. */
 
-/**
- * Read the agent-preset registry: how many presets exist and which one is the
- * default. A missing registry or a failing read is an unavailable source.
- * @param {unknown} presets `ctx.agentPresets`, when the Host mounts it.
- * @param {AbortSignal} [signal] Caller lifetime.
- * @returns {Promise<{ available: boolean, count: number, defaultId?: string, reason?: string }>}
- */
-async function readExperts(presets, signal) {
-  if (typeof presets?.list !== 'function') return { available: false, count: 0, reason: 'presets-missing' }
+/** Count and display the same addressable records, even during registry startup. */
+export async function readPresets(service) {
+  if (typeof service?.list !== 'function') return { available: false, rows: [], reason: 'presets-missing' }
   try {
-    signal?.throwIfAborted()
-    const rows = await presets.list()
-    const defaultId = typeof presets.defaultId === 'string' && presets.defaultId !== '' ? presets.defaultId : undefined
-    return {
-      available: true,
-      count: Array.isArray(rows) ? rows.length : 0,
-      ...(defaultId === undefined ? {} : { defaultId }),
-    }
+    const list = await service.list()
+    if (!Array.isArray(list)) throw new Error('Expected a preset list')
+    const valid = row => typeof row?.id === 'string' && row.id !== ''
+    const rows = list.findIndex(row => !valid(row)) < 0 ? list : list.filter(valid)
+    const { defaultId } = service
+    return typeof defaultId === 'string' && defaultId ? { available: true, rows, defaultId } : { available: true, rows }
   } catch (error) {
-    if (signal?.aborted) throw error
-    return { available: false, count: 0, reason: 'presets-failed' }
+    return { available: false, rows: [], reason: 'presets-failed', detail: String(error?.message ?? error) }
   }
 }
 
-/**
- * Which skill views exist. The registry alone only sees Host-plane skills; a
- * preset's own skills are visible through the Session-addressed catalog, so the
- * page needs both answers to explain what it can and cannot list.
- * @param {unknown} skills `ctx.skills`, when the Host mounts it.
- * @param {unknown} sessionCatalog `ctx.sessionSkillCatalog`, when the Host mounts it.
- * @returns {{ registry: boolean, sessionCatalog: boolean }}
- */
-function readSkills(skills, sessionCatalog) {
-  return {
-    registry: typeof skills?.list === 'function',
-    sessionCatalog: typeof sessionCatalog?.list === 'function',
-  }
-}
-
-/**
- * Reuse the MCP console's own overview, so the hub reports exactly what the
- * MCP settings page reports. A console that throws is an unavailable source.
- * @param {unknown} mcp The plugin's MCP console.
- * @returns {Promise<{ available: boolean, writable: boolean, count: number, reason?: string }>}
- */
 async function readConnectors(mcp) {
-  if (typeof mcp?.overview !== 'function') return { available: false, writable: false, count: 0 }
   try {
-    const overview = await mcp.overview()
-    const reason = typeof overview?.unavailableReason === 'string' ? overview.unavailableReason : undefined
-    return {
-      available: overview?.available === true,
-      writable: overview?.writable === true,
-      count: Array.isArray(overview?.servers) ? overview.servers.length : 0,
-      ...(reason === undefined ? {} : { reason }),
-    }
+    const { available, writable, servers, unavailableReason } = await mcp?.overview?.() ?? {}
+    const count = Array.isArray(servers) ? servers.length : 0
+    const result = { available: available === true, writable: writable === true, count }
+    if (typeof unavailableReason === 'string') result.reason = unavailableReason
+    return result
   } catch {
     return { available: false, writable: false, count: 0 }
   }
@@ -77,9 +35,17 @@ async function readConnectors(mcp) {
  */
 export async function readHubStatus(sources, signal) {
   signal?.throwIfAborted()
-  return {
-    experts: await readExperts(sources?.presets, signal),
-    skills: readSkills(sources?.skills, sources?.sessionCatalog),
-    connectors: await readConnectors(sources?.mcp),
+  const { available, rows, defaultId, reason } = await readPresets(sources?.presets)
+  signal?.throwIfAborted()
+  const experts = { available, count: rows.length }
+  if (defaultId) experts.defaultId = defaultId
+  if (reason) experts.reason = reason
+  // Only the session catalog includes the active preset's own skills.
+  const skills = {
+    registry: typeof sources?.skills?.list === 'function',
+    sessionCatalog: typeof sources?.sessionCatalog?.list === 'function',
   }
+  const connectors = await readConnectors(sources?.mcp)
+  signal?.throwIfAborted()
+  return { experts, skills, connectors }
 }

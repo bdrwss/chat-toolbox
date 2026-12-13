@@ -10,74 +10,45 @@
  * Nothing here writes the profile document. An expert whose base preset cannot
  * be read, or whose composition fails to mount, stays stored and reports why.
  */
+import { symbols } from '@deepseek-ai/cordis'
 import { readJson, writeJson } from '../host/json-store.js'
+import { EXPERT_LIMITS, message, storeError as expertError, text, validateFields } from './fields.js'
+import { readPresets } from './status.js'
+
+export { EXPERT_LIMITS }
 
 /** Preset id prefix that keeps a plugin expert apart from every Host preset. */
 export const EXPERT_ID_PREFIX = 'chat-toolbox-expert-'
 const PRESET_ROW = '@deepseek-ai/dsh-agent-preset'
 const PERSONA_ROW = '@deepseek-ai/dsh-persona'
-const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const LIMITS = Object.freeze({ id: 48, name: 60, description: 200, prompt: 8000 })
-/** The same limits, so the client can count characters against them. */
-export const EXPERT_LIMITS = LIMITS
+// Cordis can wrap a service on each lookup. Compare its identity only, and
+// keep calling the wrapper so registrations belong to the plugin's context.
+const registryOf = service => service?.[symbols.original] ?? service
+// Preserve the order of fields on disk. The base id comes from the Host.
+const { id, name, description, prompt } = EXPERT_LIMITS
+const FIELDS = Object.entries({ id, name, description, base: Infinity, prompt })
 
-function text(value) {
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-function message(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** One coded failure the service layer turns into a `RemoteError`. */
-function expertError(code, text_, details = {}) {
-  const error = new Error(text_)
-  error.code = code
-  error.details = details
-  return error
-}
-
-/**
- * Validate one expert input.
- * @param {unknown} input Raw request field.
- * @returns {{ ok: true, expert: object } | { ok: false, errors: Record<string, string> }}
- */
 export function validateExpert(input) {
-  const errors = {}
-  const id = text(input?.id)
-  const name = text(input?.name)
-  const description = text(input?.description)
-  const base = text(input?.base)
-  const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : ''
-  if (id === '') errors.id = 'required'
-  else if (!ID_PATTERN.test(id) || id.length > LIMITS.id) errors.id = 'pattern'
-  if (name === '') errors.name = 'required'
-  else if (name.length > LIMITS.name) errors.name = 'too-long'
-  if (description.length > LIMITS.description) errors.description = 'too-long'
-  if (base === '') errors.base = 'required'
-  if (prompt === '') errors.prompt = 'required'
-  else if (prompt.length > LIMITS.prompt) errors.prompt = 'too-long'
-  if (Object.keys(errors).length > 0) return { ok: false, errors }
-  return { ok: true, expert: { id, name, ...(description === '' ? {} : { description }), base, prompt } }
+  const result = validateFields(input, FIELDS, 'id', 'description')
+  return result.ok ? { ok: true, expert: result.values } : result
 }
 
-/**
- * Keep the stored experts that still validate; a malformed or duplicate entry
- * is dropped instead of failing the whole file.
- * @param {unknown} raw Parsed `experts.json`.
- * @returns {object[]}
- */
-export function normalizeStored(raw) {
-  const list = Array.isArray(raw?.experts) ? raw.experts : []
-  const seen = new Set()
-  const experts = []
+/** Preserve file order and the first valid entry per id. */
+function indexStored(list) {
+  const items = new Map()
   for (const item of list) {
-    const result = validateExpert(item)
-    if (!result.ok || seen.has(result.expert.id)) continue
-    seen.add(result.expert.id)
-    experts.push(result.expert)
+    const { expert } = validateExpert(item)
+    if (expert && !items.has(expert.id)) items.set(expert.id, expert)
   }
-  return experts
+  return items
+}
+
+export function normalizeStored(raw) {
+  return Array.isArray(raw?.experts) ? [...indexStored(raw.experts).values()] : []
+}
+
+function sameExpert(a, b) {
+  return a === b || (a?.name === b.name && a.base === b.base && a.prompt === b.prompt && a.description === b.description)
 }
 
 /**
@@ -91,12 +62,17 @@ export function cloneComposition(value) {
   if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value
   if (Array.isArray(value)) return value.map(cloneComposition)
   if (typeof value === 'object') {
-    const out = {}
-    for (const [key, item] of Object.entries(value)) {
-      if (item === undefined) continue
-      out[key] = cloneComposition(item)
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype === Object.prototype || prototype === null) {
+      const copy = {}
+      for (const key of Object.keys(value)) {
+        const item = value[key]
+        if (item === undefined) continue
+        if (key === '__proto__') Object.defineProperty(copy, key, { value: cloneComposition(item), writable: true, enumerable: true, configurable: true })
+        else copy[key] = cloneComposition(item)
+      }
+      return copy
     }
-    return out
   }
   throw new Error('the base composition holds a value this plugin cannot copy')
 }
@@ -132,36 +108,37 @@ export function applyPersona(plugins, prompt) {
 export function createExpertStore({ file, presets, editor, logger }) {
   let cache = null
   let stopped = false
-  /** expertId -> { presetId, dispose?, error?, detail? } */
+  /** expertId -> { expert, dispose?, error?, detail? } */
   const registered = new Map()
   /** expertId -> in-flight registration, so two reads cannot mount one preset twice. */
   const inFlight = new Map()
 
-  /** The store file, re-read on every access so a test can redirect the path. */
-  function filePath() {
-    return typeof file === 'function' ? file() : file
-  }
+  const filePath = typeof file === 'function' ? file : () => file
 
+  // Writes get an independent, fully validated copy. Reads can still display
+  // usable rows of a damaged file without inferring deletions from the gaps.
   function load(forWrite = false) {
-    cache = readJson(filePath(), forWrite ? null : cache, raw => {
+    const record = readJson(filePath(), forWrite ? null : cache, raw => {
       if (!Array.isArray(raw?.experts)) throw new Error('Expected an experts array')
-      const experts = normalizeStored(raw)
-      if (forWrite && experts.length !== raw.experts.length) throw new Error('Invalid or duplicate expert record')
-      return experts
-    }, [])
-    if (forWrite && cache.error) throw expertError('expert-failed', message(cache.error))
-    return cache.value
+      const items = indexStored(raw.experts)
+      return { items, partial: items.size !== raw.experts.length }
+    })
+    if (!forWrite) cache = record
+    else if (record.error) throw expertError('expert-failed', message(record.error))
+    else if (record.value?.partial) throw expertError('expert-failed', 'Invalid or duplicate expert record')
+    return record.value?.items ?? new Map()
   }
 
-  function persist(experts) {
-    writeJson(filePath(), { experts })
-    cache = null
+  function persist(items) {
+    const path = filePath()
+    const text = writeJson(path, { experts: [...items.values()] })
+    cache = { path, text, value: { items } }
   }
 
   /** The active profile row that declares one base preset. */
   function baseRow(baseId) {
     const ed = editor?.()
-    if (ed === undefined || typeof ed.configuration !== 'function') return { error: 'editor-missing' }
+    if (typeof ed?.configuration !== 'function') return { error: 'editor-missing' }
     let rows
     try {
       rows = ed.configuration()
@@ -186,69 +163,76 @@ export function createExpertStore({ file, presets, editor, logger }) {
     }
   }
 
-  async function registerOne(expert) {
-    const presetId = `${EXPERT_ID_PREFIX}${expert.id}`
-    await unregisterOne(expert.id)
-    if (stopped) return
-    const service = presets?.()
-    if (service === undefined || typeof service.register !== 'function') {
-      registered.set(expert.id, { presetId, error: 'presets-missing' })
+  async function registerOne(id, expert, service) {
+    await unregisterOne(id)
+    if (stopped || !expert) return
+    const registry = registryOf(service)
+    const base = typeof service?.register === 'function' ? baseRow(expert.base) : { error: 'presets-missing' }
+    if (base.error) {
+      registered.set(id, { registry, expert, ...base })
       return
     }
-    const base = baseRow(expert.base)
-    if (base.error !== undefined) {
-      registered.set(expert.id, { presetId, error: base.error, ...(base.detail === undefined ? {} : { detail: base.detail }) })
-      return
-    }
-    let plugins
     try {
-      plugins = cloneComposition(base.row.entry.options.config.plugins)
+      const plugins = cloneComposition(base.row.entry.options.config.plugins)
       applyPersona(plugins, expert.prompt)
-    } catch (error) {
-      registered.set(expert.id, { presetId, error: 'base-unreadable', detail: message(error) })
-      return
-    }
-    try {
       const dispose = await service.register({
-        id: presetId,
+        id: `${EXPERT_ID_PREFIX}${id}`,
         name: expert.name,
         ...(expert.description === undefined ? {} : { description: expert.description }),
         plugins,
       })
-      if (stopped) {
-        await Promise.resolve(dispose?.()).catch(() => {})
-        return
-      }
-      registered.set(expert.id, { presetId, dispose })
+      if (stopped) await dispose?.()
+      else registered.set(id, { registry, expert, dispose })
     } catch (error) {
-      registered.set(expert.id, { presetId, error: 'register-failed', detail: message(error) })
+      if (!stopped) registered.set(id, { registry, expert, error: 'register-failed', detail: message(error) })
     }
   }
 
   // An explicit save or removal follows any older mount for this id. Reads
   // join its promise and cannot start a second registration in the meantime.
-  function updateRegistration(id, expert) {
-    const run = () => expert && !stopped ? registerOne(expert) : unregisterOne(id)
-    const previous = inFlight.get(id) ?? Promise.resolve()
-    const task = previous.then(run, run).finally(() => {
+  function updateRegistration(id, expert, service) {
+    const run = () => registerOne(id, expert, service)
+    const previous = inFlight.get(id)
+    const task = (previous ? previous.then(run, run) : run()).finally(() => {
       if (inFlight.get(id) === task) inFlight.delete(id)
     })
     inFlight.set(id, task)
     return task
   }
 
-  async function registerAll() {
-    const experts = load()
-    for (const expert of experts) {
-      if (stopped || cache?.value !== experts) return
-      const running = inFlight.get(expert.id)
-      if (running) { await running; continue }
-      // Retry missing Host services, but avoid remounting a broken composition.
-      const state = registered.get(expert.id)
-      if (!state || state.error === 'presets-missing' || state.error === 'editor-missing') {
-        await updateRegistration(expert.id, expert)
+  // Reconcile each file revision once. A missing Host service can become
+  // available later, so those entries are retried on the next read.
+  async function registerAll(items = load(), service = presets?.()) {
+    const doc = cache?.value, registry = registryOf(service)
+    if (!doc || stopped || (registry && doc.ready === registry)) return
+    doc.ready = undefined
+    const stale = () => stopped || cache?.value !== doc
+    if (!doc.partial) {
+      for (const id of [...registered.keys(), ...inFlight.keys()]) {
+        if (stale()) return
+        if (!items.has(id)) await updateRegistration(id)
       }
     }
+    let ready = true
+    for (const [id, expert] of items) {
+      if (stale()) return
+      // Another reader can start a new mount as soon as a withdrawal ends.
+      const joined = inFlight.has(id)
+      while (inFlight.has(id)) {
+        await inFlight.get(id)
+        if (stale()) return
+      }
+      const state = registered.get(id)
+      if (state?.registry !== registry || !sameExpert(state?.expert, expert) || (!joined && retry(state))) {
+        await updateRegistration(id, expert, service)
+      }
+      if (retry(registered.get(id))) ready = false
+    }
+    doc.ready = ready ? registry : undefined
+  }
+
+  function retry(state) {
+    return state?.error === 'presets-missing' || state?.error === 'editor-missing'
   }
 
   /**
@@ -260,23 +244,22 @@ export function createExpertStore({ file, presets, editor, logger }) {
     void registerAll().catch(error => logger?.warn?.('chat-toolbox: registering experts failed: %s', message(error)))
     return () => {
       stopped = true
-      for (const id of registered.keys()) void unregisterOne(id)
+      cache = null
+      for (const id of new Set([...registered.keys(), ...inFlight.keys()])) void updateRegistration(id)
     }
   }
 
-  function expertView(expert, rosterById) {
+  function expertView(expert, row) {
     const state = registered.get(expert.id)
-    const row = state === undefined || rosterById === undefined ? undefined : rosterById.get(state.presetId)
-    let status = 'pending'
-    let detail
-    if (state?.error !== undefined) {
-      status = 'unregistered'
-      detail = state.detail
-    } else if (row !== undefined) {
-      if (row.broken !== undefined) {
+    let status = 'pending', detail
+    if (sameExpert(state?.expert, expert)) {
+      if (state.error) {
+        status = 'unregistered'
+        detail = state.detail
+      } else if (typeof row?.broken === 'string') {
         status = 'broken'
         detail = row.broken
-      } else status = 'registered'
+      } else if (row) status = 'registered'
     }
     return {
       id: expert.id,
@@ -290,58 +273,58 @@ export function createExpertStore({ file, presets, editor, logger }) {
     }
   }
 
-  /** Host presets plus the plugin's own experts, each with its current state. */
-  async function overview() {
-    // Register first, so the roster read below already contains this read's
-    // newly mounted experts.
-    await registerAll()
-    const service = presets?.()
-    const available = service !== undefined && typeof service.list === 'function'
-    let roster
-    if (available) {
-      try {
-        roster = await service.list()
-      } catch (error) {
-        return {
-          available: false,
-          reason: 'presets-failed',
-          detail: message(error),
-          presets: [],
-          experts: load().map(expert => expertView(expert, undefined)),
-        }
-      }
-    }
-    const rows = roster ?? []
-    const defaultId = typeof service?.defaultId === 'string' && service.defaultId !== '' ? service.defaultId : undefined
-    const rosterById = new Map(rows.map(row => [row.id, row]))
-    return {
-      available,
-      ...(available ? {} : { reason: 'presets-missing' }),
-      ...(defaultId === undefined ? {} : { defaultId }),
-      presets: rows
-        .filter(row => !row.id.startsWith(EXPERT_ID_PREFIX))
-        .map(row => ({
-          id: row.id,
-          ...(row.name === undefined ? {} : { name: row.name }),
-          ...(row.description === undefined ? {} : { description: row.description }),
-          ...(row.order === undefined ? {} : { order: row.order }),
-          ...(row.broken === undefined ? {} : { broken: row.broken }),
-          isDefault: defaultId !== undefined && row.id === defaultId,
-        })),
-      experts: load().map(expert => expertView(expert, rosterById)),
-    }
+  // A save can replace the registered preset while the Host is listing it.
+  // Retry one overlapping read. Under sustained edits leave status pending
+  // rather than attaching an earlier registration failure to a new prompt.
+  async function roster(items = load(), retry = true) {
+    const doc = cache?.value, service = presets?.()
+    await registerAll(items, service)
+    const source = await readPresets(service)
+    const current = load()
+    const fresh = cache?.value === doc && registryOf(presets?.()) === registryOf(service)
+    if (!fresh && retry) return roster(current, false)
+    return { ...source, items: current, fresh }
   }
 
-  /** One preset's YAML, or one stored expert with its prompt. */
-  async function read(id) {
+  async function overview() {
+    const { rows, items, fresh, ...status } = await roster()
+    const mine = new Map(), host = []
+    for (const row of rows) {
+      if (row.id.startsWith(EXPERT_ID_PREFIX)) mine.set(row.id.slice(EXPERT_ID_PREFIX.length), row)
+      else {
+        const view = { id: row.id, isDefault: row.id === status.defaultId }
+        if (typeof row.name === 'string') view.name = row.name
+        if (typeof row.description === 'string') view.description = row.description
+        if (Number.isFinite(row.order)) view.order = row.order
+        if (typeof row.broken === 'string') view.broken = row.broken
+        host.push(view)
+      }
+    }
+    const experts = []
+    for (const [id, expert] of items) experts.push(expertView(expert, fresh && mine.get(id)))
+    return { ...status, presetCount: rows.length, presets: host, experts }
+  }
+
+  // Resolve the stored fields together after the last await. An intervening
+  // save must never combine an old prompt with a new name or length.
+  async function currentExpert(id, initial) {
+    const { rows, items, fresh } = await roster(initial)
+    const expert = items.get(id)
+    if (!expert) throw expertError('expert-not-found', `Unknown expert: ${id}`, { id })
+    const presetId = `${EXPERT_ID_PREFIX}${id}`
+    return { view: expertView(expert, fresh && rows.find(row => row.id === presetId)), prompt: expert.prompt }
+  }
+
+  /** An id-only request keeps the original expert-first lookup order. */
+  async function read(id, kind) {
     const wanted = text(id)
-    const expert = load().find(item => item.id === wanted)
-    if (expert !== undefined) {
-      const view = (await overview()).experts.find(item => item.id === wanted)
-      return { kind: 'expert', ...view, prompt: expert.prompt }
+    const items = kind === 'preset' ? undefined : load()
+    if (kind === 'expert' || items?.has(wanted)) {
+      const { view, prompt } = await currentExpert(wanted, items)
+      return { kind: 'expert', ...view, prompt }
     }
     const service = presets?.()
-    if (service === undefined || typeof service.readDocument !== 'function') {
+    if (typeof service?.readDocument !== 'function') {
       throw expertError('presets-missing', 'This DSH exposes no agent preset registry')
     }
     const document = await service.readDocument(wanted)
@@ -369,33 +352,21 @@ export function createExpertStore({ file, presets, editor, logger }) {
     if (expert.base.startsWith(EXPERT_ID_PREFIX)) {
       throw expertError('expert-base', 'An expert must build on a Host preset', { base: expert.base })
     }
-    const service = presets?.()
-    if (service !== undefined && typeof service.list === 'function') {
-      let roster
-      try {
-        roster = await service.list()
-      } catch { roster = undefined }
-      if (roster !== undefined && !roster.some(row => row.id === expert.base)) {
-        throw expertError('expert-base-unknown', `Unknown base preset: ${expert.base}`, { base: expert.base })
-      }
+    const { available, rows } = await readPresets(presets?.())
+    if (available && !rows.some(row => row.id === expert.base)) {
+      throw expertError('expert-base-unknown', `Unknown base preset: ${expert.base}`, { base: expert.base })
     }
-    const experts = load(true)
-    const index = experts.findIndex(item => item.id === expert.id)
-    persist(index === -1 ? [...experts, expert] : experts.map((item, at) => (at === index ? expert : item)))
-    await updateRegistration(expert.id, expert)
-    const view = (await overview()).experts.find(item => item.id === expert.id)
-    if (view === undefined) throw expertError('expert-failed', 'The expert was stored but could not be read back')
-    return { expert: view }
+    persist(load(true).set(expert.id, expert))
+    await updateRegistration(expert.id, expert, presets?.())
+    return { expert: (await currentExpert(expert.id)).view }
   }
 
   /** Delete one expert and withdraw its registration. */
   async function remove(id) {
     const wanted = text(id)
     const experts = load(true)
-    if (!experts.some(item => item.id === wanted)) {
-      throw expertError('expert-not-found', `Unknown expert: ${wanted}`, { id: wanted })
-    }
-    persist(experts.filter(item => item.id !== wanted))
+    if (!experts.delete(wanted)) throw expertError('expert-not-found', `Unknown expert: ${wanted}`, { id: wanted })
+    persist(experts)
     await updateRegistration(wanted)
     return { removed: true }
   }

@@ -15,27 +15,13 @@ import { createHash } from 'node:crypto'
 import {
   closeSync, mkdirSync, openSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { writeJson } from '../host/json-store.js'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { writeJson } from '../host/json-store.js'
+import { message, NAME_PATTERN, SKILL_LIMITS, storeError as skillError, text, validateFields } from './fields.js'
 
-const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const LIMITS = Object.freeze({ name: 64, description: 1024, whenToUse: 1024, body: 100_000, readBytes: 256 * 1024 })
+const FIELDS = Object.entries(SKILL_LIMITS)
+const LIMITS = Object.freeze({ ...SKILL_LIMITS, readBytes: 256 * 1024 })
 const MANIFEST_NAME = 'created-skills.json'
-
-function message(error) {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function skillError(code, text, details = {}) {
-  const error = new Error(text)
-  error.code = code
-  error.details = details
-  return error
-}
-
-function text(value) {
-  return typeof value === 'string' ? value.trim() : ''
-}
 
 /** True when `candidate` is `root` or lies below it (path-segment aware). */
 export function isPathInside(root, candidate) {
@@ -49,30 +35,12 @@ export function isPathInside(root, candidate) {
  * @returns {{ ok: true, skill: object } | { ok: false, errors: Record<string,string> }}
  */
 export function validateSkill(input) {
-  const errors = {}
-  const name = text(input?.name)
-  const description = text(input?.description)
-  const whenToUse = text(input?.whenToUse)
-  const body = typeof input?.body === 'string' ? input.body.trim() : ''
-  if (name === '') errors.name = 'required'
-  else if (!NAME_PATTERN.test(name) || name.length > LIMITS.name) errors.name = 'pattern'
-  if (description === '') errors.description = 'required'
-  else if (description.length > LIMITS.description) errors.description = 'too-long'
-  if (whenToUse.length > LIMITS.whenToUse) errors.whenToUse = 'too-long'
-  if (body === '') errors.body = 'required'
-  else if (body.length > LIMITS.body) errors.body = 'too-long'
-  if (Object.keys(errors).length > 0) return { ok: false, errors }
-  return {
-    ok: true,
-    skill: {
-      name,
-      description,
-      ...(whenToUse === '' ? {} : { whenToUse }),
-      body,
-      userInvocable: input?.userInvocable !== false,
-      modelInvocable: input?.modelInvocable !== false,
-    },
-  }
+  const result = validateFields(input, FIELDS, 'name', 'whenToUse')
+  if (!result.ok) return result
+  const skill = result.values
+  skill.userInvocable = input.userInvocable !== false
+  skill.modelInvocable = input.modelInvocable !== false
+  return { ok: true, skill }
 }
 
 /**
@@ -113,7 +81,8 @@ function preview(path, limit) {
 
 function normalizeList(value) {
   if (Array.isArray(value?.skills)) return value.skills
-  return Array.isArray(value) ? value : []
+  if (Array.isArray(value)) return value
+  throw new Error('Expected a skill list')
 }
 
 /**
@@ -245,7 +214,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     signal?.throwIfAborted()
     const byName = new Map()
     for (const skill of discovered.skills) {
-      if (typeof skill?.name !== 'string' || byName.has(skill.name)) continue
+      if (typeof skill?.name !== 'string' || !skill.name || byName.has(skill.name)) continue
       const managed = managedView(skill, manifest)
       byName.set(skill.name, {
         name: skill.name,

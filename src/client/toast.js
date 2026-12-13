@@ -22,35 +22,37 @@ let sequence = 0
  */
 export function useToasts() {
   const [toasts, setToasts] = useState([])
-  const timers = useRef(new Map())
-
-  const dismiss = useCallback((id) => {
-    const timer = timers.current.get(id)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      timers.current.delete(id)
+  const pending = useRef()
+  useEffect(() => {
+    const timers = pending.current = new Map()
+    return () => {
+      pending.current = null
+      for (const timer of timers.values()) clearTimeout(timer)
     }
+  }, [])
+
+  const dismiss = useCallback(id => {
+    const timers = pending.current
+    if (!timers?.has(id)) return
+    clearTimeout(timers.get(id))
+    timers.delete(id)
     setToasts(list => list.filter(toast => toast.id !== id))
   }, [])
 
   const push = useCallback((kind, text) => {
-    if (typeof text !== 'string' || text === '') return
-    sequence += 1
-    const id = sequence
-    setToasts(list => [...list.slice(-(MAX_VISIBLE - 1)), { id, kind, text }])
-    const timer = setTimeout(() => {
-      timers.current.delete(id)
-      setToasts(list => list.filter(toast => toast.id !== id))
-    }, kind === 'error' ? ERROR_TTL : OK_TTL)
-    // A pending toast must not keep a Node test process alive.
+    const timers = pending.current
+    if (!timers || typeof text !== 'string' || text === '') return
+    if (timers.size === MAX_VISIBLE) {
+      const oldest = timers.keys().next().value
+      clearTimeout(timers.get(oldest))
+      timers.delete(oldest)
+    }
+    const id = ++sequence
+    const timer = setTimeout(() => dismiss(id), kind === 'error' ? ERROR_TTL : OK_TTL)
     timer?.unref?.()
-    timers.current.set(id, timer)
-  }, [])
-
-  useEffect(() => () => {
-    for (const timer of timers.current.values()) clearTimeout(timer)
-    timers.current.clear()
-  }, [])
+    timers.set(id, timer)
+    setToasts(list => [...list.slice(1 - MAX_VISIBLE), { id, kind, text }])
+  }, [dismiss])
 
   return { toasts, push, dismiss }
 }

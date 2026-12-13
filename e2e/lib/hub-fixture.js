@@ -11,7 +11,11 @@ const expert = {
 }
 let finish
 const remote = {
-  expertsOverview: () => ({ available: true, presets: [{ id: expert.base }], experts: [expert] }),
+  expertsOverview: () => ({
+    available: true, defaultId: expert.presetId, presetCount: 3,
+    presets: [{ id: expert.base }, { id: expert.id }], experts: [expert],
+  }),
+  expertsRead: ({ id, kind }) => kind === 'preset' ? { kind, id, content: 'Host composition' } : { ...expert, kind, prompt: 'Custom prompt' },
   skillsOverview: () => ({ skills: [] }),
   skillsSave: ({ skill }) => new Promise(resolve => {
     finish = () => {

@@ -15,7 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog, DIALOG_STYLES, Modal } from '../client/dialog.js'
 import { Details, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SkeletonLines, Spinner, Switch } from '../client/settings-ui.js'
 import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
-import { remoteValueOf } from '../client/utils.js'
+import { hasNamedRows, remoteValueOf, useRemoteKey } from '../client/utils.js'
 import {
   MAX_TIMER_MS,
   draftValueText as textOf,
@@ -511,7 +511,11 @@ async function callRemote(method, ...args) {
 // Page
 // ---------------------------------------------------------------------------
 
-export function McpSettingsPage({ remote, t, embedded = false, active = true, toasts: shared }) {
+export function McpSettingsPage(props) {
+  return h(ConnectorSettings, { ...props, key: useRemoteKey(props.remote) })
+}
+
+function ConnectorSettings({ remote, t, embedded = false, active = true, toasts: shared, onOverview }) {
   const [overview, setOverview] = useState(undefined)
   const [statuses, setStatuses] = useState(() => Object.create(null))
   const [loadError, setLoadError] = useState(undefined)
@@ -537,7 +541,7 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
     reads.pending = true
     try {
       const value = await callRemote(remote.mcpStatuses)
-      if (request !== reads.status || !Array.isArray(value?.servers)) return
+      if (request !== reads.status || !hasNamedRows(value?.servers)) return
       const next = Object.create(null)
       for (const entry of value.servers) next[entry.name] = entry.status
       reads.received = request
@@ -556,16 +560,18 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
     try {
       const value = await overview
       if (request !== reads.overview) return
+      if (!hasNamedRows(value?.servers)) throw new Error(tRef.current('mcpLoadFailed'))
       if (reads.received === previous) setStatuses(Object.create(null))
       setOverview(value)
       setLoadError(undefined)
+      onOverview?.(value)
     } catch (error) {
       if (request === reads.overview) setLoadError(error?.message || tRef.current('mcpLoadFailed'))
     } finally {
       await status
       if (request === reads.overview) setRefreshing(false)
     }
-  }, [remote, reads, loadStatuses])
+  }, [remote, reads, loadStatuses, onOverview])
 
   useEffect(() => {
     if (active === false) return

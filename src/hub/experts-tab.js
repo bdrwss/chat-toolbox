@@ -3,9 +3,10 @@ import React from 'react'
 import { Notice } from '../client/settings-ui.js'
 import { ExpertIcon, PresetIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
+import { EXPERT_LIMITS as EXPERT_FIELD_LIMITS } from './fields.js'
 
 const h = React.createElement
-export const EXPERT_FIELD_LIMITS = Object.freeze({ id: 48, name: 60, description: 200, prompt: 8000 })
+export { EXPERT_FIELD_LIMITS }
 
 const STATUS_KEYS = {
   registered: 'hubExpertsStatusRegistered', broken: 'hubExpertsStatusBroken',
@@ -26,16 +27,16 @@ function statusBadge(status, t) {
 }
 
 function list({ overview, t, matches, open, add, startSession, push }) {
-  function use(presetId) {
+  async function use(presetId) {
     if (typeof startSession !== 'function') return push('error', t('hubExpertsStartFailed'))
-    try { startSession(presetId) } catch (failure) {
+    try { await startSession(presetId) } catch (failure) {
       push('error', `${t('hubExpertsStartFailed')}: ${String(failure?.message ?? failure)}`)
     }
   }
   const useButton = (id, disabled) => h('button', {
     type: 'button', className: 'dsh-mr-btn dsh-ct-hub-btn-use dsh-ct-hub-btn-sm', disabled, onClick: () => use(id),
   }, t('hubExpertsUse'))
-  const detailButton = id => action(t('hubExpertsDetail'), () => open('detail', id))
+  const detailButton = (id, kind) => action(t('hubExpertsDetail'), () => open('detail', id, kind))
   const experts = [], presets = []
   for (const item of overview.experts) {
     if (!matches(item.id, item.name, item.description)) continue
@@ -44,8 +45,8 @@ function list({ overview, t, matches, open, add, startSession, push }) {
     experts.push(card({
       key: item.id, Icon: ExpertIcon, kind: 'expert', name: item.name, subtitle: item.presetId,
       badges, description: item.description, detail: item.detail,
-    }, useButton(item.presetId, item.status !== 'registered'), detailButton(item.id),
-    action(t('hubExpertsEdit'), () => open('edit', item.id)), action(t('hubExpertsRemove'), () => open('remove', item.id))))
+    }, useButton(item.presetId, item.status !== 'registered'), detailButton(item.id, 'expert'),
+    action(t('hubExpertsEdit'), () => open('edit', item.id, 'expert')), action(t('hubExpertsRemove'), () => open('remove', item.id))))
   }
   for (const item of overview.presets) {
     const { name, description } = presetDisplay(item, t)
@@ -55,7 +56,7 @@ function list({ overview, t, matches, open, add, startSession, push }) {
       item.broken === undefined ? null : h('span', { className: 'dsh-ct-hub-badge dsh-ct-hub-badge-error' }, t('hubExpertsBroken')))
     presets.push(card({
       key: item.id, Icon: PresetIcon, name, subtitle: item.id, badges, description, detail: item.broken,
-    }, useButton(item.id, item.broken !== undefined), detailButton(item.id)))
+    }, useButton(item.id, item.broken !== undefined), detailButton(item.id, 'preset')))
   }
   return h(React.Fragment, null,
     overview.available ? null : h(Notice, { kind: 'warn' }, t('hubExpertsUnavailable')),
@@ -96,7 +97,21 @@ const expert = {
   kind: 'expert', key: 'id', prefix: 'hubExperts', readError: 'hubExpertsLoadFailed',
   list, detail, form, limits: EXPERT_FIELD_LIMITS, collections: ['experts', 'presets'],
   disableCreate: overview => overview?.available !== true,
-  create: overview => ({ id: '', name: '', description: '', base: overview?.defaultId ?? overview?.presets?.[0]?.id ?? '', prompt: '' }),
+  readRequest(overview, id, kind) {
+    // Keep id-only requests compatible with older Hosts whenever unambiguous.
+    const other = kind === 'expert' ? overview.presets : overview.experts
+    return other.some(row => row.id === id) ? { id, kind } : { id }
+  },
+  create({ presets, defaultId }) {
+    const base = presets.find(row => row.id === defaultId) ?? presets[0]
+    return { id: '', name: '', description: '', base: base?.id ?? '', prompt: '' }
+  },
+  saved(result, t, push) {
+    const status = result?.expert?.status
+    if (status === 'registered') return push('ok', t('hubExpertsSaved'))
+    const failed = status === 'unregistered' || status === 'broken'
+    push(failed ? 'error' : 'ok', t('hubExpertsSavedStatus', { status: t(STATUS_KEYS[status] ?? 'hubExpertsStatusPending') }))
+  },
   edit: value => ({ id: value.id, name: value.name ?? '', description: value.description ?? '', base: value.base ?? '', prompt: value.prompt ?? '' }),
   removeName: (overview, id) => overview?.experts.find(item => item.id === id)?.name,
   failure: (failure, t) => String(failure?.code ?? '').endsWith('expert-base-unknown') ? t('hubExpertErrorBaseUnknown') : undefined,
@@ -108,6 +123,6 @@ const expert = {
   },
 }
 
-export function ExpertsTab({ remote, t, startSession, toasts }) {
-  return h(CatalogTab, { spec: expert, remote, t, startSession, toasts })
+export function ExpertsTab({ remote, t, startSession, toasts, onOverview }) {
+  return h(CatalogTab, { spec: expert, remote, t, startSession, toasts, onOverview })
 }

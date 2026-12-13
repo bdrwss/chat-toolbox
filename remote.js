@@ -338,6 +338,7 @@ const expertView = object({
 })
 const expertsOverview = resultType('ExpertsOverview', {
   available: bool(),
+  presetCount: optional(integer()),
   reason: presetReason(),
   detail: optional(text()),
   defaultId: optional(nonempty()),
@@ -352,9 +353,10 @@ const expertsOverview = resultType('ExpertsOverview', {
   experts: array(expertView),
 })
 const expertId = () => ({ id: nonempty() })
-const expertsReadRequest = requestType('ExpertsReadRequest', expertId)
+const expertKind = () => choice('preset', 'expert')
+const expertsReadRequest = requestType('ExpertsReadRequest', () => ({ ...expertId(), kind: optional(expertKind()) }))
 const expertsReadResult = resultType('ExpertsReadResult', {
-  kind: choice('preset', 'expert'),
+  kind: expertKind(),
   id: nonempty(),
   name: optional(text()),
   description: optional(text()),
@@ -635,7 +637,7 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
   expertsRead: {
     line: 1238,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
-    request: expertsReadRequest('Preset id or expert id.'),
+    request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {

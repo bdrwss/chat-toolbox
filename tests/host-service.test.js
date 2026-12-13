@@ -312,6 +312,25 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.match(uiOptionsType.declaration, /chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string>/)
 })
 
+test('expert reads preserve old requests and carry the optional kind all the way to the store', async () => {
+  const overview = TYPERT_REMOTE.methods['chatToolbox/expertsOverview'].result.create()
+  const legacy = { available: true, experts: [], presets: [] }
+  assert.deepEqual(overview.parse(legacy), legacy)
+  assert.equal(overview.parse({ ...legacy, presetCount: 3 }).presetCount, 3)
+  const method = TYPERT_REMOTE.methods['chatToolbox/expertsRead']
+  const schema = method.input({ strict: true }).create()
+  const service = Object.create(ChatToolboxService.prototype)
+  service.experts = { read: (id, kind) => [id, kind] }
+  for (const request of [{ id: 'x' }, { id: 'x', kind: 'preset' }, { id: 'x', kind: 'expert' }]) {
+    const args = schema.parse({ request })
+    assert.deepEqual(args.request, request)
+    assert.deepEqual(await method.invoke({ chatToolbox: service }, args), ['x', request.kind])
+  }
+  assert.throws(() => schema.parse({ request: { id: 'x', kind: 'skill' } }))
+  const remove = TYPERT_REMOTE.methods['chatToolbox/expertsRemove'].input({ strict: true }).create()
+  assert.throws(() => remove.parse({ request: { id: 'x', kind: 'preset' } }))
+})
+
 test('changelog reads only the package asset, caps length, and degrades when unavailable', async t => {
   const dir = await scratch('chat-toolbox-changelog-')
   const file = join(dir, 'CHANGELOG.md')

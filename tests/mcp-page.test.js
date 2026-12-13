@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { act, buttons, envelope, flush, h, pageText, renderPage, textOf as textOfNode, translator as createTranslator, withClipboard } from './hub-ui.js'
+import { act, buttons, envelope, flush, h, pageText, mockRemote, renderPage, textOf as textOfNode, translator as createTranslator, withClipboard } from './hub-ui.js'
 import { McpSettingsPage, mcpSettingsZh } from '../src/mcp/page.js'
 
 function failure(message) {
@@ -8,38 +8,14 @@ function failure(message) {
 }
 
 function createRemote({ overview, statuses, save, remove, probe, restart } = {}) {
-  const calls = []
-  return {
-    calls,
-    async mcpOverview(request, signal) {
-      calls.push({ op: 'overview', request, signal, argCount: arguments.length })
-      return typeof overview === 'function' ? overview() : envelope(overview)
-    },
-    async mcpStatuses(request, signal) {
-      calls.push({ op: 'statuses', request, signal, argCount: arguments.length })
-      return envelope(statuses ?? { servers: [] })
-    },
-    async mcpSaveServer(request, signal) {
-      calls.push({ op: 'save', request, signal })
-      if (save instanceof Error) return failure(save.message)
-      return envelope(save ?? { name: request.name, entryId: 'mcp-manager' })
-    },
-    async mcpRemoveServer(request, signal) {
-      calls.push({ op: 'remove', request, signal })
-      if (remove instanceof Error) return failure(remove.message)
-      return envelope(remove ?? { removed: true })
-    },
-    async mcpProbeServer(request, signal) {
-      calls.push({ op: 'probe', request, signal })
-      if (probe instanceof Error) return failure(probe.message)
-      return envelope(probe ?? { ok: true, durationMs: 12, toolNames: ['a', 'b'], truncated: false, closeConfirmed: true })
-    },
-    async mcpRestartServer(request, signal) {
-      calls.push({ op: 'restart', request, signal })
-      if (restart instanceof Error) return failure(restart.message)
-      return envelope(restart ?? { restarted: true })
-    },
-  }
+  return mockRemote({
+    mcpOverview: ['overview', overview],
+    mcpStatuses: ['statuses', statuses ?? { servers: [] }],
+    mcpSaveServer: ['save', save ?? (request => ({ name: request.name, entryId: 'mcp-manager' }))],
+    mcpRemoveServer: ['remove', remove ?? { removed: true }],
+    mcpProbeServer: ['probe', probe ?? { ok: true, durationMs: 12, toolNames: ['a', 'b'], truncated: false, closeConfirmed: true }],
+    mcpRestartServer: ['restart', restart ?? { restarted: true }],
+  })
 }
 
 const mount = (remote, dict = mcpSettingsZh, extra) => renderPage(McpSettingsPage, dict, { remote, ...extra })
@@ -166,10 +142,22 @@ test('a delayed overview cannot replace a newer status or the next tab visit', a
   const stale = resolveOverview
   await visit(false)
   await visit(true)
-  await act(async () => { resolveOverview(envelope(serverOverview())) })
+  await act(async () => { resolveOverview(serverOverview()) })
   assert.match(pageText(tree), /已连接 · 17 个工具/)
-  await act(async () => { stale(envelope(serverOverview({ servers: [] }))) })
+  await act(async () => { stale(serverOverview({ servers: [] })) })
   assert.match(pageText(tree), /github/)
+})
+
+test('a new Host cannot reuse the old Host’s writable connector draft during loading', async () => {
+  const tree = await mount(createRemote({ overview: serverOverview() }))
+  await press(tree, '编辑')
+  const dialogs = () => tree.root.findAllByProps({ role: 'dialog' }).length
+  assert.equal(dialogs(), 1)
+  const remote = createRemote({ overview: () => new Promise(() => {}) })
+  await act(async () => { tree.update(h(McpSettingsPage, { remote, t: createTranslator(mcpSettingsZh) })) })
+  assert.equal(dialogs(), 0)
+  assert.equal(pageText(tree).includes('firecrawl'), false)
+  assert.equal(buttonByText(tree, '添加服务').props.disabled, true)
 })
 
 test('an older status response cannot override a restart refresh', async () => {
@@ -632,9 +620,22 @@ test('the server list filters by name, command, or URL and can be cleared', asyn
   assert.match(pageText(tree), /plugin-server/)
 })
 
+test('an incomplete refresh preserves the last connector list and summary', async () => {
+  const remote = createRemote({ overview: serverOverview() })
+  const counts = []
+  const tree = await mount(remote, mcpSettingsZh, { onOverview: value => counts.push(value.servers.length) })
+  for (const servers of [null, [{}], Array(1)]) {
+    remote.mcpOverview = async () => envelope({ servers })
+    await press(tree, '刷新')
+    assert.ok(pageText(tree).includes(mcpSettingsZh.mcpLoadFailed))
+    assert.match(pageText(tree), /firecrawl/)
+  }
+  assert.deepEqual(counts, [4])
+})
+
 test('a load failure is shown instead of an endless loading line', async () => {
   const remote = createRemote({
-    overview: () => failure('profile unavailable'),
+    overview: new Error('profile unavailable'),
   })
   const tree = await mount(remote)
   assert.match(pageText(tree), /profile unavailable/)

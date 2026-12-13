@@ -1,6 +1,6 @@
 # Chat toolbox performance and regression checks
 
-The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Three runs against the rebuilt checkout gave a median speedup of 23.67× across nine fixed workloads. In isolated Chromium, sidebar search dropped from 162.6 to 17.8 ms. Eight sequential workspace saves with readback took 28.3 ms on the reference and 15.1 ms on the checkout. Handwritten runtime code shrank by 9.99% in lines and the complete JavaScript tree by 1.63%. The targets of a 100× overall speedup and 90% less code remain unmet.
+The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Three runs against the rebuilt checkout gave a median speedup of 23.98× across nine fixed workloads. In isolated Chromium, sidebar search dropped from 156.2 to 17.2 ms. Eight sequential workspace saves with readback took 28.2 ms on the reference and 13.9 ms on the checkout. Handwritten runtime code shrank by 10.02% in lines and 7.00% in bytes. The complete JavaScript tree lost 1.21% of its lines and grew by 0.28% in bytes. The targets of a 100× overall speedup and 90% less code remain unmet.
 
 Indexing session ownership once for all visible results accounted for the largest absolute saving in the browser fixture. Three earlier DSH Web interactions changed by 1.01–1.36×. The change in median typing time was 0.3 ms and varied in direction across runs. Treat that result as inconclusive.
 
@@ -21,17 +21,17 @@ To retain the raw JSON, use `node scripts/benchmark.mjs --browser --catalog` and
 
 | One operation | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Resolve eight search rows among 1,000 sessions | 176.30 | 0.13234 | 1,332.20× | 1,146.46–1,352.20× |
-| Reconcile a view with 1,000 sessions | 0.14846 | 0.099037 | 1.50× | 1.47–1.51× |
-| Plan recall of the latest message in 30,000 events | 0.11551 | 0.00012949 | 891.99× | 848.25–892.33× |
-| Plan recall halfway through the same log | 0.12165 | 0.063922 | 1.90× | 1.90–1.91× |
-| Select history and count omitted messages | 1.1596 | 0.25980 | 4.46× | 4.27–7.41× |
-| Merge 100 duplicate profile names | 30.773 | 0.025180 | 1,222.09× | 1,175.55–1,227.62× |
-| Import 100 MCP entries | 0.10401 | 0.057397 | 1.81× | 1.78–1.89× |
-| Scan 256 files | 9.7922 | 1.8945 | 5.17× | 5.12–5.20× |
-| Persist 20 workspace manifests and read back | 29.416 | 2.3012 | 12.78× | 12.55–13.85× |
+| Resolve eight search rows among 1,000 sessions | 171.67 | 0.13175 | 1,302.96× | 1,299.35–1,322.61× |
+| Reconcile a view with 1,000 sessions | 0.22627 | 0.14166 | 1.60× | 1.49–1.68× |
+| Plan recall of the latest message in 30,000 events | 0.11891 | 0.00013303 | 893.82× | 888.63–1,023.32× |
+| Plan recall halfway through the same log | 0.12329 | 0.064563 | 1.91× | 1.89–1.93× |
+| Select history and count omitted messages | 1.2580 | 0.27503 | 4.57× | 4.31–4.70× |
+| Merge 100 duplicate profile names | 35.712 | 0.028503 | 1,252.92× | 1,171.13–1,254.97× |
+| Import 100 MCP entries | 0.11376 | 0.058731 | 1.94× | 1.93–2.07× |
+| Scan 256 files | 9.7004 | 1.8759 | 5.17× | 4.05–5.38× |
+| Persist 20 workspace manifests and read back | 28.402 | 2.1056 | 13.49× | 12.60–13.69× |
 
-Suite scores in run order were **24.28×, 23.67× and 23.47×**. The three runs at `53dc34e` were 25.62×, 24.69× and 25.48×. All three current scores were lower. An intermediate build gave 23.44×, 25.61× and 24.97×. The nine timed operations and their runtime sources are unchanged since `53dc34e`. Reference times also varied between sets. The measurements cannot isolate the cause of that variation. Catalog edits run after the scored workloads. The burst case uses caller-owned, mutable maps. The separate sequential case exercises the reuse of private scans. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.12 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
+Suite scores in run order were **23.29×, 23.98× and 24.61×**. The same nine workloads scored 25.62×, 24.69× and 25.48× at `53dc34e`, then 24.28×, 23.67× and 23.47× at `4ded527`. The current range overlaps the latter. Reference times also varied between sets. The measurements cannot isolate the cause of that variation. Catalog edits run after the scored workloads. The burst case uses caller-owned, mutable maps. The separate sequential case exercises the reuse of private scans. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.12 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
 
 Each run has two warm-up rounds and nine measured rounds. The reference and checkout alternate which goes first. Each scored sample runs calls for at least 15 ms, awaits asynchronous calls and divides elapsed time by the number of calls. For each workload, divide the reference median by the checkout median. The suite score is the unweighted geometric mean of the nine ratios. The table uses the run with the middle ratio **for each row**, so the two times on a row are paired. Ranges show minimum and maximum ratios across the three runs. Compute each suite score before taking its median. Taking a mean of the displayed rows would use a different mix of runs.
 
@@ -41,14 +41,14 @@ The search fixture uses 20 workspaces, 1,000 sessions and eight results. The new
 
 | Outside the suite score | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Assemble prompt context from 30,000 events | 1.1673 | 0.0060293 | 193.60× | 183.95–211.43× |
-| Sidebar input to layout with 1,000 sessions | 162.60 | 17.800 | 9.13× | 9.01–9.54× |
-| Capture forty snapshot files in one message | 50.267 | 33.981 | 1.48× | 1.46–1.63× |
-| Save eight manifests of 2,000 files in sequence and read back | 28.330 | 15.088 | 1.88× | 1.86–1.93× |
-| Edit a name 12 times with 10 experts | 3.3649 | 0.71480 | 4.71× | 4.43–4.81× |
-| Edit a name 12 times with 300 experts | 74.776 | 0.69250 | 107.98× | 103.78–118.57× |
-| Edit a name 12 times with 10 skills | 1.7499 | 0.55600 | 3.15× | 3.07–3.32× |
-| Edit a name 12 times with 300 skills | 50.865 | 0.66460 | 76.53× | 52.74–81.46× |
+| Assemble prompt context from 30,000 events | 1.1159 | 0.0060183 | 185.41× | 170.11–219.44× |
+| Sidebar input to layout with 1,000 sessions | 156.20 | 17.200 | 9.08× | 8.99–9.48× |
+| Capture forty snapshot files in one message | 49.665 | 31.208 | 1.59× | 1.50–1.66× |
+| Save eight manifests of 2,000 files in sequence and read back | 28.192 | 13.935 | 2.02× | 1.84–2.20× |
+| Edit a name 12 times with 10 experts | 3.3624 | 0.77520 | 4.34× | 4.02–4.83× |
+| Edit a name 12 times with 300 experts | 73.632 | 0.65030 | 113.23× | 99.09–118.42× |
+| Edit a name 12 times with 10 skills | 1.8114 | 0.52250 | 3.47× | 3.36–5.73× |
+| Edit a name 12 times with 300 skills | 51.059 | 0.63020 | 81.02× | 77.04–91.31× |
 
 The context case uses an in-memory session query over the same conversation. The current conversation only needs a bounded suffix. Including this path in the nine-case score would count the same history workload twice. The browser case loads both switchers in one browser against a synthetic 320 px sidebar. It times input dispatch, the scheduled frame, DOM updates and a layout read. The assertion requires exactly one visible result, `Session 903`. Browser launch, bundling, setup, protocol calls and rendering by the DSH shell are outside that measurement.
 
@@ -59,6 +59,27 @@ A manual in-memory comparison against `d6cbf5e` isolated the writer change. Each
 ### Expert and skill forms
 
 `--catalog` mounts the expert and skill tabs separately in the React test renderer. The expert fixtures include three Host presets in addition to the experts. Each sample times 12 successive name changes on an open form. The runner verifies the final input and the number of cards, then unmounts the tab. Both versions use the same local responses and labels. Setup, initial rendering, opening the dialog, finding elements, layout, paint and Host calls are excluded. The [shared catalog](../src/hub/catalog.js) keeps the rendered cards while only the form changes. Editing a search query or replacing the list still rebuilds the matching cards.
+
+### Expert storage and registration
+
+A separate local comparison used `4ded527`, immediately before the [expert store](../src/hub/experts.js) changes. Both stores used real temporary files, a simulated configuration editor, one Host preset and an in-memory registry. The registry listed all active entries on each request. After initial registration, the driver repeatedly read the full list, read its last expert or saved that same expert with unchanged fields. Three fresh processes each ran a warm-up and nine alternating pairs per operation. Every batch checked the final response against the previous implementation, allowing only the new `presetCount` field, which had to equal the number of experts plus one. The final file bytes and registration counts matched. The table uses the middle ratio for each row. These local measurements exclude Gateway and UI time and do not enter the nine-workload score.
+
+| Operation | Experts | `4ded527` (ms) | Checkout (ms) | Median speedup | Range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Copy an 11-row composition | — | 0.0018699 | 0.0020845 | 0.90× | 0.88–0.96× |
+| Read the full overview | 10 | 0.031940 | 0.031854 | 1.00× | 0.98–1.01× |
+| Read the last expert | 10 | 0.043219 | 0.028376 | 1.52× | 1.45–1.53× |
+| Save the last expert | 10 | 0.43594 | 0.43208 | 1.01× | 0.93–1.04× |
+| Read the full overview | 300 | 0.083545 | 0.084012 | 0.99× | 0.96–1.04× |
+| Read the last expert | 300 | 0.10184 | 0.032945 | 3.09× | 3.02–3.19× |
+| Save the last expert | 300 | 1.0537 | 0.89887 | 1.17× | 1.15–1.18× |
+| Read the full overview | 2,000 | 0.46525 | 0.45483 | 1.02× | 1.02–1.03× |
+| Read the last expert | 2,000 | 0.50510 | 0.066817 | 7.56× | 7.52–7.72× |
+| Save the last expert | 2,000 | 5.0297 | 3.9869 | 1.26× | 1.04–1.26× |
+
+Reading one expert now builds only that expert’s view. A save still validates the file and writes the complete list. The first read after a save can reuse the validated entries if the full text agrees with the write. The largest detail fixture saved about 0.44 ms. Full-list reads changed little and one small save run slowed down. Copying the base composition took about 0.00021 ms longer in the middle pair. The copy now preserves literal `__proto__` keys and rejects unsupported object types.
+
+The [store tests](../tests/hub-experts.test.js) cover a concurrent save or deletion, a changed file with the same size, a registry replacement and a restart during asynchronous withdrawal. One overlapping read retries once. Continued edits leave an uncertain registration pending. External deletions are inferred only from a complete, valid document. A missing file or incomplete document cannot establish that an entry was intentionally removed.
 
 ### Repeated workspace saves
 
@@ -114,14 +135,14 @@ An earlier run used the smoke helper's retry during the timed interval. Its pool
 
 | Group | Files | Lines | Line change | Bytes | Byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Handwritten runtime | 106 → 111 | 28,346 → 25,515 | −9.99% | 1,235,248 → 1,146,682 | −7.17% |
-| Generated client | 1 → 1 | 2,760 → 2,462 | −10.80% | 623,116 → 575,768 | −7.60% |
-| Tests | 55 → 58 | 18,483 → 20,187 | +9.22% | 819,552 → 914,160 | +11.54% |
+| Handwritten runtime | 106 → 112 | 28,346 → 25,507 | −10.02% | 1,235,248 → 1,148,770 | −7.00% |
+| Generated client | 1 → 1 | 2,760 → 2,462 | −10.80% | 623,116 → 577,459 | −7.33% |
+| Tests | 55 → 58 | 18,483 → 20,390 | +10.32% | 819,552 → 927,204 | +13.14% |
 | Scripts | 5 → 6 | 515 → 818 | +58.83% | 19,518 → 35,381 | +81.27% |
-| Browser drivers | 5 → 7 | 1,403 → 1,688 | +20.31% | 69,768 → 84,986 | +21.81% |
-| **All JavaScript** | **172 → 183** | **51,507 → 50,670** | **−1.63%** | **2,767,202 → 2,756,977** | **−0.37%** |
+| Browser drivers | 5 → 7 | 1,403 → 1,705 | +21.53% | 69,768 → 86,014 | +23.29% |
+| **All JavaScript** | **172 → 184** | **51,507 → 50,882** | **−1.21%** | **2,767,202 → 2,774,828** | **+0.28%** |
 
-The runtime lost 2,831 lines and the generated client 298. Regression tests, benchmark tooling and browser checks grew by 2,292 lines. The net reduction across the tree was 837 lines and 10,225 bytes. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
+The runtime lost 2,839 lines and the generated client 298. Regression tests, benchmark tooling and browser checks grew by 2,512 lines. The tree contains 625 fewer lines and 7,626 more bytes. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
 
 The runner counts `.js`, `.mjs` and `.cjs` paths in the reference Git tree and in the current tracked and non-ignored untracked files. It normalizes CRLF to LF, counts physical lines including comments and blank lines, and records UTF-8 bytes. The complete total includes the generated browser bundle, tests, scripts and browser drivers. The runtime subtotal covers handwritten code under `src` plus the two root Host and Remote entries. Package metadata, documentation, images, vendored dependencies under `node_modules` and ignored local tools are outside the JavaScript counts.
 
@@ -140,18 +161,22 @@ npm.cmd run test:e2e:hub
 
 | Local check | Reference | Rebuilt checkout |
 | --- | ---: | ---: |
-| Tests passed | 699 / 699 | 833 / 833 |
-| Line coverage | 93.38% | 94.58% |
-| Branch coverage | 80.12% | 83.17% |
-| Function coverage | 88.82% | 90.63% |
+| Tests passed | 699 / 699 | 862 / 862 |
+| Line coverage | 93.38% | 94.65% |
+| Branch coverage | 80.12% | 83.76% |
+| Function coverage | 88.82% | 90.99% |
 
 The checkout passed syntax and lint checks, the build equality test, the four isolated browser checks and the coverage floors of 90% lines and 77% branches. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts.
 
 ### Catalog behavior and layout
 
-A separate comparison against `53dc34e` captured 54 rendered states in English and Chinese. It covered filters, empty results, starting a session, opening and closing dialogs, edits, saves and deletion. After replacing handlers with placeholders and mapping the old skill usage label to the actual field ID, the rendered states and the order and arguments of remote calls matched. Both sides used the same translation dictionary. The four page suites retained all 88 original test names and 324 assertion lines in order, then added 15 cases. The [expert](../tests/hub-experts-tab.test.js) and [skill](../tests/hub-skills-tab.test.js) tests separately check duplicate clicks, closed dialogs, late replies, session changes, validation retries and malformed data.
+An earlier comparison of `4ded527` against `53dc34e` captured 54 rendered states in English and Chinese. It covered filters, empty results, starting a session, opening and closing dialogs, edits, saves and deletion. After replacing handlers with placeholders and mapping the old skill usage label to the actual field ID, the rendered states and the order and arguments of remote calls matched. Both sides used the same translation dictionary. The four page suites retained all 88 original test names and 324 assertion lines in order, then added 15 cases. The [expert](../tests/hub-experts-tab.test.js) and [skill](../tests/hub-skills-tab.test.js) tests separately check duplicate clicks, closed dialogs, late replies, session changes, validation retries and malformed data.
 
-The [isolated browser test](../e2e/hub-dom.mjs) covers a long preset ID, search, a narrow path hint, label focus, Chinese and English input, Escape during a pending save, validation focus, return focus and scroll cleanup. In a local 320 px window, the long ID previously extended the scroll area by 111 px. Wrapping kept it inside the card. The filtered search field grew from 29 to 250 px. A separate 280 px English form exposed 7 px of overflow in a file path hint. The test now checks that width as well.
+The [isolated browser test](../e2e/hub-dom.mjs) opens both cards when a Host preset and a custom expert share an ID, verifies each document and checks the initial selection when the default is itself an expert. It also covers a long preset ID, search, a narrow path hint, label focus, Chinese and English input, Escape during a pending save, validation focus, return focus and scroll cleanup. In a local 320 px window, the long ID previously extended the scroll area by 111 px. Wrapping kept it inside the card. The filtered search field grew from 29 to 250 px. A separate 280 px English form exposed 7 px of overflow in a file path hint. The test now checks that width as well.
+
+Compared with `4ded527`, the nine edited test suites retained all 209 test declaration lines and 785 assertion lines in order after trimming indentation. Parameterized declarations can cover several test cases. A separate seeded comparison of [field validation](../src/hub/fields.js) against that revision used 10,130 expert inputs and 10,152 skill inputs, including lengths at and around each limit. The results matched, including error and property order and the Markdown rendered for each valid skill.
+
+In the [page tests](../tests/hub-page.test.js), switching tabs and changing the selected session reduced subscription calls from five to one. Replacing the selection store still moves the subscription. Refreshing both catalogs keeps the number of initial summary calls at one, even when that answer arrives last. Replacing the Remote object keeps the selected tab and discards the previous Host’s dialogs, searches and notices. In the [toast test](../tests/toast.test.js), pushing 100 messages in one batch left three timers for the three visible messages, down from 100. No timers remained after unmount and a late reply.
 
 ### Recall during a scan or shutdown
 

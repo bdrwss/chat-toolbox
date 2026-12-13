@@ -1236,7 +1236,7 @@ export default class ChatToolboxService extends TypertRemoteService {
   }
 
   expertsRead(request, signal) {
-    return callStore('expert', signal, () => this.experts.read(request?.id))
+    return callStore('expert', signal, () => this.experts.read(request?.id, request?.kind))
   }
 
   expertsSave(request, signal) {

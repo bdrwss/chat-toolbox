@@ -22,6 +22,19 @@ try {
     const body = document.querySelector('.dsh-ct-hub-body')
     return body.scrollWidth - body.clientWidth
   }), 0, 'the long base preset fits its card')
+  const experts = '#dsh-ct-hub-panel-experts'
+  for (const [position, text] of [['first', 'Custom prompt'], ['last', 'Host composition']]) {
+    const button = `${experts} section:${position}-of-type article:last-child .dsh-ct-hub-item-actions button:nth-child(2)`
+    await click(button)
+    await waitFor(cdp, value => document.querySelector('[role=dialog] pre')?.textContent === value, { label: text, args: [text] })
+    await pressKey(cdp, 'Escape')
+    await focus(button)
+  }
+  await click(`${experts} .dsh-mr-btn-primary`)
+  await focus('.dsh-ct-dialog-close')
+  assert.equal(await evaluate(cdp, () => document.querySelector('[role=dialog] select').value), 'internationalizationaccessibilityandlocalizationreviewassistant')
+  await pressKey(cdp, 'Escape')
+  await focus(`${experts} .dsh-mr-btn-primary`)
   await click('input[type=search]')
   await cdp.send('Input.insertText', { text: 'review' })
   await waitFor(cdp, () => !!document.querySelector('.dsh-ct-hub-toolbar .dsh-ct-hub-btn-sm'))

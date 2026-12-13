@@ -4,6 +4,7 @@ import { CopyButton } from '../client/copy-button.js'
 import { ConfirmDialog, Modal } from '../client/dialog.js'
 import { Notice, SkeletonLines, Spinner } from '../client/settings-ui.js'
 import { ToastViewport, useToasts } from '../client/toast.js'
+import { hasNamedRows } from '../client/utils.js'
 import { callHubRemote } from './remote-call.js'
 
 const h = React.createElement
@@ -46,7 +47,7 @@ function placeholders(t) {
 
 // A new session owns new reads. A save still belongs to the same Host and
 // refreshes whichever session is current when the write completes.
-function useCatalog(remote, spec, sessionId) {
+function useCatalog(remote, spec, sessionId, onOverview) {
   const owner = useRef()
   const [state, setState] = useState({})
   const [popup, setPopup] = useState(null)
@@ -67,12 +68,10 @@ function useCatalog(remote, spec, sessionId) {
         const overview = await callHubRemote(remote, `${spec.kind}sOverview`, scope.request)
         if (request !== latest) return
         for (const collection of spec.collections) {
-          const rows = overview?.[collection]
-          if (!Array.isArray(rows) || !rows.every(item => typeof item?.[spec.key] === 'string')) {
-            throw new Error(`Invalid ${collection} list`)
-          }
+          if (!hasNamedRows(overview?.[collection], spec.key)) throw new Error(`Invalid ${collection} list`)
         }
         setState({ scope, overview, loading: false })
+        onOverview?.(overview)
       } catch (error) {
         if (request === latest) setState(previous => ({ ...previous, error: message(error), loading: false }))
       }
@@ -84,7 +83,7 @@ function useCatalog(remote, spec, sessionId) {
       host.reload = undefined
       if (host.dialog?.scope === scope) host.dialog = null
     }
-  }, [remote, spec, sessionId])
+  }, [remote, spec, sessionId, onOverview])
   const { scope } = state
   const host = scope?.host
   const visible = host && host.remote === remote && scope.sessionId === sessionId
@@ -92,8 +91,8 @@ function useCatalog(remote, spec, sessionId) {
   return { ...(visible ? state : { scope, loading: true }), dialog, setPopup }
 }
 
-export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: shared }) {
-  const { scope, loading, overview, error, dialog, setPopup } = useCatalog(remote, spec, sessionId)
+export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: shared, onOverview }) {
+  const { scope, loading, overview, error, dialog, setPopup } = useCatalog(remote, spec, sessionId, onOverview)
   const host = scope?.host
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
@@ -110,7 +109,7 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     if (host.dialog?.token === dialog.token && !host.dialog.busy) show(null)
   }
 
-  async function open(mode, key) {
+  async function open(mode, key, kind) {
     if (!scope || host.scope !== scope || host.dialog?.busy || host.remote !== remote) return
     if (mode === 'create' && spec.disableCreate(overview)) return
     const token = {}
@@ -119,9 +118,10 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     show(pending)
     if (!pending.loading) return
     try {
-      const value = await callHubRemote(remote, `${spec.kind}sRead`, { [spec.key]: key, ...scope.request })
+      const request = spec.readRequest?.(overview, key, kind) ?? { [spec.key]: key, ...scope.request }
+      const value = await callHubRemote(remote, `${spec.kind}sRead`, request)
       if (host.dialog !== pending) return
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${spec.kind} details`)
+      if (value?.[spec.key] !== key || (kind && value.kind !== kind)) throw new Error(`Unexpected ${spec.kind} details`)
       const result = mode === 'edit' ? { fields: spec.edit(value) } : { value }
       show({ ...pending, loading: false, ...result })
     } catch (error) {
@@ -151,11 +151,13 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     const writing = { ...current, busy: true, errors: {}, hostError: undefined }
     show(writing)
     try {
-      if (removing) await callHubRemote(remote, `${spec.kind}sRemove`, { [spec.key]: dialog.key })
-      else await callHubRemote(remote, `${spec.kind}sSave`, { [spec.kind]: current.fields })
+      const result = removing
+        ? await callHubRemote(remote, `${spec.kind}sRemove`, { [spec.key]: dialog.key })
+        : await callHubRemote(remote, `${spec.kind}sSave`, { [spec.kind]: current.fields })
       if (!host.reload) return
       if (host.dialog === writing) show(null)
-      push('ok', label(removing ? 'Removed' : 'Saved'))
+      if (!removing && spec.saved) spec.saved(result, t, push)
+      else push('ok', label(removing ? 'Removed' : 'Saved'))
       void host.reload()
     } catch (failure) {
       if (!host.reload) return

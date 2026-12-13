@@ -37,6 +37,17 @@ test('a failing preset read is reported as unavailable instead of thrown', async
   assert.deepEqual(status.experts, { available: false, count: 0, reason: 'presets-failed' })
 })
 
+test('the summary counts usable preset ids and reports an invalid registry as unavailable', async () => {
+  const status = list => readHubStatus({ presets: { list } }).then(result => result.experts)
+  assert.deepEqual(await status(() => [null, { id: 'x' }, { id: '' }]), { available: true, count: 1 })
+  assert.deepEqual(await status(() => ({})), { available: false, count: 0, reason: 'presets-failed' })
+})
+
+test('cancellation while reading the final source discards the summary', async () => {
+  const controller = new AbortController()
+  await assert.rejects(readHubStatus({ mcp: { overview: () => { controller.abort(); return {} } } }, controller.signal), { name: 'AbortError' })
+})
+
 test('the two skill views are reported separately', async () => {
   const both = await readHubStatus({
     skills: { list: () => [] },

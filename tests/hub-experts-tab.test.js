@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { act, buttonByText, buttons, change as type, click, dialogs, envelope, flush, pageText, renderPage, textOf as textOfNode, withClipboard } from './hub-ui.js'
+import { act, buttonByText, buttons, change as type, click, dialogs, envelope, flush, pageText, mockRemote, renderPage, textOf as textOfNode, withClipboard } from './hub-ui.js'
 import { EXPERT_FIELD_LIMITS, ExpertsTab } from '../src/hub/experts-tab.js'
 import { EXPERT_LIMITS } from '../src/hub/experts.js'
 import { hubZh } from '../src/hub/locale.js'
@@ -30,28 +30,12 @@ const OVERVIEW = {
 }
 
 function createRemote({ overview = OVERVIEW, read, save, remove } = {}) {
-  const calls = []
-  return {
-    calls,
-    async expertsOverview(signal) {
-      calls.push({ op: 'overview', signal })
-      return envelope(typeof overview === 'function' ? overview() : overview)
-    },
-    async expertsRead(request, signal) {
-      calls.push({ op: 'read', request, signal })
-      if (read instanceof Error) return failure(read.message)
-      return envelope(typeof read === 'function' ? read(request) : read ?? { kind: 'preset', id: request.id, content: '- id: persona' })
-    },
-    async expertsSave(request, signal) {
-      calls.push({ op: 'save', request, signal })
-      if (save instanceof Error) return failure(save.message, save.code, save.details)
-      return envelope(typeof save === 'function' ? save(request) : save ?? { expert: EXPERT })
-    },
-    async expertsRemove(request, signal) {
-      calls.push({ op: 'remove', request, signal })
-      return envelope(typeof remove === 'function' ? remove(request) : { removed: true })
-    },
-  }
+  return mockRemote({
+    expertsOverview: ['overview', overview],
+    expertsRead: ['read', read ?? (request => ({ kind: 'preset', id: request.id, content: '- id: persona' }))],
+    expertsSave: ['save', save ?? { expert: EXPERT }],
+    expertsRemove: ['remove', remove ?? { removed: true }],
+  })
 }
 
 const mount = (remote, startSession) => renderPage(ExpertsTab, hubZh, { remote, startSession })
@@ -113,6 +97,15 @@ test('the base-preset select uses the same localized names', async () => {
   assert.ok(labels.includes(`${hubZh.hubPresetCordisName}（cordis）`))
 })
 
+test('new experts select a listed base even when the default is a plugin expert', async () => {
+  const remote = createRemote({ overview: { ...OVERVIEW, defaultId: EXPERT.presetId } })
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubExpertsNew))
+  assert.equal(tree.root.findByType('select').props.value, 'standard')
+  await click(buttonByText(tree, hubZh.hubExpertsSave))
+  assert.equal(remote.calls.find(call => call.op === 'save').request.expert.base, 'standard')
+})
+
 test('使用 starts a session with the registered preset id', async () => {
   const started = []
   const tree = await mount(createRemote(), presetId => { started.push(presetId) })
@@ -147,6 +140,28 @@ test('详情 opens a dialog with the YAML a host preset composes', async () => {
   assert.ok(pageText(tree).includes(hubZh.hubPresetStandardDescription))
   await click(buttonByText(tree, hubZh.hubExpertsClose))
   assert.equal(dialogs(tree).length, 0)
+})
+
+test('matching ids still open the selected card even when search hides the other one', async () => {
+  const item = { ...EXPERT, id: 'standard', presetId: 'chat-toolbox-expert-standard' }
+  const remote = createRemote({ overview: { ...OVERVIEW, experts: [item] }, read: ({ kind }) => kind === 'preset'
+    ? { kind, id: 'standard', content: 'host yaml' }
+    : { ...item, kind: 'expert', prompt: 'my prompt' } })
+  const tree = await mount(remote)
+  const search = tree.root.findByProps({ type: 'search' })
+  for (const [value, expected] of [[hubZh.hubPresetStandardName, 'host yaml'], [item.name, 'my prompt']]) {
+    await act(async () => { search.props.onChange({ target: { value } }) })
+    await click(buttonByText(tree, hubZh.hubExpertsDetail))
+    assert.equal(tree.root.findByType('pre').children[0], expected)
+    await click(buttonByText(tree, hubZh.hubExpertsClose))
+  }
+})
+
+test('a stale expert edit cannot turn another document into a new expert', async () => {
+  const tree = await mount(createRemote({ read: { kind: 'preset', id: EXPERT.id, content: 'unrelated' } }))
+  await click(buttonByText(tree, hubZh.hubExpertsEdit))
+  assert.equal(dialogs(tree).length, 0)
+  assert.ok(pageText(tree).includes(hubZh.hubExpertsLoadFailed))
 })
 
 test('详情 opens a dialog with an expert prompt', async () => {
@@ -184,6 +199,19 @@ test('a new expert is sent with every field and re-read afterwards', async () =>
   assert.equal(remote.calls.filter(call => call.op === 'overview').length, 2)
   assert.ok(pageText(tree).includes(hubZh.hubExpertsSaved))
 })
+
+for (const [status, label] of [['broken', 'Broken'], ['unregistered', 'Unregistered'], ['pending', 'Pending']]) {
+  test(`a saved ${status} expert shows its actual registration status`, async () => {
+    const remote = createRemote({ save: { expert: { ...EXPERT, status } } })
+    const tree = await mount(remote)
+    await click(buttonByText(tree, hubZh.hubExpertsNew))
+    await click(buttonByText(tree, hubZh.hubExpertsSave))
+    const toast = tree.root.findByProps({ className: 'dsh-ct-toast-text' })
+    assert.ok(textOfNode(toast).includes(hubZh[`hubExpertsStatus${label}`]))
+    assert.ok(!textOfNode(toast).includes(hubZh.hubExpertsSaved))
+    assert.equal(dialogs(tree).length, 0)
+  })
+}
 
 for (const label of [hubZh.hubExpertsDetail, hubZh.hubExpertsEdit]) test(`a closed ${label} read cannot replace a new draft`, async () => {
   let finish
@@ -298,10 +326,12 @@ test('an incomplete refresh leaves the last good catalog usable and a later refr
   const remote = createRemote()
   const tree = await mount(remote)
   const load = remote.expertsOverview
-  remote.expertsOverview = async () => envelope({ available: true, experts: null })
-  await click(buttonByText(tree, hubZh.hubRefresh))
-  assert.ok(pageText(tree).includes(hubZh.hubExpertsLoadFailed))
-  assert.ok(pageText(tree).includes(EXPERT.name))
+  for (const experts of [null, Array(1), [{ id: '' }]]) {
+    remote.expertsOverview = async () => envelope({ ...OVERVIEW, experts })
+    await click(buttonByText(tree, hubZh.hubRefresh))
+    assert.ok(pageText(tree).includes(hubZh.hubExpertsLoadFailed))
+    assert.ok(pageText(tree).includes(EXPERT.name))
+  }
   remote.expertsOverview = load
   await click(buttonByText(tree, hubZh.hubRefresh))
   assert.ok(!pageText(tree).includes(hubZh.hubExpertsLoadFailed))

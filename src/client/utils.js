@@ -20,6 +20,20 @@ export function remoteValueOf(response) {
   return 'value' in response ? response.value : response
 }
 
+/** Reset Host-owned forms before rendering a different Remote namespace. */
+export function useRemoteKey(remote) {
+  const [host, setHost] = useState({ remote, key: 0 })
+  if (remote !== host.remote) setHost({ remote, key: host.key + 1 })
+  return host.key
+}
+
+/** A sparse response would leave an undefined item in a card loop. */
+export function hasNamedRows(rows, key = 'name') {
+  if (!Array.isArray(rows)) return false
+  for (const row of rows) if (typeof row?.[key] !== 'string' || !row[key]) return false
+  return true
+}
+
 function pad2(value) {
   return String(value).padStart(2, '0')
 }

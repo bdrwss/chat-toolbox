@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import renderer from 'react-test-renderer'
-import { act, click, envelope, flush, h, renderPage, textOf as instanceText, translator as createTranslator } from './hub-ui.js'
+import { act, buttonByText, click, envelope, flush, h, mockRemote, renderPage, textOf as instanceText, translator as createTranslator } from './hub-ui.js'
 import { HUB_PANEL_ID, HubPage, registerHub } from '../src/hub/page.js'
 import { ExpertIcon, HubPanelIcon, PresetIcon, SkillIcon } from '../src/hub/icons.js'
 import { hubEn, hubZh } from '../src/hub/locale.js'
@@ -21,39 +21,18 @@ const MCP_OVERVIEW = {
 }
 
 function createRemote({ mcpOverview = MCP_OVERVIEW, mcpError } = {}) {
-  const calls = []
-  return {
-    calls,
-    async expertsOverview(signal) {
-      calls.push({ op: 'experts', signal })
-      return envelope({ available: true, presets: [], experts: [] })
-    },
-    async skillsOverview(request, signal) {
-      calls.push({ op: 'skills', request, signal })
-      return envelope({ root: '/tmp/skills', source: 'none', sessionScoped: false, skills: [] })
-    },
-    async mcpOverview(signal) {
-      calls.push({ op: 'mcpOverview', signal })
-      if (mcpError !== undefined) return { ok: false, error: { message: mcpError } }
-      return envelope(mcpOverview)
-    },
-    async mcpStatuses(signal) {
-      calls.push({ op: 'mcpStatuses', signal })
-      return envelope({ servers: [] })
-    },
-    async mcpProbeServer(request, signal) {
-      calls.push({ op: 'probe', request, signal })
-      return envelope({ ok: true, durationMs: 12, toolNames: ['a'], truncated: false, closeConfirmed: true })
-    },
-    async hubStatus(signal) {
-      calls.push({ op: 'status', signal })
-      return envelope({
-        experts: { available: true, count: 4 },
-        skills: { registry: true, sessionCatalog: true },
-        connectors: { available: true, writable: true, count: 1 },
-      })
-    },
-  }
+  return mockRemote({
+    expertsOverview: ['experts', { available: true, presets: [], experts: [] }],
+    skillsOverview: ['skills', { root: '/tmp/skills', source: 'none', sessionScoped: false, skills: [] }],
+    mcpOverview: ['mcpOverview', mcpError === undefined ? mcpOverview : new Error(mcpError)],
+    mcpStatuses: ['mcpStatuses', { servers: [] }],
+    mcpProbeServer: ['probe', { ok: true, durationMs: 12, toolNames: ['a'], truncated: false, closeConfirmed: true }],
+    hubStatus: ['status', {
+      experts: { available: true, count: 4 },
+      skills: { registry: true, sessionCatalog: true },
+      connectors: { available: true, writable: true, count: 1 },
+    }],
+  })
 }
 
 const mount = remote => renderPage(HubPage, { ...hubZh, ...mcpSettingsZh }, { remote })
@@ -187,6 +166,73 @@ test('a single entry uses singular English and an unavailable Host cannot inheri
   assert.equal(tree.root.findAllByProps({ className: 'dsh-ct-hub-summary' }).length, 0)
 })
 
+test('a failed read on a returning Host cannot revive its original counts', async () => {
+  const remote = createRemote(), t = createTranslator(hubEn)
+  const tree = await mount(remote)
+  const unavailable = createRemote()
+  delete remote.hubStatus
+  delete unavailable.hubStatus
+  for (const host of [unavailable, remote]) {
+    await act(async () => { tree.update(h(HubPage, { remote: host, t })) })
+    assert.equal(tree.root.findAllByProps({ className: 'dsh-ct-hub-summary' }).length, 0)
+  }
+})
+
+test('a replacement Host keeps the tab but drops connector confirmations and late notices', async () => {
+  const remote = createRemote(), next = createRemote(), t = createTranslator({ ...hubZh, ...mcpSettingsZh })
+  let finish
+  remote.mcpProbeServer = () => new Promise(resolve => { finish = resolve })
+  const tree = await mount(remote)
+  await click(tabButtons(tree)[2])
+  await click(buttonByText(tree, '测试连接'))
+  await click(buttonByText(tree, mcpSettingsZh.mcpDelete))
+  const dialogs = () => tree.root.findAllByProps({ role: 'dialog' }).length
+  assert.equal(dialogs(), 1)
+  await act(async () => { tree.update(h(HubPage, { remote: next, t })) })
+  assert.equal(tabButtons(tree)[2].props['aria-selected'], true)
+  assert.equal(dialogs(), 0)
+  await act(async () => { finish(envelope({ ok: true, durationMs: 12, toolNames: [] })) })
+  assert.equal(instanceText(tree.toJSON()).includes('连接成功'), false)
+})
+
+test('the header reuses fresh expert and MCP counts even when the initial status arrives last', async () => {
+  const mcpOverview = { ...MCP_OVERVIEW, servers: [...MCP_OVERVIEW.servers] }
+  const remote = createRemote({ mcpOverview })
+  let finish, reads = 0, presetCount = 5
+  remote.hubStatus = () => { reads++; return new Promise(resolve => { finish = resolve }) }
+  remote.expertsOverview = async () => ({ available: true, presetCount, experts: [], presets: [] })
+  remote.expertsSave = async () => { presetCount++; return { expert: { status: 'registered' } } }
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubExpertsNew))
+  await click(buttonByText(tree, hubZh.hubExpertsSave))
+  await click(tabButtons(tree)[2])
+  await act(async () => { finish({ experts: { available: true, count: 4 }, connectors: { available: true, count: 0 } }) })
+  const summary = () => instanceText(tree.root.findByProps({ className: 'dsh-ct-hub-summary' }))
+  assert.equal(summary(), '6 个专家预设 · 1 个 MCP 连接器 · 可读写')
+  mcpOverview.servers = []
+  mcpOverview.writable = false
+  await click(visiblePanel(tree).findAllByType('button').find(node => instanceText(node) === '刷新'))
+  assert.equal(summary(), '6 个专家预设 · 0 个 MCP 连接器 · 只读')
+  assert.equal(reads, 1)
+})
+
+test('selection stays subscribed across tab changes and follows a new session or store', async () => {
+  const remote = createRemote(), t = createTranslator(hubZh)
+  let subscribed = 0, removed = 0, sessionId = 'A', notify
+  const selection = {
+    subscribe(listener) { subscribed++; notify = listener; return () => { removed++ } },
+    getSnapshot: () => ({ sessionId }),
+  }
+  const tree = await renderPage(HubPage, hubZh, { remote, selection })
+  await click(tabButtons(tree)[1])
+  await click(tabButtons(tree)[0])
+  await act(async () => { sessionId = 'B'; notify() })
+  assert.deepEqual(remote.calls.filter(call => call.op === 'skills').map(call => call.request.sessionId), ['A', 'B'])
+  assert.deepEqual([subscribed, removed], [1, 0])
+  await act(async () => { tree.update(h(HubPage, { remote, t, selection: { ...selection } })) })
+  assert.deepEqual([subscribed, removed], [2, 1])
+})
+
 test('a build without the status read keeps the plain subtitle', async () => {
   const remote = createRemote()
   delete remote.hubStatus
@@ -291,6 +337,17 @@ test('the page receives a session starter built on the workspace UI', () => {
   const page = slots.registrations.find(entry => entry.options.name === 'main')
   page.options.inject().startSession('standard')
   assert.deepEqual(started, [{ workspaceId: undefined, options: { agentPreset: 'standard' } }])
+  dispose()
+})
+
+test('the workspace starter reports an asynchronous failure on the selected preset', async () => {
+  const slots = createSlots(), remote = createRemote()
+  const dispose = registerHub(createCtx(slots, { async startSession() { throw new Error('session unavailable') } }), remote)
+  remote.expertsOverview = () => ({ available: true, presets: [{ id: 'standard' }], experts: [] })
+  const props = slots.registrations.find(entry => entry.options.name === 'main').options.inject()
+  const tree = await renderPage(HubPage, hubZh, props)
+  await click(buttonByText(tree, hubZh.hubExpertsUse))
+  assert.ok(instanceText(tree.toJSON()).includes(`${hubZh.hubExpertsStartFailed}: session unavailable`))
   dispose()
 })
 

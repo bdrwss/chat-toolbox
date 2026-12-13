@@ -8,10 +8,11 @@
  * Every tab stays mounted while inactive, so a search or a half-written form
  * survives a tab switch.
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DIALOG_STYLES } from '../client/dialog.js'
 import { SETTINGS_STYLES } from '../client/settings-ui.js'
 import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
+import { useRemoteKey } from '../client/utils.js'
 import { McpSettingsPage } from '../mcp/page.js'
 import { ExpertsTab } from './experts-tab.js'
 import { SkillsTab } from './skills-tab.js'
@@ -32,39 +33,54 @@ const TABS = Object.freeze([
   { id: 'connectors', label: 'hubTabConnectors' },
 ])
 
-/**
- * The hub page: three tabs, each owning its own toolbar and data.
- * @param {{ remote: object, t: (key: string, params?: object) => string, startSession?: (presetId: string) => void, sessionId?: string, selection?: object }} props
- */
 const noopSubscribe = () => () => {}
 const undefinedSnapshot = () => undefined
 
-export function HubPage({ remote, t, startSession, sessionId: explicitSessionId, selection }) {
-  const hasSelection = selection && typeof selection.subscribe === 'function'
+// A tab refresh has newer counts than the initial status, even if that
+// request finishes last. Keep only summary fields, never the connector drafts.
+function useHubStatus(remote) {
+  const [base, setBase] = useState()
+  const [experts, setExperts] = useState()
+  const [connectors, setConnectors] = useState()
+  const source = useMemo(() => ({
+    experts({ available, presetCount }) {
+      if (Number.isInteger(presetCount)) setExperts({ available, count: presetCount })
+    },
+    connectors({ available, writable, servers }) {
+      setConnectors({ available, writable, count: servers.length })
+    },
+  }), [])
+  useEffect(() => {
+    let disposed = false
+    void callHubRemote(remote, 'hubStatus')
+      .then(value => { if (!disposed) setBase(value) })
+      .catch(() => { /* Older Hosts keep the static subtitle. */ })
+    return () => { disposed = true }
+  }, [remote])
+  return { source, status: base && { skills: base.skills, experts: experts ?? base.experts, connectors: connectors ?? base.connectors } }
+}
+
+/** Only the selected tab follows the user across Hosts. */
+export function HubPage(props) {
+  const [tab, setTab] = useState('experts')
+  return h(HubContent, { ...props, key: useRemoteKey(props.remote), tab, setTab })
+}
+
+function HubContent({ remote, t, startSession, sessionId: explicitSessionId, selection, tab, setTab }) {
+  const subscribe = useCallback(listener => selection.subscribe(listener), [selection])
+  const hasSelection = typeof selection?.subscribe === 'function' && typeof selection.getSnapshot === 'function'
   const storedSessionId = React.useSyncExternalStore(
-    hasSelection ? listener => selection.subscribe(listener) : noopSubscribe,
+    hasSelection ? subscribe : noopSubscribe,
     hasSelection ? () => selection.getSnapshot()?.sessionId : undefinedSnapshot,
     undefinedSnapshot,
   )
   const sessionId = explicitSessionId ?? storedSessionId
-  const [tab, setTab] = useState('experts')
-  const [report, setReport] = useState()
-  const status = report?.remote === remote ? report?.value : undefined
+  const { source, status } = useHubStatus(remote)
   const tabIndex = TABS.findIndex(entry => entry.id === tab)
   const tabRefs = useRef([])
   // One toast list for the whole page: every tab reports into it, so toasts
   // from different tabs stack in one place instead of overlapping.
   const toasts = useToasts()
-
-  // One read-only answer says what each tab can show. A build without it keeps
-  // the static subtitle and nothing else changes.
-  useEffect(() => {
-    let disposed = false
-    void callHubRemote(remote, 'hubStatus')
-      .then(value => { if (!disposed) setReport({ remote, value }) })
-      .catch(() => { /* the subtitle still describes the page */ })
-    return () => { disposed = true }
-  }, [remote])
 
   const summary = (source, key, params) => {
     if (source?.available !== true) return
@@ -127,10 +143,10 @@ export function HubPage({ remote, t, startSession, sessionId: explicitSessionId,
         className: 'dsh-ct-hub-panel',
         hidden: tab !== entry.id,
       }, entry.id === 'experts'
-        ? h(ExpertsTab, { remote, t, startSession, toasts })
+        ? h(ExpertsTab, { remote, t, startSession, toasts, onOverview: source.experts })
         : entry.id === 'skills'
           ? h(SkillsTab, { remote, t, sessionId, toasts })
-          : h(McpSettingsPage, { remote, t, embedded: true, active: tab === 'connectors', toasts })))),
+          : h(McpSettingsPage, { remote, t, embedded: true, active: tab === 'connectors', toasts, onOverview: source.connectors })))),
     h(ToastViewport, { toasts: toasts.toasts, onDismiss: toasts.dismiss, closeLabel: t('hubCloseToast') }))
 }
 
@@ -146,7 +162,7 @@ export function registerHub(ctx, remote) {
   // Starting a session with one preset is the Host workspace UI's own action;
   // a build without it leaves 「使用」 unavailable instead of failing the page.
   const startSession = typeof ctx.uiWorkspace?.startSession === 'function'
-    ? (presetId) => { ctx.uiWorkspace.startSession(undefined, { agentPreset: presetId }) }
+    ? presetId => ctx.uiWorkspace.startSession(undefined, { agentPreset: presetId })
     : undefined
   // The current Session selects the skill view (cwd + preset). Its observable
   // selection store is read by HubPage with useSyncExternalStore.

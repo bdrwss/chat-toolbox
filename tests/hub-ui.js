@@ -8,6 +8,25 @@ export const h = React.createElement
 export const envelope = value => ({ ok: true, value })
 export const flush = () => act(async () => { await Promise.resolve() })
 
+/** Simulate the Gateway envelope, recording calls before a deferred reply. */
+export function mockRemote(methods) {
+  const calls = [], remote = { calls }
+  for (const [method, [op, reply]] of Object.entries(methods)) {
+    remote[method] = async (...args) => {
+      const signal = args.at(-1)
+      const call = args.length > 1 ? { op, request: args[0], signal } : { op, signal, argCount: args.length }
+      calls.push(call)
+      const value = typeof reply === 'function' ? await reply(call.request, signal) : reply
+      if (value instanceof Error) {
+        const { code, message, details } = value
+        return { ok: false, error: { code, message, details } }
+      }
+      return envelope(value)
+    }
+  }
+  return remote
+}
+
 export function translator(dict) {
   return (key, params = {}) => {
     let text = dict[key] ?? key

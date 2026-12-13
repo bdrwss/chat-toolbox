@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { act, buttonByText, buttons, change, click, dialogs, flush, h, pageText, renderPage, textOf, translator, withClipboard } from './hub-ui.js'
+import { act, buttonByText, buttons, change, click, dialogs, flush, h, pageText, mockRemote, renderPage, textOf, translator, withClipboard } from './hub-ui.js'
 import { SKILL_FIELD_LIMITS, SkillsTab } from '../src/hub/skills-tab.js'
 import { SKILL_LIMITS } from '../src/hub/skills.js'
 import { hubZh } from '../src/hub/locale.js'
@@ -24,32 +24,12 @@ const OVERVIEW = {
 }
 
 function createRemote({ overview = OVERVIEW, read, save, remove } = {}) {
-  const calls = []
-  return {
-    calls,
-    async skillsOverview(request, signal) {
-      calls.push({ op: 'overview', request, signal })
-      return { ok: true, value: typeof overview === 'function' ? overview() : overview }
-    },
-    async skillsRead(request, signal) {
-      calls.push({ op: 'read', request, signal })
-      return {
-        ok: true,
-        value: typeof read === 'function' ? read(request) : read ?? { ...SKILL, content: '# 正文', truncated: false },
-      }
-    },
-    async skillsSave(request, signal) {
-      calls.push({ op: 'save', request, signal })
-      if (save instanceof Error) {
-        return { ok: false, error: { code: save.code, message: save.message, details: save.details } }
-      }
-      return { ok: true, value: save ?? { name: request.skill.name, path: '/tmp/SKILL.md', managed: true } }
-    },
-    async skillsRemove(request, signal) {
-      calls.push({ op: 'remove', request, signal })
-      return { ok: true, value: remove ?? { removed: true, directoryRemoved: true } }
-    },
-  }
+  return mockRemote({
+    skillsOverview: ['overview', overview],
+    skillsRead: ['read', read ?? { ...SKILL, content: '# 正文', truncated: false }],
+    skillsSave: ['save', save ?? (request => ({ name: request.skill.name, path: '/tmp/SKILL.md', managed: true }))],
+    skillsRemove: ['remove', remove ?? { removed: true, directoryRemoved: true }],
+  })
 }
 
 const mount = (remote, sessionId = 'session-1') => renderPage(SkillsTab, hubZh, { remote, sessionId })
