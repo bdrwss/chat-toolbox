@@ -17,7 +17,7 @@ import { elementOf } from './utils.js'
 import {
   UNGROUPED_VIEW, createSearchResolver, hasUngroupedSessions, navigationTarget,
   nextWorkspaceId, normalizeWorkspaceTitle, reconcileWorkspaceView, rowVisibleForView,
-  sessionWorkspaceMap, workspaceDisplayName, workspaceOrder,
+  sessionWorkspaceMap, workspaceDisplayName, workspaceOrder, workspaceRows,
 } from './workspace-model.js'
 export * from './workspace-model.js'
 
@@ -160,7 +160,7 @@ export function createWorkspaceSwitcher(options) {
     } catch { /* unsupported shell: keep the stock 264px floor */ }
     return undefined
   }
-  const currentWorkspace = () => getWorkspaces().find(item => item.workspaceId === viewState.view)
+  const currentWorkspace = () => workspaceRows(getWorkspaces()).find(item => item.workspaceId === viewState.view)
   const currentTitle = () => workspaceDisplayName(getWorkspaces(), viewState.view, t)
 
   let navigation = 0
@@ -516,7 +516,7 @@ export function createWorkspaceSwitcher(options) {
     const signature = searchQuery ? '' : JSON.stringify([
       viewState.view,
       viewState.lastMainId,
-      workspaces.map(item => [item.workspaceId, item.title, item.path, item.sessionIds]),
+      workspaceRows(workspaces).map(item => [item.workspaceId, item.title, item.path, item.sessionIds]),
       archivedIds,
       snapshot.pinnedSessionIds ?? [],
       sessions.ids,
@@ -583,14 +583,16 @@ export function createWorkspaceSwitcher(options) {
       id: WORKSPACE_MENU_ID,
       target: WORKSPACE_MENU_KIND,
       order: 10,
-      resolve: () => getWorkspaces().map(workspace => ({
-        id: `workspace:${workspace.workspaceId}`,
-        label: normalizeWorkspaceTitle(workspace, t),
-        icon: {
-          key: workspace.workspaceId === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
-        },
-        run: () => activate(workspace.workspaceId),
-      })).concat(hasUngroupedSessions(getWorkspaces(), getSessions(), getArchivedIds()) ? [{
+      resolve: () => workspaceRows(getWorkspaces())
+        .filter(workspace => typeof workspace.workspaceId === 'string' && workspace.workspaceId !== '')
+        .map(workspace => ({
+          id: `workspace:${workspace.workspaceId}`,
+          label: normalizeWorkspaceTitle(workspace, t),
+          icon: {
+            key: workspace.workspaceId === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
+          },
+          run: () => activate(workspace.workspaceId),
+        })).concat(hasUngroupedSessions(getWorkspaces(), getSessions(), getArchivedIds()) ? [{
         id: `workspace:${UNGROUPED_VIEW}`,
         label: t('workspace.ungrouped'),
         icon: { key: viewState.view === UNGROUPED_VIEW ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY },

@@ -6,6 +6,12 @@ function asArray(value) {
   return Array.isArray(value) ? value : []
 }
 
+/** One malformed Host row must not take down every selector built on the snapshot. */
+export function workspaceRows(workspaces) {
+  return asArray(workspaces).filter(workspace => workspace !== null
+    && typeof workspace === 'object' && !Array.isArray(workspace))
+}
+
 export function normalizeWorkspaceTitle(workspace, t) {
   const stored = typeof workspace?.title === 'string' ? workspace.title.trim() : ''
   if (stored && stored !== 'default-workspace') return stored
@@ -17,7 +23,7 @@ export function workspaceDisplayName(workspaces, id, t) {
   if (id === UNGROUPED_VIEW) {
     return typeof t === 'function' ? t('workspace.ungrouped') : 'Ungrouped'
   }
-  const workspace = asArray(workspaces).find(item => item.workspaceId === id)
+  const workspace = workspaceRows(workspaces).find(item => item.workspaceId === id)
   if (!workspace) return ''
   return normalizeWorkspaceTitle(workspace, t) || workspace.path || String(id)
 }
@@ -65,7 +71,7 @@ export function hasUngroupedSessions(workspaces, sessions, archivedIds = [], mem
 
 /** Selector order in Host registry order, with Ungrouped only when populated. */
 export function workspaceOrder(workspaces, sessions, archivedIds = [], membership, mainId) {
-  const ids = asArray(workspaces)
+  const ids = workspaceRows(workspaces)
     .map(workspace => workspace.workspaceId)
     .filter(id => typeof id === 'string' && id !== '')
   if (hasUngroupedSessions(workspaces, sessions, archivedIds, membership, mainId)) ids.push(UNGROUPED_VIEW)
@@ -182,7 +188,7 @@ export function navigationTarget(view, { workspaces, sessions, archivedIds }) {
     const sessionId = recentUngroupedSession(workspaces, sessions, archivedIds)
     return sessionId ? { kind: 'session', sessionId } : null
   }
-  const workspace = asArray(workspaces).find(item => item.workspaceId === view)
+  const workspace = workspaceRows(workspaces).find(item => item.workspaceId === view)
   if (!workspace) return null
   const sessionId = recentSessionForWorkspace(workspace, sessions, archivedIds)
   return sessionId ? { kind: 'session', sessionId } : { kind: 'workspace', workspaceId: view }
@@ -221,7 +227,7 @@ export function createSearchResolver({ workspaces, sessions, t }, membership = s
     add(labels, path, owner)
     add(labels, path.split(/[\\/]/).filter(Boolean).pop(), owner)
   }
-  for (const workspace of asArray(workspaces)) {
+  for (const workspace of workspaceRows(workspaces)) {
     add(labels, normalizeWorkspaceTitle(workspace, t), workspace.workspaceId)
     add(labels, workspace.title, workspace.workspaceId)
     addPath(workspace.path, workspace.workspaceId)

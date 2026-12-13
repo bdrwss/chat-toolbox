@@ -17,6 +17,7 @@ import {
   rowVisibleForView,
   searchResultOwner,
   wheelDirection,
+  workspaceDisplayName,
   workspaceOrder,
 } from '../src/client/workspace-switcher.js'
 
@@ -69,6 +70,18 @@ test('workspace order follows Host order and cycles both directions', () => {
   assert.equal(nextWorkspaceId(['a', 'b', 'c'], 'c', 1), 'a')
   assert.equal(nextWorkspaceId(['a', 'b', 'c'], 'b', 1), 'c')
   assert.equal(nextWorkspaceId(['a'], 'a', 1), 'a')
+})
+
+test('malformed workspace rows are ignored by every selector', () => {
+  const items = [null, workspace('a', ['s-a'], { title: 'Alpha' }), {}, undefined, workspace('b', [])]
+  const list = sessions([session('s-a', 'a', { title: 'title-a' })], 's-a')
+  assert.deepEqual(workspaceOrder(items, list), ['a', 'b'])
+  assert.equal(workspaceDisplayName(items, 'a', t), 'Alpha')
+  assert.equal(reconcileWorkspaceView(undefined, items, list).view, 'a')
+  assert.deepEqual(navigationTarget('a', { workspaces: items, sessions: list, archivedIds: [] }), {
+    kind: 'session', sessionId: 's-a',
+  })
+  assert.equal(searchResultOwner(['Alpha'], { workspaces: items, sessions: list, t }), 'a')
 })
 
 test('ungrouped is offered only when a known loose Session exists', () => {
@@ -268,6 +281,34 @@ function fakeDocument() {
     removeEventListener() {},
   }
 }
+
+test('the controller keeps working when the Host list contains malformed rows', async () => {
+  const list = sessions([session('s-a', 'a')])
+  const workspaceSource = createSource({ items: [null, workspace('a', ['s-a']), {}], archivedSessionIds: [], pinnedSessionIds: [] })
+  const errors = []
+  let resolveMenu
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: workspaceSource }, sessions: { list: createSource(list) },
+    uiWorkspace: { openSession() {}, openWorkspace() { return Promise.resolve() }, startSession() {} },
+    contextMenus: {
+      active: createSource(null),
+      register(definition) {
+        if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
+        return () => {}
+      },
+      close() {}, open() {},
+    },
+    onError: (message, error) => errors.push(error.message), t,
+    document: fakeDocument(), window: {},
+  })
+  assert.deepEqual(resolveMenu().map(action => action.id), ['workspace:a'])
+  await assert.doesNotReject(async () => {
+    workspaceSource.set({ items: [null, workspace('a', ['s-a']), undefined], archivedSessionIds: [], pinnedSessionIds: [] })
+    await new Promise(resolve => setImmediate(resolve))
+  })
+  assert.deepEqual(errors, [])
+  dispose()
+})
 
 test('the switcher menu omits Ungrouped when its only loose Session is archived', () => {
   const a = workspace('a', ['s-a'])

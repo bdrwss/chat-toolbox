@@ -1,6 +1,6 @@
 # Chat toolbox performance and regression checks
 
-The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Three runs against the rebuilt checkout gave a median speedup of 24.92× across nine fixed workloads. In isolated Chromium, sidebar search dropped from 160.9 to 17.3 ms. Eight sequential workspace saves with readback took 28.3 ms on the reference and 14.7 ms on the checkout. Handwritten runtime code shrank by 9.87% in lines and 6.87% in bytes. The complete JavaScript tree lost 0.98% of its lines and grew by 0.48% in bytes. The targets of a 100× overall speedup and 90% less code remain unmet.
+The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Three runs against the rebuilt checkout gave a median speedup of 23.39× across nine fixed workloads. In isolated Chromium, sidebar search dropped from 154.1 to 17.7 ms. Eight sequential workspace saves with readback took 26.4 ms on the reference and 13.2 ms on the checkout. Handwritten runtime code shrank by 9.84% in lines and 6.83% in bytes. The complete JavaScript tree lost 0.89% of its lines and grew by 0.57% in bytes. The targets of a 100× overall speedup and 90% less code remain unmet.
 
 Indexing session ownership once for all visible results accounted for the largest absolute saving in the browser fixture. Three earlier DSH Web interactions changed by 1.01–1.36×. The change in median typing time was 0.3 ms and varied in direction across runs. Treat that result as inconclusive.
 
@@ -21,17 +21,17 @@ To retain the raw JSON, use `node scripts/benchmark.mjs --browser --catalog` and
 
 | One operation | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Resolve eight search rows among 1,000 sessions | 175.19 | 0.13375 | 1,309.82× | 1,287.47–1,346.25× |
-| Reconcile a view with 1,000 sessions | 0.15194 | 0.099288 | 1.53× | 1.46–1.79× |
-| Plan recall of the latest message in 30,000 events | 0.11249 | 0.00012906 | 871.63× | 845.06–1,288.28× |
-| Plan recall halfway through the same log | 0.12296 | 0.064831 | 1.90× | 1.89–1.90× |
-| Select history and count omitted messages | 1.2988 | 0.27906 | 4.65× | 4.24–8.23× |
-| Merge 100 duplicate profile names | 32.252 | 0.026370 | 1,223.07× | 1,186.45–1,231.17× |
-| Import 100 MCP entries | 0.10899 | 0.059115 | 1.84× | 1.83–1.89× |
-| Scan 256 files | 9.5700 | 1.8400 | 5.20× | 5.07–5.32× |
-| Persist 20 workspace manifests and read back | 28.596 | 2.2288 | 12.83× | 12.15–12.94× |
+| Resolve eight search rows among 1,000 sessions | 166.33 | 0.12398 | 1,341.55× | 1,314.29–1,344.04× |
+| Reconcile a view with 1,000 sessions | 0.14793 | 0.098872 | 1.50× | 1.49–1.51× |
+| Plan recall of the latest message in 30,000 events | 0.11156 | 0.00012660 | 881.24× | 860.21–891.12× |
+| Plan recall halfway through the same log | 0.12067 | 0.063804 | 1.89× | 1.86–1.93× |
+| Select history and count omitted messages | 1.1178 | 0.26348 | 4.24× | 3.98–4.27× |
+| Merge 100 duplicate profile names | 29.945 | 0.024623 | 1,216.15× | 1,151.37–1,216.36× |
+| Import 100 MCP entries | 0.10326 | 0.057485 | 1.80× | 1.75–1.89× |
+| Scan 256 files | 9.0390 | 1.7548 | 5.15× | 5.14–5.43× |
+| Persist 20 workspace manifests and read back | 29.217 | 2.2656 | 12.90× | 12.74–13.27× |
 
-Suite scores in run order were **24.92×, 23.19× and 25.30×**. The same nine workloads scored 25.62×, 24.69× and 25.48× at `53dc34e`, then 24.28×, 23.67× and 23.47× at `4ded527`. The current range overlaps the latter. Reference times also varied between sets. The measurements cannot isolate the cause of that variation. Catalog edits run after the scored workloads. The burst case uses caller-owned, mutable maps. The separate sequential case exercises the reuse of private scans. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.11 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
+Suite scores in run order were **23.39×, 23.08× and 23.47×**. The same nine workloads scored 25.62×, 24.69× and 25.48× at `53dc34e`, then 24.28×, 23.67× and 23.47× at `4ded527`. The current range overlaps the latter. Reference times also varied between sets. The measurements cannot isolate the cause of that variation. Catalog edits run after the scored workloads. The burst case uses caller-owned, mutable maps. The separate sequential case exercises the reuse of private scans. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.11 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
 
 Each run has two warm-up rounds and nine measured rounds. The reference and checkout alternate which goes first. Each scored sample runs calls for at least 15 ms, awaits asynchronous calls and divides elapsed time by the number of calls. For each workload, divide the reference median by the checkout median. The suite score is the unweighted geometric mean of the nine ratios. The table uses the run with the middle ratio **for each row**, so the two times on a row are paired. Ranges show minimum and maximum ratios across the three runs. Compute each suite score before taking its median. Taking a mean of the displayed rows would use a different mix of runs.
 
@@ -41,14 +41,14 @@ The search fixture uses 20 workspaces, 1,000 sessions and eight results. The new
 
 | Outside the suite score | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Assemble prompt context from 30,000 events | 1.1611 | 0.0061489 | 188.82× | 178.85–248.52× |
-| Sidebar input to layout with 1,000 sessions | 160.90 | 17.300 | 9.30× | 9.22–9.38× |
-| Capture forty snapshot files in one message | 55.336 | 35.082 | 1.58× | 1.52–1.72× |
-| Save eight manifests of 2,000 files in sequence and read back | 28.268 | 14.730 | 1.92× | 1.87–2.05× |
-| Edit a name 12 times with 10 experts | 3.6993 | 0.68510 | 5.40× | 4.85–5.41× |
-| Edit a name 12 times with 300 experts | 73.758 | 0.71180 | 103.62× | 101.82–118.63× |
-| Edit a name 12 times with 10 skills | 1.8317 | 0.56340 | 3.25× | 3.13–3.41× |
-| Edit a name 12 times with 300 skills | 48.311 | 0.65800 | 73.42× | 18.25–85.77× |
+| Assemble prompt context from 30,000 events | 1.0737 | 0.0060125 | 178.57× | 169.72–181.50× |
+| Sidebar input to layout with 1,000 sessions | 154.10 | 17.700 | 8.71× | 8.51–8.90× |
+| Capture forty snapshot files in one message | 45.628 | 29.136 | 1.57× | 1.44–1.61× |
+| Save eight manifests of 2,000 files in sequence and read back | 26.378 | 13.249 | 1.99× | 1.96–2.12× |
+| Edit a name 12 times with 10 experts | 3.8897 | 0.79230 | 4.91× | 3.74–5.15× |
+| Edit a name 12 times with 300 experts | 64.887 | 0.62540 | 103.75× | 100.07–107.84× |
+| Edit a name 12 times with 10 skills | 1.7490 | 0.53400 | 3.28× | 3.23–3.34× |
+| Edit a name 12 times with 300 skills | 43.660 | 0.57080 | 76.49× | 54.65–80.08× |
 
 The context case uses an in-memory session query over the same conversation. The current conversation only needs a bounded suffix. Including this path in the nine-case score would count the same history workload twice. The browser case loads both switchers in one browser against a synthetic 320 px sidebar. It times input dispatch, the scheduled frame, DOM updates and a layout read. The assertion requires exactly one visible result, `Session 903`. Browser launch, bundling, setup, protocol calls and rendering by the DSH shell are outside that measurement.
 
@@ -141,14 +141,14 @@ An earlier run used the smoke helper's retry during the timed interval. Its pool
 
 | Group | Files | Lines | Line change | Bytes | Byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Handwritten runtime | 106 → 112 | 28,346 → 25,549 | −9.87% | 1,235,248 → 1,150,342 | −6.87% |
-| Generated client | 1 → 1 | 2,760 → 2,462 | −10.80% | 623,116 → 578,237 | −7.20% |
-| Tests | 55 → 58 | 18,483 → 20,466 | +10.73% | 819,552 → 930,488 | +13.54% |
+| Handwritten runtime | 106 → 112 | 28,346 → 25,557 | −9.84% | 1,235,248 → 1,150,822 | −6.83% |
+| Generated client | 1 → 1 | 2,760 → 2,462 | −10.80% | 623,116 → 578,398 | −7.18% |
+| Tests | 55 → 58 | 18,483 → 20,507 | +10.95% | 819,552 → 932,442 | +13.77% |
 | Scripts | 5 → 6 | 515 → 818 | +58.83% | 19,518 → 35,381 | +81.27% |
 | Browser drivers | 5 → 7 | 1,403 → 1,705 | +21.53% | 69,768 → 86,014 | +23.29% |
-| **All JavaScript** | **172 → 184** | **51,507 → 51,000** | **−0.98%** | **2,767,202 → 2,780,462** | **+0.48%** |
+| **All JavaScript** | **172 → 184** | **51,507 → 51,049** | **−0.89%** | **2,767,202 → 2,783,057** | **+0.57%** |
 
-The runtime lost 2,797 lines and the generated client 298. Regression tests, benchmark tooling and browser checks grew by 2,588 lines. The tree contains 507 fewer lines and 13,260 more bytes. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
+The runtime lost 2,789 lines and the generated client 298. Regression tests, benchmark tooling and browser checks grew by 2,629 lines. The tree contains 458 fewer lines and 15,855 more bytes. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
 
 The runner counts `.js`, `.mjs` and `.cjs` paths in the reference Git tree and in the current tracked and non-ignored untracked files. It normalizes CRLF to LF, counts physical lines including comments and blank lines, and records UTF-8 bytes. The complete total includes the generated browser bundle, tests, scripts and browser drivers. The runtime subtotal covers handwritten code under `src` plus the two root Host and Remote entries. Package metadata, documentation, images, vendored dependencies under `node_modules` and ignored local tools are outside the JavaScript counts.
 
@@ -167,10 +167,10 @@ npm.cmd run test:e2e:hub
 
 | Local check | Reference | Rebuilt checkout |
 | --- | ---: | ---: |
-| Tests passed | 699 / 699 | 866 / 866 |
-| Line coverage | 93.38% | 94.66% |
-| Branch coverage | 80.12% | 83.82% |
-| Function coverage | 88.82% | 91.00% |
+| Tests passed | 699 / 699 | 868 / 868 |
+| Line coverage | 93.38% | 94.69% |
+| Branch coverage | 80.12% | 83.86% |
+| Function coverage | 88.82% | 91.12% |
 
 The checkout passed syntax and lint checks, the build equality test, the four isolated browser checks and the coverage floors of 90% lines and 77% branches. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts.
 
@@ -183,6 +183,10 @@ The [isolated browser test](../e2e/hub-dom.mjs) opens both cards when a Host pre
 Compared with `4ded527`, the nine edited test suites retained all 209 test declaration lines and 785 assertion lines in order after trimming indentation. Parameterized declarations can cover several test cases. A separate seeded comparison of [field validation](../src/hub/fields.js) against that revision used 10,130 expert inputs and 10,152 skill inputs, including lengths at and around each limit. The results matched, including error and property order and the Markdown rendered for each valid skill.
 
 In the [page tests](../tests/hub-page.test.js), switching tabs and changing the selected session reduced subscription calls from five to one. Replacing the selection store still moves the subscription. Refreshing both catalogs keeps the number of initial summary calls at one, even when that answer arrives last. Replacing the Remote object keeps the selected tab and discards the previous Host’s dialogs, searches and notices. In the [toast test](../tests/toast.test.js), pushing 100 messages in one batch left three timers for the three visible messages, down from 100. No timers remained after unmount and a late reply.
+
+### Hostile input audit
+
+A temporary probe called the exported selectors with `null`, primitives, empty arrays, sparse records and malformed workspace rows. Valid contracts already failed closed. The Host workspace snapshot was the exception: a `null` row crashed ordering, display-name lookup, navigation, the search index and the switcher's own menu/signature work. [workspace-model.js](../src/client/workspace-model.js) now filters non-object rows before those reads, and [workspace-switcher.js](../src/client/workspace-switcher.js) uses the same filter for its menu and change signature. The [switcher tests](../tests/workspace-switcher.test.js) cover selectors and a live controller update with `null`, `undefined` and id-less rows, including the absence of an `workspace:undefined` menu action.
 
 ### Recall during a scan or shutdown
 
