@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Rule-button visibility switch.** PromptCraft can hide the rule-switch badge beside the composer enhance button and show it again. Hiding leaves the active rule, rule-picker shortcut, and enhance-button context menu unchanged; restoring the badge keeps its existing click-to-switch behavior.
+
 ## 4.2.0 (2026-12-12)
 
 ### Added

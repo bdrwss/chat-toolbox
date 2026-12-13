@@ -1443,11 +1443,12 @@ test('independent context switches inherit legacy values and write only their ow
   const { renderer, form } = await renderPage({
     value: { activeProfile: 'default', profiles: [], contextEnabled: false },
   })
-  const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled', 'dsh-pe-rule-picker-shortcut-enabled']
+  const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled', 'dsh-pe-rule-picker-shortcut-enabled', 'dsh-pe-rule-badge-visible']
   for (const id of ids.slice(0, 3)) {
     assert.equal(renderer.root.findByProps({ id }).props.checked, false)
   }
   assert.equal(renderer.root.findByProps({ id: ids[3] }).props.checked, true)
+  assert.equal(renderer.root.findByProps({ id: 'dsh-pe-rule-badge-visible' }).props.checked, true)
   const limit = renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' })
   assert.equal(limit.props.value, 6000)
   assert.equal(limit.props.disabled, true, 'file references inherit off')
@@ -1474,6 +1475,20 @@ test('independent context switches inherit legacy values and write only their ow
   })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
   assert.deepEqual(form.mutations[2], [{ op: 'set', path: ['rulePickerShortcutEnabled'], value: false }])
+
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-rule-badge-visible' }).props.onChange({ target: { checked: false } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.equal(form.getSnapshot().value.ruleBadgeVisible, false)
+  assert.deepEqual(form.mutations[3], [{ op: 'set', path: ['ruleBadgeVisible'], value: false }])
+
+  await act(async () => {
+    renderer.root.findByProps({ id: 'dsh-pe-rule-badge-visible' }).props.onChange({ target: { checked: true } })
+  })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+  assert.equal(form.getSnapshot().value.ruleBadgeVisible, true)
+  assert.deepEqual(form.mutations[4], [{ op: 'set', path: ['ruleBadgeVisible'], value: true }])
 
   await act(async () => {
     renderer.root.findByProps({ id: 'dsh-pe-referenceFiles' }).props.onChange({ target: { checked: true } })

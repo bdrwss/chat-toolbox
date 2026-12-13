@@ -38,6 +38,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
     void actions.write([{ op: 'set', path: [path], value: enabled }], t('contextSaved'), t('saveFailed'))
   }
   const shortcutOn = value?.enhanceShortcutEnabled !== false
+  const ruleBadgeVisible = value?.ruleBadgeVisible !== false
   const rulePickerShortcutOn = value?.rulePickerShortcutEnabled !== false
   const documentChars = documentCharLimit(value?.documentMaxChars)
   const documentChoices = isDocumentCharChoice(documentChars)
@@ -186,6 +187,18 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 onChange: chars => setPreference('documentMaxChars', chars),
               }),
             h('div', { className: 'dsh-pe-context-card' },
+              h(ContextToggle, {
+                inputId: 'dsh-pe-rule-badge-visible',
+                titleId: 'dsh-pe-rule-badge-visible-title',
+                hintId: 'dsh-pe-rule-badge-visible-hint',
+                title: t('ruleBadgeVisibleTitle'),
+                hint: t('ruleBadgeVisibleHint'),
+                checked: ruleBadgeVisible,
+                disabled: busy || !writable,
+                onChange: visible => {
+                  void actions.write([{ op: 'set', path: ['ruleBadgeVisible'], value: visible }], t('allChangesSaved'), t('saveFailed'))
+                },
+              }),
               h(ShortcutPreference, {
                 commandId: ENHANCE_SHORTCUT_COMMAND_ID,
                 shortcuts,

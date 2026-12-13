@@ -52,14 +52,21 @@ function createHarness({ draft = '请改进这句话', sessionId = 's1' } = {}) 
     persistDraft() {},
   }
   const listeners = new Set()
-  // useSyncExternalStore requires a stable snapshot reference; reusing one
-  // object mirrors the real ConfigForm.
-  const snapshot = { value: { activeProfile: 'default' } }
+  // Each published config snapshot carries the current form value, matching
+  // the real ConfigForm's external-store contract.
+  let snapshot = { value: { activeProfile: 'default' } }
   const profileForm = {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
   }
-  return { state, actions, profileForm, snapshot }
+  const updateConfig = value => {
+    snapshot = { ...snapshot, value: { ...snapshot.value, ...value } }
+    for (const listener of [...listeners]) listener()
+  }
+  return {
+    state, actions, profileForm, updateConfig,
+    get snapshot() { return snapshot },
+  }
 }
 
 function renderButton({ harness, enhance, useContextMenu, collectImages, collectDocuments }) {
@@ -105,6 +112,37 @@ test('the sparkle renders only while the draft has editable text', async () => {
   })
   assert.equal(hidden.renderer.root.findAll(node => node.type === 'button').length, 0)
   await act(async () => { hidden.renderer.unmount() })
+})
+
+test('the rule visibility preference hides and restores the badge without removing enhance', async () => {
+  const harness = createHarness()
+  const mutations = []
+  harness.profileForm.mutate = async operations => {
+    mutations.push(operations)
+    for (const op of operations) harness.snapshot.value[op.path[0]] = op.value
+    return true
+  }
+  const { renderer } = await renderButton({
+    harness,
+    enhance: async () => ({ ok: true, value: { text: 'x' } }),
+  })
+  const queryBadge = () => renderer.root.findAllByProps({ 'data-dsh-pe-rule-trigger': 'true' })
+  assert.equal(queryBadge().length, 1, 'an absent preference inherits the visible default')
+
+  await act(async () => { harness.updateConfig({ ruleBadgeVisible: false }) })
+  assert.equal(queryBadge().length, 0)
+  assert.ok(findMainButton(renderer.root), 'the enhancement button is unaffected')
+
+  await act(async () => { harness.updateConfig({ ruleBadgeVisible: true }) })
+  assert.equal(queryBadge().length, 1)
+  await act(async () => { queryBadge()[0].props.onClick({ preventDefault() {}, stopPropagation() {} }) })
+  assert.equal(renderer.root.findAllByProps({ role: 'listbox' }).length, 1)
+  const legacy = renderer.root.findAllByType('button')
+    .find(button => button.props.role === 'option' && textOf(button).includes(t('legacyProfile')))
+  await act(async () => { legacy.props.onClick() })
+  assert.deepEqual(mutations, [[{ op: 'set', path: ['activeProfile'], value: 'builtin:legacy' }]])
+  assert.equal(harness.snapshot.value.activeProfile, 'builtin:legacy')
+  await act(async () => { renderer.unmount() })
 })
 
 test('a successful enhancement applies the draft and shows a success toast with the undo button', async () => {

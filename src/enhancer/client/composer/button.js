@@ -102,6 +102,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
   }, [enhanceShortcut, sessionId])
 
   const ruleSelection = currentRuleSelection(profileSnapshot.value, t)
+  const ruleBadgeVisible = profileSnapshot.value?.ruleBadgeVisible !== false
   const pickerState = picker.getSnapshot()
   const ruleOpen = pickerState.open && pickerState.owner === sessionId
 
@@ -371,7 +372,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     }),
     visible ? h('span', { className: 'dsh-pe-control' },
       button,
-      h('button', {
+      ruleBadgeVisible ? h('button', {
         ...contextMenuProps,
         type: 'button',
         className: 'dsh-pe-rule-trigger' + (ruleOpen ? ' is-open' : ''),
@@ -382,7 +383,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
         title: ruleSelection.current?.name ?? t('switchRules'),
         disabled: busy,
         onClick: openRulePicker,
-      }, ruleSelection.current?.badge ?? '?')) : null,
+      }, ruleSelection.current?.badge ?? '?') : null) : null,
     visible ? h(Tooltip, { label, position: tooltip, id: tooltipId }) : null,
     h(RulePicker, { controller: picker, form: profileForm, sessionId, t }),
     pickerState.shortcutConflict

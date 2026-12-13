@@ -189,10 +189,12 @@ function hostStub({
   return { service, captured }
 }
 
-test('Host defaults allow slow reasoning routes to finish', () => {
+test('Host defaults allow slow reasoning routes to finish and show the rule button', () => {
   const config = PromptEnhancerService.Config({})
   assert.equal(config.timeoutMs, 180000)
   assert.equal(config.maxOutputTokens, 8192)
+  assert.equal(config.ruleBadgeVisible.get(), true)
+  assert.equal(PromptEnhancerService.Config({ ruleBadgeVisible: false }).ruleBadgeVisible.get(), false)
 })
 
 test('Host uses the session route, least reasoning effort, JSON framing, and no agent submission', async () => {
