@@ -519,14 +519,14 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
   const [overview, setOverview] = useState(undefined)
   const [statuses, setStatuses] = useState(() => Object.create(null))
   const [loadError, setLoadError] = useState(undefined)
-  const [editor, setEditor] = useState(null)
+  const [editorRequest, setEditorRequest] = useState(null)
   const [busy, setBusy] = useState(() => new Map())
   const actions = useRef(busy)
   const [probes, setProbes] = useState({})
+  const pendingProbes = useRef(new Set())
   const [confirm, setConfirm] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [query, setQuery] = useState('')
-  const [importing, setImporting] = useState(false)
   // The hub owns one toast list for all tabs; a page mounted on its own keeps its own.
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
@@ -608,13 +608,6 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
     }
   }
 
-  const save = async payload => {
-    await callRemote(remote.mcpSaveServer, payload)
-    setEditor(null)
-    push('ok', tRef.current('mcpSaved'))
-    await refreshAll()
-  }
-
   const toggle = ({ name, draft }, enabled) => runAction(name, 'toggle', 'mcpSaveFailed', async () => {
     await callRemote(remote.mcpSaveServer, { name, originalName: name, draft: { ...draft, enabled } })
     push('ok', tRef.current('mcpSaved'))
@@ -632,7 +625,8 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
   // A successful test is one line of news, so it becomes a toast; a failure has
   // to be read next to the server it belongs to and stays on the card.
   const probe = async view => {
-    if (probes[view.name]?.pending === true) return
+    if (pendingProbes.current.has(view.name) || probes[view.name]?.pending === true) return
+    pendingProbes.current.add(view.name)
     setProbes(current => ({ ...current, [view.name]: { pending: true } }))
     try {
       const result = await callRemote(remote.mcpProbeServer, { name: view.name })
@@ -651,6 +645,8 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
         ...current,
         [view.name]: { ok: false, message: error instanceof Error && error.message !== '' ? error.message : tRef.current('mcpProbeFailed') },
       }))
+    } finally {
+      pendingProbes.current.delete(view.name)
     }
   }
 
@@ -686,43 +682,8 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
         : undefined
 
   const summary = servers.length === 0 ? undefined : t('mcpSummary', counts)
-
   const confirmView = confirm === null ? undefined : servers.find(server => server.name === confirm)
   const confirmRestore = confirmView?.source === 'configured' && confirmView.origin === 'inherited'
-  const editorSaving = editor?.saving === true
-
-  /** Add every clean entry from the JSON tab, then re-read the overview once. */
-  const importJson = async parsed => {
-    if (parsed.error !== undefined || parsed.servers.length === 0
-      || parsed.servers.some(entry => entry.errors.length > 0)) {
-      return { ok: false, parsed }
-    }
-    setImporting(true)
-    let saved = 0
-    try {
-      for (const entry of parsed.servers) {
-        await callRemote(remote.mcpSaveServer, { name: entry.name, draft: entry.draft })
-        saved += 1
-      }
-      setEditor(null)
-      push('ok', tRef.current('mcpImported', { count: parsed.servers.length }))
-      await refreshAll()
-      return { ok: true }
-    } catch (error) {
-      const detail = error instanceof Error && error.message !== '' ? error.message : tRef.current('mcpSaveFailed')
-      if (saved > 0) {
-        // Earlier entries are already durable; keeping the dialog open would
-        // retry them and report false name conflicts.
-        setEditor(null)
-        push('error', `${tRef.current('mcpImportPartial', { count: saved })} ${detail}`)
-        await refreshAll()
-        return { ok: true, partial: true }
-      }
-      return { ok: false, parsed, hostError: detail }
-    } finally {
-      setImporting(false)
-    }
-  }
 
   return h('div', { className: embedded ? 'dsh-mcp-page dsh-mcp-page-embedded' : 'dsh-mcp-page' },
     // The hub already injects the shared settings, dialog, and toast styles for
@@ -753,7 +714,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
         type: 'button',
         className: 'dsh-mr-btn dsh-mr-btn-primary',
         disabled: !writable,
-        onClick: () => { setEditor(formOfDraft()) },
+        onClick: () => { setEditorRequest({ mode: 'add' }) },
       }, t('mcpAdd')),
       h('button', {
         type: 'button', className: 'dsh-mr-btn', disabled: refreshing,
@@ -783,7 +744,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
           writable
             ? h('button', {
               type: 'button', className: 'dsh-mr-btn',
-              onClick: () => { setEditor(formOfDraft()) },
+              onClick: () => { setEditorRequest({ mode: 'add' }) },
             }, t('mcpAdd'))
             : null)
         : visibleServers.length === 0
@@ -804,19 +765,18 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
             onToggle: next => { void toggle(server, next) },
             onProbe: () => { void probe(server) },
             onRestart: () => { void restart(server) },
-            onEdit: () => { setEditor(editorOf(server)) },
+            onEdit: () => { setEditorRequest({ mode: 'edit', view: server }) },
             onRemove: () => { setConfirm(server.name) },
           }))),
-    editor === null ? null : h(ServerDialog, {
-      key: `${editor.mode}:${editor.originalName ?? 'new'}`,
+    editorRequest === null ? null : h(ConnectorEditor, {
+      key: `${editorRequest.mode}:${editorRequest.view?.name ?? 'new'}`,
       t,
-      editor,
+      request: editorRequest,
+      remote,
       existingNames,
-      saving: editorSaving || importing,
-      onClose: () => { setEditor(null) },
-      onFormChange: next => setEditor(next),
-      onSave: save,
-      onImport: importJson,
+      refreshAll,
+      push,
+      onClose: () => { setEditorRequest(null) },
     }),
     confirmView === undefined ? null : h(ConfirmDialog, {
       title: t(confirmRestore ? 'mcpRestoreTitle' : 'mcpDeleteTitle', { name: confirmView.name }),
@@ -830,6 +790,84 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       onConfirm: () => { void remove(confirmView, confirmRestore) },
     }),
     shared === undefined ? h(ToastViewport, { toasts, onDismiss: dismiss, closeLabel: t('mcpCloseToast') }) : null)
+}
+
+/**
+ * The dialog owns its own form state so typing cannot re-render the server
+ * list. Its request is replaced only when the user opens a different editor,
+ * and a Host swap remounts the whole page above it.
+ */
+function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, onClose }) {
+  const [editor, setEditor] = useState(() => request.mode === 'add'
+    ? formOfDraft() : editorOf(request.view))
+  const [importing, setImporting] = useState(false)
+  const active = useRef(true)
+  const importLock = useRef(false)
+  const tRef = useRef(t)
+  const closeRef = useRef(onClose)
+  const refreshRef = useRef(refreshAll)
+  useEffect(() => () => { active.current = false }, [])
+  tRef.current = t
+  closeRef.current = onClose
+  refreshRef.current = refreshAll
+
+  const save = async payload => {
+    await callRemote(remote.mcpSaveServer, payload)
+    if (!active.current) return
+    closeRef.current()
+    push('ok', tRef.current('mcpSaved'))
+    await refreshRef.current()
+  }
+
+  /** Add every clean entry from the JSON tab, then re-read the overview once. */
+  const importJson = async parsed => {
+    if (parsed.error !== undefined || parsed.servers.length === 0
+      || parsed.servers.some(entry => entry.errors.length > 0)) {
+      return { ok: false, parsed }
+    }
+    if (importLock.current) return
+    importLock.current = true
+    setImporting(true)
+    let saved = 0
+    try {
+      for (const entry of parsed.servers) {
+        if (!active.current) return { ok: true, cancelled: true }
+        await callRemote(remote.mcpSaveServer, { name: entry.name, draft: entry.draft })
+        saved += 1
+      }
+      if (!active.current) return { ok: true, cancelled: true }
+      closeRef.current()
+      push('ok', tRef.current('mcpImported', { count: parsed.servers.length }))
+      await refreshRef.current()
+      return { ok: true }
+    } catch (error) {
+      if (!active.current) return { ok: true, cancelled: true }
+      const detail = error instanceof Error && error.message !== '' ? error.message : tRef.current('mcpSaveFailed')
+      if (saved > 0) {
+        // Earlier entries are already durable; keeping the dialog open would
+        // retry them and report false name conflicts.
+        closeRef.current()
+        push('error', `${tRef.current('mcpImportPartial', { count: saved })} ${detail}`)
+        await refreshRef.current()
+        return { ok: true, partial: true }
+      }
+      return { ok: false, parsed, hostError: detail }
+    } finally {
+      importLock.current = false
+      setImporting(false)
+    }
+  }
+
+  return h(ServerDialog, {
+    t,
+    editor,
+    existingNames,
+    saving: editor.saving === true || importing,
+    onClose,
+    onFormChange: setEditor,
+    onSave: save,
+    onImport: importJson,
+  })
 }
 
 function ServerCard({
@@ -1094,6 +1132,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
  * and the Cancel/Save footer; the save button submits this form by id.
  */
 function ServerEditor({ t, form, existingNames, onChange, onSave }) {
+  const submitLock = useRef(false)
   const update = (key, value) => onChange({ ...form, [key]: value, hostError: undefined })
   const errors = {}
   const draft = draftOfEditor(form, errors)
@@ -1127,12 +1166,13 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   const disabled = form.saving === true
   const submit = async event => {
     event.preventDefault()
-    if (form.saving === true) return
+    if (submitLock.current || form.saving === true) return
     if (Object.keys(errors).length > 0) {
       // Keep a suggested name visible even when another field still needs work.
       onChange({ ...form, name, hostError: t('mcpErrorFieldInvalid') })
       return
     }
+    submitLock.current = true
     onChange({ ...form, name, saving: true, hostError: undefined })
     try {
       await onSave({ name, originalName: form.originalName, draft })
@@ -1143,6 +1183,8 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
         saving: false,
         hostError: error instanceof Error && error.message !== '' ? error.message : t('mcpSaveFailed'),
       })
+    } finally {
+      submitLock.current = false
     }
   }
   const field = (key, labelKey, hint, options = {}) => {

@@ -367,6 +367,21 @@ test('hidden transport fields cannot block submission and are kept when switchin
   assert.ok(!('env' in draft))
 })
 
+test('duplicate save submissions share one write', async () => {
+  const remote = createRemote({ overview: serverOverview({ servers: [] }) })
+  const tree = await mount(remote)
+  await press(tree, '添加服务')
+  await act(async () => { inputById(tree, 'dsh-mcp-name').props.onChange({ target: { value: 'demo' } }) })
+  await act(async () => { inputById(tree, 'dsh-mcp-command').props.onChange({ target: { value: 'npx' } }) })
+  const form = tree.root.find(node => node.type === 'form')
+  await act(async () => {
+    form.props.onSubmit({ preventDefault() {} })
+    form.props.onSubmit({ preventDefault() {} })
+  })
+  await flush()
+  assert.equal(remote.calls.filter(call => call.op === 'save').length, 1)
+})
+
 test('server names label their switches and duplicate clicks share one update', async () => {
   const server = { ...serverOverview().servers[0], name: 'constructor' }
   const remote = createRemote({ overview: serverOverview({ servers: [server] }) })
@@ -433,6 +448,18 @@ test('a successful probe reports as a toast and restart re-reads the status', as
   assert.equal(remote.calls.some(call => call.op === 'restart'), true)
 })
 
+test('duplicate probe clicks share one connection test', async () => {
+  const remote = createRemote({ overview: serverOverview() })
+  const tree = await mount(remote)
+  const probe = buttonByText(tree, '测试连接')
+  await act(async () => {
+    probe.props.onClick()
+    probe.props.onClick()
+  })
+  await flush()
+  assert.equal(remote.calls.filter(call => call.op === 'probe').length, 1)
+})
+
 test('a failed probe shows its stage and message', async () => {
   const remote = createRemote({
     overview: serverOverview(),
@@ -460,6 +487,55 @@ const TWO_SERVER_JSON = JSON.stringify({
     filesystem: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'] },
     remote: { type: 'http', url: 'https://remote.invalid/mcp', headers: { Authorization: 'Bearer x' } },
   },
+})
+
+test('duplicate import clicks share one batch of writes', async () => {
+  const remote = createRemote({ overview: serverOverview({ servers: [] }) })
+  const tree = await mount(remote)
+  await press(tree, '添加服务')
+  await act(async () => { inputById(tree, 'dsh-mcp-mode-json').props.onChange() })
+  await act(async () => {
+    textareaById(tree, 'dsh-mcp-json-text').props.onChange({ target: { value: TWO_SERVER_JSON } })
+  })
+  await act(async () => {
+    const run = buttonByText(tree, '导入并添加')
+    run.props.onClick()
+    run.props.onClick()
+  })
+  await flush()
+  await flush()
+  assert.deepEqual(remote.calls.filter(call => call.op === 'save').map(call => call.request.name),
+    ['filesystem', 'remote'])
+})
+
+test('a Host replacement stops a multi-entry import after the write in flight', async () => {
+  const remote = createRemote({ overview: serverOverview({ servers: [] }) })
+  let finishFirst
+  remote.mcpSaveServer = async request => {
+    remote.calls.push({ op: 'save', request })
+    const reply = { ok: true, value: { name: request.name, entryId: 'mcp-manager' } }
+    if (finishFirst !== undefined) return reply
+    return new Promise(resolve => { finishFirst = () => resolve(reply) })
+  }
+  const tree = await mount(remote)
+  await press(tree, '添加服务')
+  await act(async () => { inputById(tree, 'dsh-mcp-mode-json').props.onChange() })
+  await act(async () => {
+    textareaById(tree, 'dsh-mcp-json-text').props.onChange({ target: { value: TWO_SERVER_JSON } })
+  })
+  await act(async () => { buttonByText(tree, '导入并添加').props.onClick() })
+  await flush()
+  assert.equal(remote.calls.filter(call => call.op === 'save').length, 1)
+
+  const replacement = createRemote({ overview: serverOverview({ servers: [] }) })
+  await act(async () => {
+    tree.update(h(McpSettingsPage, { remote: replacement, t: createTranslator(mcpSettingsZh) }))
+  })
+  await act(async () => { await finishFirst() })
+  await flush()
+  await flush()
+  assert.equal(remote.calls.filter(call => call.op === 'save').length, 1, 'the old import stops before its next write')
+  assert.equal(replacement.calls.filter(call => call.op === 'save').length, 0)
 })
 
 test('the JSON tab imports several servers through the normal save path', async () => {
