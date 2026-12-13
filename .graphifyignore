@@ -1,0 +1,3 @@
+﻿# Graphify's own outputs (graph.json / reports / query memory) are not corpus.
+# Without this, hook rebuilds re-ingest graphify-out/memory/*.md as source docs.
+graphify-out/
