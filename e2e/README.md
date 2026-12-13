@@ -2,7 +2,7 @@
 
 `e2e/smoke.mjs` 把此前“项目外的临时 Playwright 验证”沉淀成仓库内可重复运行的用例：在真实 Chromium 中加载一个正在运行的 DeepSeek Harness Web UI，验证合并后的插件 `dsh-chat-toolbox`（会话工具箱）里 PromptCraft 一侧的输入区按钮与设置深链。
 
-冒烟测试驱动的是本仓库同一个包里的 PromptCraft 界面——星光按钮、右键「配置提示词」菜单与 `prompt-enhancer` 设置分区。消息撤回、侧边栏活动栏、斜杠菜单中文说明与对话区中文化由 `tests/` 下的单元测试覆盖，不在浏览器用例里。
+冒烟测试驱动的是本仓库同一个包里的 PromptCraft 界面——星光按钮、右键「配置提示词」菜单与 `prompt-enhancer` 设置分区。消息撤回、斜杠菜单中文说明与对话区中文化由 `tests/` 下的单元测试覆盖，不在浏览器用例里。侧栏另有两个无需 DSH 实例的隔离布局测试，见下文「侧栏布局回归」。
 
 ## 覆盖范围
 
@@ -74,8 +74,22 @@ E2E_DSH_URL="http://127.0.0.1:64752/?token=..." npm run test:e2e
 - **找不到星光按钮**：确认装的是本仓库（`dsh-chat-toolbox`）而不是旧的 `@local/prompt-enhancer`，插件已启用，并且草稿里确实有可增强文字。
 - **找不到浏览器**：设置 `E2E_BROWSER`；Linux CI 镜像通常已带 `google-chrome`。
 
+## 侧栏布局回归
+
+这两个脚本同样使用内置 CDP 驱动临时 Chromium，但加载的是本仓库真实的活动栏样式与宿主侧栏结构复刻，不连接日常 profile、不需要登录或网络：
+
+```bash
+npm run test:e2e:sidebar-icons
+npm run test:e2e:sidebar-footer
+```
+
+- `sidebar-icon-stability.mjs` 在展开、收起、展开/收起中间帧及 snap 标记释放后，测量切换、新建会话、面板导航、Remote、账户和状态按钮的矩形、内边距、边框、颜色、透明度、变换、flex 与 SVG 尺寸；同时确认「取消固定」辅助按钮仍只在悬停时出现。
+- `sidebar-footer-spacing.mjs` 测量 Remote、更新状态和账户按钮之间的 4px 间距及重叠情况。
+
+它们是计算样式/几何回归，不替代对真实 DSH 页面的最终人工视觉检查。
+
 ## CI
 
 [`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) 在 **PR、main 推送、每日定时（02:00 Asia/Shanghai）与手动触发**时执行本测试：安装固定版本的 DSH CLI（`--ignore-scripts`，不依赖终端/原生模块）、在 `$RUNNER_TEMP` 下用隔离的 `DSH_HOME` 建 web profile、写入 [profile-patch.yml](profile-patch.yml)（跳过首次运行的账号登录与预览提示）、启动 `dsh web`、解析带 token 的 URL，然后运行 `node e2e/smoke.mjs`；失败时上传 `e2e/artifacts` 截图。
 
-该 job 目前是 **advisory**：它不属于 CI 的 required checks，红灯不会阻断合并。稳定观察一段时间后，可把 `smoke` job 加入分支保护的 required status checks。`npm run check` 仍会校验 `e2e/` 下两个文件的语法。
+该 job 目前是 **advisory**：它不属于 CI 的 required checks，红灯不会阻断合并。稳定观察一段时间后，可把 `smoke` job 加入分支保护的 required status checks。`npm run check` 会校验 `e2e/` 下脚本的语法；侧栏布局回归目前可按上面的命令本地运行。

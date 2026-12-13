@@ -10,15 +10,23 @@ import {
   DOCK_MENU_STYLES,
   DOCK_STATE_ATTR,
   DOCKED_VALUE,
+  DOCK_HOST_ATTR,
   FOOTER_SLOT,
   MENU_VALUE,
   SIDEBAR_ACTIVITY_BAR_STYLES,
+  STATUS_DOCK_ATTR,
+  STATUS_COUNT_VAR,
+  UPDATE_ACTIVE_ATTR,
+  UPDATE_ICON_ATTR,
+  desktopUpdateCopy,
+  desktopUpdateFaceOf,
   dockButtonOf,
   dockLabelOf,
   dockRowAlignment,
   dockVisible,
   footerOccupantOf,
   mountSidebarEntryDock,
+  settingsStatusButtons,
   zh,
 } from '../src/client.js'
 
@@ -178,7 +186,7 @@ function createForm(initial = {}) {
 }
 
 /** Sidebar body: a footer seat with one Remote entry and an account trigger row. */
-function installDocument({ footerLabels = ['Remote'] } = {}) {
+function installDocument({ footerLabels = ['Remote'], statusLabels = [], update = null, collapsed = false } = {}) {
   const previous = { document: globalThis.document, observer: globalThis.MutationObserver }
   const observers = []
   globalThis.MutationObserver = class {
@@ -199,20 +207,86 @@ function installDocument({ footerLabels = ['Remote'] } = {}) {
     button.appendChild(new FakeElement('svg'))
     return { occupant, button }
   })
-  const settingsArea = root.appendChild(new FakeElement('div', { class: 'settingsArea x1y2' }))
-  const triggerRow = settingsArea.appendChild(new FakeElement('div'))
+  const settingsArea = footArea.appendChild(new FakeElement('div', { class: 'settingsArea x1y2' }))
+  const settingsSlot = settingsArea.appendChild(new FakeElement('div', { 'data-slot': 'sidebar.settings' }))
+  const triggerRow = settingsSlot.appendChild(new FakeElement('div'))
   const trigger = triggerRow.appendChild(new FakeElement('button', { 'aria-haspopup': 'menu', 'aria-label': '账号', 'aria-expanded': 'true' }))
+  // DSH's settings trigger row also hosts transient status buttons: the desktop
+  // update indicator is one of them, with an icon span and a visible label span.
+  const status = statusLabels.map((label) => {
+    const button = triggerRow.appendChild(new FakeElement('button', { 'aria-label': label }))
+    if (label === '新版本') button.setAttribute('aria-disabled', 'false')
+    const wrapper = button.appendChild(new FakeElement('span'))
+    wrapper.appendChild(new FakeElement('svg'))
+    button.appendChild(new FakeElement('span')).text = label
+    return button
+  })
+  // The collapsed host unmounts the update pill and renders a non-interactive
+  // blue dot inside the expand toggle instead.
+  let toggle = null
+  let updateDot = null
+  if (collapsed) {
+    const logoRow = root.appendChild(new FakeElement('div'))
+    toggle = logoRow.appendChild(new FakeElement('button', { 'data-sidebar-toggle': '' }))
+    updateDot = toggle.appendChild(new FakeElement('span', { role: 'img', 'aria-label': '新版本：0.3.0-rc.1' }))
+  }
+  // Live settings-shell injected face, as read from the slot registration.
+  const updateState = { value: update, listeners: new Set(), opens: 0 }
+  const updateObservable = {
+    getSnapshot: () => updateState.value,
+    subscribe(fn) { updateState.listeners.add(fn); return () => updateState.listeners.delete(fn) },
+  }
+  const slots = {
+    entries(name) {
+      return name === 'sidebar.settings'
+        ? [{ inject: () => ({
+          openDesktopUpdate: () => { updateState.opens += 1 },
+          hooks: { desktopUpdate: updateObservable },
+        }) }]
+        : []
+    },
+    subscribe() { return () => {} },
+  }
   const handlers = new Map()
+  const collapse = () => {
+    for (const button of status) button.remove()
+    const logoRow = root.appendChild(new FakeElement('div'))
+    toggle = logoRow.appendChild(new FakeElement('button', { 'data-sidebar-toggle': '' }))
+    updateDot = toggle.appendChild(new FakeElement('span', { role: 'img', 'aria-label': '新版本：0.3.0-rc.1' }))
+    return updateDot
+  }
+  const expand = () => {
+    toggle?.parentElement?.remove()
+    updateDot = null
+    for (const button of status) {
+      button.isConnected = true
+      triggerRow.appendChild(button)
+    }
+  }
   globalThis.document = {
     body,
     head,
     documentElement: html,
+    querySelectorAll() { return [] },
     createElement: (tag) => new FakeElement(tag),
     addEventListener(type, fn) { handlers.set(type, fn) },
     removeEventListener(type, fn) { if (handlers.get(type) === fn) handlers.delete(type) },
   }
+  let lastHost = null
+  const dockHost = () => {
+    const found = body.querySelector(`[${DOCK_HOST_ATTR}]`)
+    if (found) lastHost = found
+    return lastHost
+  }
   return {
-    html, body, lane, occupants, trigger, handlers, observers,
+    html, body, lane, occupants, trigger, status, toggle, updateDot, slots, updateState, handlers, observers,
+    dockHost,
+    collapse,
+    expand,
+    setUpdate(view) {
+      updateState.value = view
+      for (const listener of [...updateState.listeners]) listener()
+    },
     restore() {
       if (previous.document === undefined) delete globalThis.document
       else globalThis.document = previous.document
@@ -444,6 +518,326 @@ test('dockRowAlignment derives the native icon/text offsets for injected rows', 
   assert.deepEqual(c.icon, {})
 })
 
+test('settingsStatusButtons finds only non-launcher buttons in the settings trigger row', () => {
+  const dom = installDocument({ statusLabels: ['新版本', '重连'] })
+  try {
+    assert.deepEqual(settingsStatusButtons(), dom.status)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('status buttons dock as icon-only nav buttons and are never pinnable', () => {
+  const dom = installDocument({ statusLabels: ['连接异常'] })
+  try {
+    const { form, writes } = createForm()
+    const registrations = []
+    let opened = 0
+    const contextMenus = {
+      register(options) { registrations.push(options); return () => {} },
+      open() { opened += 1 },
+    }
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator(), contextMenus })
+    const [source] = dom.status
+    assert.equal(source.getAttribute(STATUS_DOCK_ATTR), '', 'the pill is marked as docked status')
+    const icons = dom.dockHost().querySelectorAll(`button[${STATUS_DOCK_ATTR}]`)
+    assert.equal(icons.length, 1, 'one nav icon stands in for the pill')
+    const icon = icons[0]
+    assert.equal(icon.getAttribute('aria-label'), '连接异常')
+    assert.equal(icon.querySelector('svg')?.tagName.toUpperCase(), 'SVG', 'the icon mirrors the pill glyph')
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '2', 'status icons share the lane offset with docked launchers')
+
+    // The icon runs the source button: DSH still owns the action.
+    const clicks = []
+    source.addEventListener('click', () => clicks.push(1))
+    icon.fire('click', {})
+    assert.deepEqual(clicks, [1])
+
+    // Status is not a launcher: no pin menu, no config write, no account-menu row.
+    assert.deepEqual(registrations.map(options => options.target), [DOCK_MENU_KIND])
+    dom.handlers.get('contextmenu')(contextMenuEvent(icon))
+    assert.equal(opened, 0, 'right-click does not open a pin menu')
+    assert.deepEqual(writes, [], 'nothing is written to panelPins')
+
+    dispose()
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), false, 'the source pill is restored on dispose')
+    assert.equal(dom.dockHost()?.querySelectorAll(`button[${STATUS_DOCK_ATTR}]`).length ?? 0, 0)
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], undefined)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('generic status icons follow a changing label and leave with the button', async () => {
+  const dom = installDocument({ statusLabels: ['连接异常'] })
+  try {
+    const { form } = createForm()
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator() })
+    const [source] = dom.status
+    const icon = dom.dockHost().querySelector(`button[${STATUS_DOCK_ATTR}]`)
+
+    source.setAttribute('aria-label', '正在重连')
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(icon.getAttribute('aria-label'), '正在重连', 'the nav icon tracks the status label')
+
+    source.remove()
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(icon.isConnected, false, 'the nav icon leaves when the status button does')
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '1')
+    dispose()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('a profile with no footer actions still gets a status lane', () => {
+  const dom = installDocument({ footerLabels: [], statusLabels: ['重试'] })
+  try {
+    const { form } = createForm()
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator() })
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '1')
+    const host = dom.dockHost()
+    assert.ok(host, 'a body-level host is created even without footer actions')
+    assert.equal(host.querySelector(`button[${STATUS_DOCK_ATTR}]`)?.getAttribute('aria-label'), '重试')
+    dispose()
+    assert.equal(host.isConnected, false, 'the host is removed on dispose')
+  } finally {
+    dom.restore()
+  }
+})
+
+test('desktop update state drives one icon in expanded and collapsed states', () => {
+  const view = { failed: false, opening: false, presentation: { phase: 'available', version: '0.3.0-rc.1' } }
+  const dom = installDocument({ statusLabels: ['新版本'], update: view, collapsed: true })
+  try {
+    const { form, writes } = createForm()
+    const settingsT = (key, params) => {
+      const dict = {
+        'desktop.update.available': '新版本',
+        'desktop.update.versionDetail': '新版本：{version}',
+        'desktop.update.progress': '{percent}%',
+        'desktop.update.downloadDetail': '正在下载更新：{percent}%\n目标版本：{version}',
+        'desktop.update.retry': '重试更新',
+        'desktop.update.checking': '正在检查更新…',
+      }
+      let text = dict[key] ?? key
+      for (const [name, value] of Object.entries(params ?? {})) text = text.replaceAll(`{${name}}`, String(value))
+      return text
+    }
+    const dispose = mountSidebarEntryDock({
+      form, t: createTranslator(), settingsT, slots: dom.slots,
+    })
+    // Collapsed: the original pill is gone in the real host; our controller
+    // still paints the update icon from the settings face.
+    const icon = dom.dockHost().querySelector(`button[${UPDATE_ICON_ATTR}]`)
+    assert.ok(icon, 'the update icon exists without the expanded pill')
+    assert.equal(icon.getAttribute('aria-label'), '新版本')
+    assert.equal(icon.title, '新版本：0.3.0-rc.1', 'the version detail stays on the update icon')
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '2', 'Remote + update share the same lane offset')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), true, 'the document flag hides the blue dot from the first frame')
+    assert.equal(writes.length, 0, 'update status never touches panelPins')
+
+    // Click runs DSH's own openDesktopUpdate action.
+    icon.fire('click', {})
+    assert.equal(dom.updateState.opens, 1)
+
+    // Phase changes flow through the observable: 新版本 → 下载中 → 重试.
+    dom.setUpdate({ failed: false, opening: false, presentation: { phase: 'downloading', percent: 42, version: '0.3.0-rc.1' } })
+    assert.equal(icon.getAttribute('aria-label'), '42%')
+    assert.match(icon.title, /42%/)
+    assert.equal(icon.getAttribute('data-update-spinning'), 'false', 'download progress is not a spinner')
+    dom.setUpdate({ failed: false, opening: false, presentation: { phase: 'checking' } })
+    assert.equal(icon.getAttribute('aria-label'), '正在检查更新…')
+    assert.equal(icon.getAttribute('data-update-spinning'), 'true')
+    const checkingGlyph = icon.querySelector('svg')
+    dom.setUpdate({ failed: false, opening: true, presentation: { phase: 'checking' } })
+    assert.equal(icon.querySelector('svg'), checkingGlyph,
+      'an opening/disabled snapshot must not recreate or restart the spinner glyph')
+    dom.setUpdate({ failed: true, opening: false })
+    assert.equal(icon.getAttribute('aria-label'), '重试更新')
+
+    // Idle removes the icon and its reserved slot without a second marker.
+    dom.setUpdate({ failed: false, opening: false, presentation: { phase: 'idle' } })
+    assert.equal(icon.style.props.display, 'none')
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '1')
+
+    dispose()
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), false, 'the native update visuals are restored on dispose')
+  } finally {
+    dom.restore()
+  }
+})
+
+test('an idle-to-available update snapshot creates the single icon before hiding native UI', () => {
+  const available = { failed: false, opening: false, presentation: { phase: 'available', version: '1.2.3' } }
+  const dom = installDocument({ statusLabels: ['新版本'], update: { failed: false, presentation: { phase: 'idle' } } })
+  try {
+    const { form } = createForm()
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator(), slots: dom.slots })
+    assert.equal(dom.dockHost()?.querySelectorAll(`button[${UPDATE_ICON_ATTR}]`).length ?? 0, 0,
+      'idle creates no reserved icon')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), false,
+      'native update UI is not suppressed while idle')
+    assert.equal(dom.status[0].hasAttribute(STATUS_DOCK_ATTR), false)
+    assert.equal(dom.html.style.props[STATUS_COUNT_VAR], '0')
+
+    // The observable notification itself, with no DOM mutation/rescan delay.
+    dom.setUpdate(available)
+    const icons = dom.dockHost().querySelectorAll(`button[${UPDATE_ICON_ATTR}]`)
+    assert.equal(icons.length, 1, 'the same synchronous callback creates the icon')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), true)
+    assert.equal(dom.status[0].hasAttribute(STATUS_DOCK_ATTR), true, 'the native pill is hidden')
+    assert.equal(dom.html.style.props[STATUS_COUNT_VAR], '1')
+
+    dom.setUpdate({ failed: false, presentation: { phase: 'idle' } })
+    assert.equal(icons[0].style.props.display, 'none')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), false,
+      'idle restores the native entry instead of hiding it forever')
+    assert.equal(dom.status[0].hasAttribute(STATUS_DOCK_ATTR), false)
+    assert.equal(dom.html.style.props[STATUS_COUNT_VAR], '0')
+
+    dom.setUpdate(available)
+    assert.equal(dom.dockHost().querySelectorAll(`button[${UPDATE_ICON_ATTR}]`).length, 1,
+      're-availability reuses/reveals exactly one icon')
+    dispose()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('desktopUpdateCopy follows DSH phases and stays hidden when idle', () => {
+  const zh = (key, params) => {
+    const dict = {
+      'desktop.update.available': '新版本',
+      'desktop.update.progress': '{percent}%',
+      'desktop.update.retry': '重试更新',
+      'desktop.update.checking': '正在检查更新…',
+      'desktop.update.versionDetail': '{label}：{version}',
+    }
+    return (dict[key] ?? key).replace(/\{(\w+)\}/g, (m, name) => String(params?.[name] ?? m))
+  }
+  assert.equal(desktopUpdateCopy({ failed: false, presentation: { phase: 'idle' } }, zh), null)
+  assert.equal(desktopUpdateCopy({ failed: false }, zh), null)
+  const available = desktopUpdateCopy({ failed: false, presentation: { phase: 'available', version: '1.2.3' } }, zh)
+  assert.equal(available.label, '新版本')
+  assert.equal(available.detail, '新版本：1.2.3')
+  assert.equal(available.disabled, false)
+  const checking = desktopUpdateCopy({ failed: false, presentation: { phase: 'checking' } }, zh)
+  assert.equal(checking.busy, true)
+  assert.equal(checking.disabled, true)
+  const downloading = desktopUpdateCopy({ failed: false, presentation: { phase: 'downloading', percent: 12 } }, zh)
+  assert.equal(downloading.label, '12%')
+  assert.equal(downloading.disabled, false, 'downloads keep their click enabled')
+  const failed = desktopUpdateCopy({ failed: true }, zh)
+  assert.equal(failed.label, '重试更新')
+})
+
+test('desktopUpdateFaceOf reads the settings slot injected action and observable', () => {
+  const observable = { getSnapshot: () => ({ failed: false }) }
+  const open = () => {}
+  const face = desktopUpdateFaceOf({
+    entries: name => name === 'sidebar.settings'
+      ? [{ inject: () => ({ openDesktopUpdate: open, hooks: { desktopUpdate: observable } }) }]
+      : [],
+  })
+  assert.equal(face.open, open)
+  assert.equal(face.update, observable)
+  assert.equal(desktopUpdateFaceOf(null), null)
+  assert.equal(desktopUpdateFaceOf({ entries: () => { throw new Error('gone') } }), null)
+})
+
+test('disabling the activity bar suspends every dock marker and restores on re-enable', async () => {
+  const dom = installDocument({ statusLabels: ['连接异常'] })
+  try {
+    const { form } = createForm()
+    let enabled = true
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator(), active: () => enabled })
+    const [source] = dom.status
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), true)
+    enabled = false
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), false, 'the host pill is visible again')
+    assert.equal(dom.dockHost()?.querySelectorAll(`button[${STATUS_DOCK_ATTR}]`).length ?? 0, 0)
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], undefined)
+    enabled = true
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), true, 're-enabling restores the docked icon')
+    dispose()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('the update icon survives an expanded to collapsed transition exactly once', async () => {
+  const view = { failed: false, opening: false, presentation: { phase: 'available', version: '0.3.0-rc.1' } }
+  const dom = installDocument({ statusLabels: ['新版本'], update: view })
+  try {
+    const { form } = createForm()
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator(), slots: dom.slots })
+    const countIcons = () => dom.dockHost().querySelectorAll(`button[${UPDATE_ICON_ATTR}]`).length
+    assert.equal(countIcons(), 1, 'expanded: one update icon')
+
+    // Collapse: DSH unmounts the pill and mounts the toggle badge instead.
+    const dot = dom.collapse()
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(countIcons(), 1, 'collapsed: the same single icon remains')
+    assert.equal(dom.status[0].hasAttribute(STATUS_DOCK_ATTR), true,
+      'the detached pill keeps its hide marker until a real remount; cleanup is idempotent')
+    assert.equal(dot.hasAttribute(STATUS_DOCK_ATTR), false, 'the dot itself is untouched')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), true,
+      'the document-level rule hides the replacement dot from its first frame')
+    assert.equal(dom.html.style.props[DOCK_COUNT_VAR], '2')
+
+    // Expand again: the pill remounts and is hidden, with no duplicate icon.
+    const pill = dom.status[0]
+    dom.expand()
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(countIcons(), 1, 'expanded again: still one update icon')
+    assert.equal(pill.hasAttribute(STATUS_DOCK_ATTR), true)
+    dispose()
+  } finally {
+    dom.restore()
+  }
+})
+
+test('update icon survives React replacing the entire footer subtree on collapse', async () => {
+  const view = { failed: false, opening: false, presentation: { phase: 'available', version: '0.3.0-rc.1' } }
+  const dom = installDocument({ statusLabels: ['新版本'], update: view })
+  try {
+    const { form } = createForm()
+    const dispose = mountSidebarEntryDock({ form, t: createTranslator(), slots: dom.slots })
+    const host = dom.dockHost()
+    const icon = host.querySelector(`button[${UPDATE_ICON_ATTR}]`)
+    assert.ok(icon, 'expanded update icon lives in the body host')
+
+    // React unmounts footArea and mounts the collapsed rail's own footer.
+    // The body host is not part of that subtree, so the same node survives.
+    const oldFoot = dom.trigger.parentElement.parentElement
+    oldFoot.remove()
+    dom.collapse()
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+
+    assert.equal(dom.dockHost(), host, 'the host was not recreated')
+    assert.equal(host.querySelector(`button[${UPDATE_ICON_ATTR}]`), icon, 'the exact icon node survived')
+    assert.equal(dom.html.hasAttribute(UPDATE_ACTIVE_ATTR), true, 'native blue dot stays suppressed')
+
+    dom.expand()
+    dom.observers[0].callback([])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(host.querySelectorAll(`button[${UPDATE_ICON_ATTR}]`).length, 1, 'no duplicate after re-expand')
+    dispose()
+  } finally {
+    dom.restore()
+  }
+})
+
 test('DOCK_MENU_STYLES explicitly left-aligns the injected row and label', () => {
   const css = DOCK_MENU_STYLES
   assert.match(css, /\[data-chat-toolbox-dock-menu-row\]\s*\{[^}]*text-align:\s*start;[^}]*justify-content:\s*flex-start;/s)
@@ -462,11 +856,28 @@ test('DOCK_MENU_STYLES hides the pin glyph until the row is hovered', () => {
 
 test('SIDEBAR_ACTIVITY_BAR_STYLES pins the footer lane above the avatar with icon-only occupants', () => {
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*52px;[^}]*width:\s*40px;/s)
+  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*calc\(52px \+ var\(--dsh-mr-status-count, 0\) \* 40px\);[^}]*width:\s*40px;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state='menu'\]\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\s*\{\s*display:\s*flex;\s*flex-direction:\s*row;\s*flex-wrap:\s*nowrap;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
+  // Remote's own .isWide root stays 42px after its button is flattened to
+  // 36px; it must be flattened too or the icon spacing above the update
+  // button is 6px larger than the gap below it.
+  assert.match(css, /\[data-slot='sidebar\.footer\.action'\] > \.dshRemoteSidebarEntry,[\s\S]*?\.dshRemoteSidebarEntry\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*margin:\s*0;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] button > span:not\(:first-child\),[\s\S]*?\.dshRemoteSidebarLabel,[\s\S]*?\.dshRemoteExitLink\s*\{\s*display:\s*none;/s)
   assert.match(css, /inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
   assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*?display:\s*flex;\s*\}/s)
+})
+
+test('SIDEBAR_ACTIVITY_BAR_STYLES hides the status pill and paints an icon-only nav button', () => {
+  const css = SIDEBAR_ACTIVITY_BAR_STYLES
+  assert.match(css, /\[data-chat-toolbox-update-active\][^{]*button\[aria-disabled\][^{]*\{\s*display:\s*none\s*!important;/s)
+  // Generic cloned status sources stay hidden in the settings row.
+  assert.match(css, /button\[data-chat-toolbox-status-dock\]\s*\{\s*display:\s*none\s*!important;/s)
+  // The suppression is a document-level attribute rule, so nodes React mounts
+  // during the collapse/expand commit are hidden before their first paint.
+  assert.match(css, /html\[data-chat-toolbox-update-active\][^{]*\[data-sidebar-toggle\][^{]*\[role='img'\][^{]*\{\s*display:\s*none\s*!important;/s)
+  assert.match(css, /body > \[data-chat-toolbox-dock-host\]\s*\{[^}]*position:\s*fixed;[^}]*flex-direction:\s*column;[^}]*left:\s*5px;[^}]*bottom:\s*52px;/s)
+  assert.match(css, /body > \[data-chat-toolbox-dock-host\] > button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
+  assert.match(css, /\[data-chat-toolbox-status-dock\]\s*:\s*hover:not\(:disabled\)/s)
 })

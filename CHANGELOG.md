@@ -5,6 +5,18 @@
 ### Added
 
 - **Rule-button visibility switch.** PromptCraft can hide the rule-switch badge beside the composer enhance button and show it again. Hiding leaves the active rule, rule-picker shortcut, and enhance-button context menu unchanged; restoring the badge keeps its existing click-to-switch behavior.
+- Status buttons beside the account launcher — DSH's desktop-update indicator (`新版本 / 下载中 … / 重试`) and any future sibling — now dock into the sidebar's icon column with the same icon-only look as the `Remote` footer launcher. They are matched by structure rather than by label, run the original button on click, and are deliberately never pinnable: no `取消固定` context-menu item, no account-menu row, and no `panelPins` entry.
+
+### Fixed
+
+- The account launcher no longer leaks the wide-mode account label (`A.`) out of the 36px icon button. Multi-selector account rules now decorate every variant, so `aria-haspopup="menu"` actually gets the label-hiding rule; the launcher wrapper is pinned to a centred 36px box in both sidebar states. The avatar, menu click and portalled Settings popup stay intact.
+- Sidebar icon buttons now keep one 36px box, 18px glyph, primary ink and interaction treatment in expanded, collapsed and transition frames. The activity-bar rules override the host's wide 28px/secondary-ink and rail 36px/primary-ink split, freeze parent fades/slides during a discrete toggle, and preserve account centring, the default dialog settings trigger, open-menu and disabled states. Remote's secondary exit button stays hidden rather than being revived by the primary-button rule. Regression coverage includes a real-browser computed-style matrix and the existing footer-spacing test.
+- Update status changes now create or reveal the dock icon in the same synchronous notification that hides the native pill. Returning to idle restores the native update presentation and releases its reserved footer slot instead of leaving the source hidden.
+- The update entry no longer flashes and disappears while the sidebar expands or collapses. Status icons now live in a stable body-level host outside React's sidebar footer subtree, so toggle-time unmounts cannot remove them; the native pill and collapsed blue dot are hidden by a document-level CSS flag from the first frame, preventing the one-frame blue-dot flash and duplicate indicators.
+- The sidebar divider is now one opaque 1px rule at 45px — the last pixel inside the 46px band — in both states (previously a 0.5px subpixel border plus a second rail border at a different position). Painting at 46px put the line under the centre column's composer/status-bar surfaces, which covered its bottom half after collapse; moving it inside the rail keeps the line continuous from top to bottom and visually sharp.
+- The desktop-update entry stays in the activity bar when the sidebar is collapsed. The dock reads the settings shell's live update observable and action from its slot registration, keeps one icon and the same phase labels/tooltips in both states, and suppresses the duplicate dot.
+- The collapsed Windows rail uses the same 46px width and icon centre as the expanded activity bar (previously 56px with a 10px inset), so toggling the sidebar no longer shifts the navigation or the canvas.
+- Turning the activity-bar feature off now also removes docked status icons and restores the host pills; re-enabling brings the dock back without duplicates.
 
 ## 4.2.0 (2026-12-12)
 

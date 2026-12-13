@@ -7,7 +7,7 @@ import { ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT, ACTIVITY_NAV_SELECTOR_EXPORT, SIDE
 
 /**
  * The frame animates its grid tracks on a sidebar toggle, but paints the centre
- * column above the rail. Until the first track reaches the rail's 56px, the
+ * column above the rail. Until the first track reaches the rail's 46px, the
  * centre's white edge sweeps across the navigation instead of the sidebar
  * covering it. Mark only the commits that change `data-sidebar-collapsed`, so
  * that one swap applies without the track/root-width transition; unrelated
@@ -92,6 +92,9 @@ export function mountActivityBarTitles() {
     if (!target || typeof target.closest !== 'function') return
     const button = target.closest(ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT)
     if (!button) return
+    // The docked update icon owns a richer, phase-specific tooltip
+    // (e.g. "新版本：0.3.0-rc.1"); never overwrite it with the short label.
+    if (button.hasAttribute?.('data-chat-toolbox-update-icon')) return
     const label = button.getAttribute('aria-label')
     if (!label || button.getAttribute('title') === label) return
     button.setAttribute('title', label)

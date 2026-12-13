@@ -31,14 +31,23 @@ import {
   DOCK_MENU_STYLES,
   DOCK_STATE_ATTR,
   DOCKED_VALUE,
+  DOCK_HOST_ATTR,
   FOOTER_SLOT,
   MENU_VALUE,
+  STATUS_COUNT_VAR,
+  STATUS_DOCK_ATTR,
+  UPDATE_ACTIVE_ATTR,
+  UPDATE_ICON_ATTR,
+  desktopUpdateCopy,
+  desktopUpdateFaceOf,
   dockButtonOf,
   dockLabelOf,
   dockRowAlignment,
   dockVisible,
   footerOccupantOf,
   mountSidebarEntryDock,
+  setUpdatePresentationActive,
+  settingsStatusButtons,
 } from './client/sidebar-entry.js'
 import {
   WORKSPACE_MENU_ICON_KEY,
@@ -133,14 +142,23 @@ export {
   DOCK_MENU_STYLES,
   DOCK_STATE_ATTR,
   DOCKED_VALUE,
+  DOCK_HOST_ATTR,
   FOOTER_SLOT,
   MENU_VALUE,
+  STATUS_COUNT_VAR,
+  STATUS_DOCK_ATTR,
+  UPDATE_ACTIVE_ATTR,
+  UPDATE_ICON_ATTR,
+  desktopUpdateCopy,
+  desktopUpdateFaceOf,
   dockButtonOf,
   dockLabelOf,
   dockRowAlignment,
   dockVisible,
   footerOccupantOf,
   mountSidebarEntryDock,
+  setUpdatePresentationActive,
+  settingsStatusButtons,
 }
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
@@ -334,7 +352,9 @@ export async function apply(ctx) {
       // Optional VS Code-style sidebar activity bar, driven by the Host's
       // `sidebarActivityBar` config through the uiOptions Remote endpoint.
       let barDisposers = []
+      let activityBarEnabled = true
       const applyActivityBar = (enabled) => {
+        activityBarEnabled = enabled !== false
         for (const dispose of barDisposers.splice(0)) {
           try { dispose() } catch { /* ignore dispose errors */ }
         }
@@ -548,6 +568,9 @@ export async function apply(ctx) {
           settingsCtx.effect(() => mountSidebarEntryDock({
             form,
             t: child.locale.bind(NS),
+            settingsT: child.locale.bind('settings'),
+            slots: child.slots,
+            active: () => activityBarEnabled,
             contextMenus: menuCtx.contextMenus,
           }), 'chat-toolbox: sidebar entry dock')
         })

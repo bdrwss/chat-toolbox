@@ -38,8 +38,87 @@ export const MENU_VALUE = 'menu'
 /** Root CSS variable carrying the docked-entry count, so neighbouring pinned
     stacks (session import, DS Bot's return action) shift above the column. */
 export const DOCK_COUNT_VAR = '--dsh-mr-dock-count'
+/** Number of status icons in the stable body-level host. The React-owned
+    footer lane is shifted up by this many 40px slots so the two stacks do not
+    overlap; `DOCK_COUNT_VAR` remains the total used by neighbouring stacks. */
+export const STATUS_COUNT_VAR = '--dsh-mr-status-count'
+/**
+ * Transient status buttons in the settings row (DSH's DesktopUpdateIndicator
+ * 「新版本」 / 「下载中 …」 / 「重试」, the connection indicator, …) dock into
+ * the same icon column as footer launchers, but are never pinnable: they are
+ * status, not launchers, so they get no context-menu item, no account-menu row
+ * and no `panelPins` entry. The attribute marks both the source button (hidden)
+ * and the icon we paint in its place.
+ */
+export const STATUS_DOCK_ATTR = 'data-chat-toolbox-status-dock'
+/** Lane we create when a profile has no `sidebar.footer.action` occupant at all. */
+export const STATUS_LANE_ATTR = 'data-chat-toolbox-status-lane'
 /** Marks an account-menu popup this module already injected items into. */
 const DOCK_MENU_ATTR = 'data-chat-toolbox-dock-menu'
+/**
+ * React-independent host for docked status/update icons. It is appended to
+ * `document.body` (not into a slot container), so sidebar collapse/expand
+ * re-renders cannot remove its children; fixed positioning keeps it aligned
+ * with the activity bar in both states without taking part in sidebar layout.
+ */
+export const DOCK_HOST_ATTR = 'data-chat-toolbox-dock-host'
+/** Set on <html> while an update entry is live; hides the collapsed blue dot
+    from the very first frame after React mounts it (no per-node scan delay). */
+export const UPDATE_ACTIVE_ATTR = 'data-chat-toolbox-update-active'
+/** Marks the dock icon driven by the settings shell's desktop-update face. */
+export const UPDATE_ICON_ATTR = 'data-chat-toolbox-update-icon'
+/**
+ * Structural signature of DSH's DesktopUpdateIndicator: a 14px glyph span
+ * followed by the phase label, in the settings trigger row. Connection
+ * indicators render a dot without a button, so among the row's buttons this
+ * shape is unique. It deliberately does not match the label text.
+ */
+function isDesktopUpdateButton(node) {
+  if (!isElement(node) || typeof node.querySelector !== 'function') return false
+  // DSH always writes aria-disabled ("true" or "false") on this control;
+  // ordinary status/launcher buttons do not.
+  if (!node.hasAttribute?.('aria-disabled')) return false
+  const spans = node.children ?? []
+  if (spans.length < 2) return false
+  const [glyph, label] = spans
+  return glyph?.tagName === 'SPAN'
+    && typeof glyph.querySelector === 'function' && glyph.querySelector('svg') !== null
+    && label?.tagName === 'SPAN'
+}
+
+/** Update phases that mean an action is running and the icon must not re-open. */
+const UPDATE_BUSY_PHASES = new Set(['checking', 'downloading', 'verifying', 'installing'])
+/** English fallback copy; the active DSH `settings` dictionary normally wins. */
+const UPDATE_FALLBACK_LABELS = {
+  checking: 'Checking for updates…',
+  available: 'New version',
+  downloading: '{percent}%',
+  verifying: 'Verifying update…',
+  installing: 'Preparing to restart…',
+  ready: 'Install and restart',
+  error: 'Retry update',
+  failed: 'Retry update',
+  unavailable: 'Update unavailable',
+}
+const UPDATE_VERSION_DETAIL = '{label}: {version}'
+const UPDATE_DOWNLOAD_DETAIL = 'Downloading update: {percent}%\nTarget version: {version}'
+/** Failure-specific tooltip copy, keyed like DSH's DesktopUpdateIndicator. */
+const UPDATE_FAILURE_KEYS = {
+  configuration: 'desktop.update.configurationFailed',
+  check: 'desktop.update.checkFailed',
+  'check-network': 'desktop.update.checkNetworkFailed',
+  download: 'desktop.update.downloadFailed',
+  'download-space': 'desktop.update.downloadSpaceFailed',
+  'download-permission': 'desktop.update.downloadPermissionFailed',
+  'download-busy': 'desktop.update.downloadBusyFailed',
+  'download-network': 'desktop.update.downloadNetworkFailed',
+  install: 'desktop.update.installFailed',
+  'install-network': 'desktop.update.installNetworkFailed',
+  'stop-failed': 'desktop.update.stopFailed',
+  'tasks-changed': 'desktop.update.tasksChanged',
+  'tasks-unavailable': 'desktop.update.tasksUnavailable',
+  'fullscreen-timeout': 'desktop.update.fullscreenTimeout',
+}
 /** Marker on one injected menu row (an unpinned footer entry). */
 export const DOCK_MENU_ROW_ATTR = 'data-chat-toolbox-dock-menu-row'
 /** Class of the row's label span. */
@@ -189,6 +268,181 @@ export function dockVisible(label, pins) {
 }
 
 /**
+ * The status buttons DSH renders beside the account launcher. The settings
+ * occupant wraps a trigger row (`[data-slot='sidebar.settings'] > div`) holding
+ * the launcher, the connection indicator and — when an update is available —
+ * DesktopUpdateIndicator's pill. Only non-launcher buttons qualify: a launcher
+ * carries `aria-haspopup`, and DS Bot's shell uses `.bt-settings-trigger`.
+ * Matching by structure rather than by label keeps future status buttons in
+ * the same treatment without hard-coding 「新版本」 or any update phase copy.
+ *
+ * @returns The status buttons in document order.
+ */
+export function settingsStatusButtons() {
+  if (typeof document === 'undefined' || typeof document.body?.querySelectorAll !== 'function') return []
+  const slots = [...document.body.querySelectorAll(`[data-slot='sidebar.settings']`)]
+  const found = []
+  for (const slot of slots) {
+    const row = [...(slot.children ?? [])].find(child => isElement(child) && child.tagName === 'DIV')
+    if (!row || typeof row.querySelectorAll !== 'function') continue
+    for (const button of row.querySelectorAll('button')) {
+      if (!isElement(button)) continue
+      const popup = button.getAttribute?.('aria-haspopup')
+      if (popup === 'dialog' || popup === 'menu') continue
+      if (typeof button.classList?.contains === 'function' && button.classList.contains('bt-settings-trigger')) continue
+      const label = button.getAttribute?.('aria-label') || button.getAttribute?.('title') || (button.textContent ?? '').trim()
+      if (label === '') continue
+      found.push(button)
+    }
+  }
+  return found
+}
+
+/** Cache the resolved face per slot entry: `inject()` is a factory and the
+    settings shell ignores positional args, so re-running it on every DOM
+    mutation would only allocate throwaway closures. */
+const updateFaceCache = new WeakMap()
+
+/**
+ * Read the settings shell's injected face from its slot registration. DSH
+ * publishes `openDesktopUpdate` plus a `hooks.desktopUpdate` observable there
+ * (the renderer binds `hooks` into the `useDesktopUpdate` prop), so the dock can
+ * drive the update entry without importing React or reaching into a private
+ * store. `entry.inject` is the raw factory; the root-scoped shell ignores the
+ * positional store/session arguments.
+ *
+ * @param slots - Client slot registry (`ctx.slots`), optional.
+ * @returns {{open: Function, update: object}|null}
+ */
+export function desktopUpdateFaceOf(slots) {
+  if (!slots || typeof slots.entries !== 'function') return null
+  let entries = []
+  try { entries = slots.entries('sidebar.settings') ?? [] } catch { return null }
+  for (const entry of entries) {
+    if (!entry || typeof entry.inject !== 'function') continue
+    const cached = updateFaceCache.get(entry)
+    if (cached) return cached
+    let face
+    try { face = entry.inject() } catch { continue }
+    // Raw registration face: `hooks.desktopUpdate`; a bound/test face may
+    // expose the observable directly.
+    const update = face?.desktopUpdate ?? face?.hooks?.desktopUpdate
+    if (face && typeof face.openDesktopUpdate === 'function') {
+      const resolved = { open: face.openDesktopUpdate, update }
+      updateFaceCache.set(entry, resolved)
+      return resolved
+    }
+  }
+  return null
+}
+
+/**
+ * Localized label + detail for one desktop-update snapshot, mirroring DSH's
+ * own `updateCopy`: the visible label follows the phase and the detail carries
+ * the target version / download percentage for the tooltip.
+ *
+ * @param view - `DesktopUpdateView` from the settings injected face.
+ * @param t - DSH locale translator bound to the `settings` namespace.
+ * @returns {{label: string, detail: string, busy: boolean, available: boolean}|null}
+ */
+export function desktopUpdateCopy(view, t) {
+  const state = view && typeof view === 'object' ? view : {}
+  const presentation = state.presentation
+  const failed = state.failed === true
+  const phase = presentation?.phase
+  const configurationError = presentation?.configurationError
+  if (!failed && (presentation === undefined
+    || (phase === 'idle' && configurationError === undefined))) return null
+  const translate = (key, params, fallback) => {
+    if (typeof t === 'function') {
+      try {
+        const text = t(key, params)
+        if (typeof text === 'string' && text !== key) return text
+      } catch { /* fall through to English copy */ }
+    }
+    return String(fallback ?? key).replaceAll(/\{(\w+)\}/g, (match, name) =>
+      (params && name in params) ? String(params[name]) : match)
+  }
+  const failedState = failed || phase === 'error'
+  const phaseKeys = {
+    checking: 'desktop.update.checking',
+    available: 'desktop.update.available',
+    downloading: 'desktop.update.progress',
+    verifying: 'desktop.update.verifying',
+    installing: 'desktop.update.installing',
+    ready: 'desktop.update.ready',
+  }
+  const key = failedState
+    ? 'desktop.update.retry'
+    : configurationError !== undefined
+      ? 'desktop.channel.unavailable'
+      : phaseKeys[phase]
+  if (!key) return null
+  const label = translate(
+    key,
+    { percent: presentation?.percent ?? 0 },
+    failedState
+      ? UPDATE_FALLBACK_LABELS.failed
+      : configurationError !== undefined
+        ? UPDATE_FALLBACK_LABELS.unavailable
+        : UPDATE_FALLBACK_LABELS[phase],
+  )
+  let detail = label
+  if (failed) {
+    // The desktop bridge itself failed: DSH shows the same retry copy.
+    detail = label
+  } else if (phase === 'error') {
+    const failure = presentation?.failure ?? 'install'
+    const failureKey = UPDATE_FAILURE_KEYS[failure]
+    if (failureKey) detail = translate(failureKey, undefined, label)
+  } else if (configurationError !== undefined) {
+    const configKeys = {
+      read: 'desktop.update.configuration.read',
+      format: 'desktop.update.configuration.format',
+      channel: 'desktop.update.configuration.channel',
+      cleanup: 'desktop.update.configuration.cleanup',
+    }
+    const configKey = configKeys[configurationError] ?? 'desktop.update.configurationFailed'
+    detail = translate(configKey, undefined, label)
+  } else if (phase === 'checking' || phase === 'verifying' || phase === 'installing') {
+    detail = presentation?.version ?? label
+  } else if (phase === 'downloading' && presentation?.version !== undefined) {
+    detail = translate('desktop.update.downloadDetail', {
+      percent: presentation?.percent ?? 0,
+      version: presentation.version,
+    }, UPDATE_DOWNLOAD_DETAIL)
+  } else if (presentation.version !== undefined) {
+    detail = translate('desktop.update.versionDetail', { label, version: presentation.version }, UPDATE_VERSION_DETAIL)
+  }
+  const busy = state.opening === true
+    || (configurationError === undefined && UPDATE_BUSY_PHASES.has(phase))
+  return {
+    label,
+    detail,
+    busy,
+    available: true,
+    disabled: state.opening === true || (busy && phase !== 'downloading'),
+  }
+}
+
+/**
+ * Toggle the document-level flag that hides the host's collapsed-state blue
+ * update dot and expanded pill via CSS. A document attribute applies to nodes
+ * React mounts later in the same commit, so there is no one-frame flash while
+ * a MutationObserver waits to tag them.
+ *
+ * @param {boolean} active - Whether the dock owns the update presentation.
+ * @returns {() => void} Removes the attribute.
+ */
+export function setUpdatePresentationActive(active) {
+  const root = typeof document !== 'undefined' ? document.documentElement : null
+  if (!root || typeof root.setAttribute !== 'function') return () => {}
+  if (active === true) root.setAttribute(UPDATE_ACTIVE_ATTR, '')
+  else root.removeAttribute?.(UPDATE_ACTIVE_ATTR)
+  return () => { root.removeAttribute?.(UPDATE_ACTIVE_ATTR) }
+}
+
+/**
  * Turn measured native-menu-item geometry into inline styles for an injected
  * row, so its icon and label start at exactly the same x positions as the
  * host's own items regardless of the host's padding or icon-slot width.
@@ -284,10 +538,12 @@ function measureNativeMenuItem(container, view) {
  * Mount the sidebar entry dock for the current Client lifetime.
  *
  * @param options - `form` (plugin config form persisting `panelPins`), `t`,
- *   optional `contextMenus` (the shared context-menu service) and `iconKey`.
+ *   optional `settingsT` (translator for DSH's `settings` namespace), `slots`
+ *   (client slot registry, for the desktop-update face), `contextMenus` and
+ *   `iconKey`.
  * @returns A disposer that clears every marker and listener.
  */
-export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_UNPIN_ICON_KEY } = {}) {
+export function mountSidebarEntryDock({ form, t, settingsT, slots, active, contextMenus, iconKey = PANEL_UNPIN_ICON_KEY } = {}) {
   if (typeof document === 'undefined' || !document.body) return () => {}
   const translate = typeof t === 'function' ? t : (key, params) => {
     let text = key
@@ -297,6 +553,15 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
   const state = {
     disposed: false,
     occupants: new Map(),
+    status: new Map(),
+    host: null,
+    updateIcon: null,
+    updateSource: null,
+    updateUnsubscribe: null,
+    updateSlotsUnsubscribe: null,
+    updateCopy: null,
+    releaseUpdateAttr: null,
+    suspended: false,
     pins: readPanelPins(form),
     writes: Promise.resolve(),
     observer: null,
@@ -338,8 +603,327 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
     return [...document.body.querySelectorAll(`[data-slot='${FOOTER_SLOT}']`)]
   }
 
-  const apply = () => {
+  /**
+   * Stable host for injected status/update buttons. It lives directly under
+   * `document.body`, outside every React-owned sidebar container: collapsing
+   * or expanding the sidebar unmounts/remounts the host's footer children but
+   * cannot remove this node. CSS gives it fixed coordinates above the account
+   * button, independent of sidebar width transitions.
+   */
+  const dockHost = () => {
+    if (state.host?.isConnected) return state.host
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return null
+    const host = document.createElement('div')
+    host.setAttribute(DOCK_HOST_ATTR, '')
+    document.body.appendChild(host)
+    state.host = host
+    return host
+  }
+
+  /** Keep an injected status icon's accessible name and glyph in step with its
+      source button as DSH re-renders the update phase (新版本 → 下载中 … → 重试). */
+  const syncStatusIcon = (source, icon) => {
+    const label = source.getAttribute?.('aria-label') || source.getAttribute?.('title') || (source.textContent ?? '').trim()
+    if (icon.getAttribute?.('aria-label') !== label) {
+      icon.setAttribute('aria-label', label)
+      icon.title = label
+    }
+    const disabled = source.getAttribute?.('aria-disabled') === 'true' || source.disabled === true
+    if (disabled) icon.setAttribute('aria-disabled', 'true')
+    else icon.removeAttribute?.('aria-disabled')
+    if (typeof icon.disabled !== 'undefined') icon.disabled = disabled
+    const svg = source.querySelector?.('svg')
+    if (!svg || typeof svg.cloneNode !== 'function' || icon.children.length > 0) return
+    const glyph = svg.cloneNode(true)
+    glyph.setAttribute?.('width', '18')
+    glyph.setAttribute?.('height', '18')
+    glyph.setAttribute?.('aria-hidden', 'true')
+    icon.appendChild(glyph)
+  }
+
+  /** Build one nav icon for a status button. Clicking it runs the source
+      button itself, so React/DSH keeps ownership of the action and tooltip. */
+  const createStatusIcon = (source, doc) => {
+    if (!doc || typeof doc.createElement !== 'function') return null
+    const icon = doc.createElement('button')
+    icon.type = 'button'
+    icon.setAttribute(STATUS_DOCK_ATTR, '')
+    syncStatusIcon(source, icon)
+    if (icon.children.length === 0 && typeof doc.createElement === 'function') {
+      const fallback = doc.createElement('span')
+      fallback.setAttribute?.('aria-hidden', 'true')
+      fallback.textContent = '•'
+      icon.appendChild(fallback)
+    }
+    icon.addEventListener('click', () => {
+      if (source.isConnected !== false && typeof source.click === 'function') source.click()
+    })
+    return icon
+  }
+
+  /** Dock the generic status buttons into the icon lane. The desktop-update
+      indicator is handled separately below so it survives the collapsed state,
+      where DSH unmounts the labelled pill and renders only a dot. Nothing here
+      touches the pin list or context-menu service: status is never pinnable. */
+  const syncStatus = () => {
+    const sources = settingsStatusButtons()
+    const seen = new Set(sources)
+    for (const [source, icon] of [...state.status]) {
+      if (seen.has(source) && source.isConnected !== false) continue
+      icon.remove()
+      source.removeAttribute?.(STATUS_DOCK_ATTR)
+      state.status.delete(source)
+    }
+    // The update pill is driven by the settings-face controller, not by the
+    // generic source-cloning path; hide it in place and remember it for cleanup.
+    // Without the face (foreign/older shell) it stays a generic status button
+    // so it still gets an icon that clicks the original pill.
+    const controlled = Boolean(state.updateFace?.update)
+    const ownsUpdate = controlled && Boolean(state.updateCopy)
+    for (const source of sources.filter(isDesktopUpdateButton)) {
+      const genericIcon = state.status.get(source)
+      if (controlled) {
+        // A face may arrive after an earlier fallback scan: drop the clone so
+        // the controller's single icon is the only one.
+        if (genericIcon) {
+          genericIcon.remove()
+          state.status.delete(source)
+        }
+        // Hide the native pill only while our update icon actually represents
+        // a live state. At idle the shell may still keep its own control
+        // mounted; leaving the marker would hide it indefinitely.
+        if (ownsUpdate) {
+          source.setAttribute(STATUS_DOCK_ATTR, '')
+          state.updateSource = source
+        } else {
+          source.removeAttribute?.(STATUS_DOCK_ATTR)
+          if (state.updateSource === source) state.updateSource = null
+        }
+      } else {
+        source.removeAttribute?.(STATUS_DOCK_ATTR)
+      }
+    }
+    const generic = sources.filter(source => !(controlled && isDesktopUpdateButton(source)))
+    const host = generic.length > 0 ? dockHost() : null
+    if (!host) return
+    const doc = host.ownerDocument ?? document
+    for (const source of generic) {
+      const existing = state.status.get(source)
+      if (existing) {
+        syncStatusIcon(source, existing)
+        continue
+      }
+      const icon = createStatusIcon(source, doc)
+      if (!icon) continue
+      host.appendChild(icon)
+      source.setAttribute(STATUS_DOCK_ATTR, '')
+      state.status.set(source, icon)
+    }
+  }
+
+  /* --- desktop update: live state + action from the settings slot --------- */
+
+  const updateGlyph = (doc, spinning) => {
+    if (!doc || typeof doc.createElementNS !== 'function') return null
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 16 16')
+    svg.setAttribute('width', '18')
+    svg.setAttribute('height', '18')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('aria-hidden', 'true')
+    if (spinning) {
+      const circle = doc.createElementNS('http://www.w3.org/2000/svg', 'circle')
+      circle.setAttribute('cx', '8')
+      circle.setAttribute('cy', '8')
+      circle.setAttribute('r', '6')
+      circle.setAttribute('stroke', 'currentColor')
+      circle.setAttribute('stroke-width', '1.5')
+      circle.setAttribute('opacity', '0.25')
+      const arc = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+      arc.setAttribute('d', 'M8 2a6 6 0 0 1 6 6')
+      arc.setAttribute('stroke', 'currentColor')
+      arc.setAttribute('stroke-width', '1.5')
+      arc.setAttribute('stroke-linecap', 'round')
+      svg.appendChild(circle)
+      svg.appendChild(arc)
+    } else {
+      const shaft = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+      shaft.setAttribute('d', 'M8 2.6v7.6M4.9 7.4L8 10.5l3.1-3.1')
+      shaft.setAttribute('stroke', 'currentColor')
+      shaft.setAttribute('stroke-width', '1.5')
+      shaft.setAttribute('stroke-linecap', 'round')
+      shaft.setAttribute('stroke-linejoin', 'round')
+      const tray = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+      tray.setAttribute('d', 'M3 11.4v1.2c0 .6.4 1 1 1h8c.6 0 1-.4 1-1v-1.2')
+      tray.setAttribute('stroke', 'currentColor')
+      tray.setAttribute('stroke-width', '1.5')
+      tray.setAttribute('stroke-linecap', 'round')
+      svg.appendChild(shaft)
+      svg.appendChild(tray)
+    }
+    return svg
+  }
+
+  const renderUpdateIcon = () => {
+    const icon = state.updateIcon
+    const copy = state.updateCopy
+    if (!icon) return
+    if (!copy) {
+      icon.style?.setProperty?.('display', 'none')
+      return
+    }
+    icon.style?.removeProperty?.('display')
+    if (icon.getAttribute('aria-label') !== copy.label) {
+      icon.setAttribute('aria-label', copy.label)
+    }
+    // Detail includes the version and, while downloading, the percentage;
+    // refresh it on every snapshot, not only when the phase label changes.
+    if (icon.title !== copy.detail) icon.title = copy.detail
+    const phase = state.updateView?.presentation?.phase ?? (state.updateView?.failed ? 'error' : 'unknown')
+    if (icon.getAttribute('data-update-phase') !== phase) {
+      icon.setAttribute('data-update-phase', phase)
+    }
+    const disabled = copy.disabled === true
+    if (disabled) icon.setAttribute('aria-disabled', 'true')
+    else icon.removeAttribute('aria-disabled')
+    if (typeof icon.disabled !== 'undefined') icon.disabled = disabled
+    const spinning = copy.busy === true && state.updateView?.presentation?.phase !== 'downloading'
+    if (icon.getAttribute('data-update-spinning') !== String(spinning)) {
+      icon.setAttribute('data-update-spinning', String(spinning))
+      const glyph = updateGlyph(icon.ownerDocument ?? document, spinning)
+      if (glyph) {
+        for (const child of [...icon.children]) child.remove()
+        icon.appendChild(glyph)
+      }
+    }
+  }
+
+  const ensureUpdateIcon = () => {
+    if (state.updateIcon?.isConnected) return state.updateIcon
+    const host = dockHost()
+    if (!host) return null
+    const doc = host.ownerDocument ?? document
+    const icon = doc.createElement('button')
+    icon.type = 'button'
+    icon.setAttribute(STATUS_DOCK_ATTR, '')
+    icon.setAttribute(UPDATE_ICON_ATTR, '')
+    icon.addEventListener('click', () => {
+      if (state.updateCopy?.disabled) return
+      const open = state.updateFace?.open
+      if (typeof open === 'function') {
+        try { open() } catch { /* the shell reports its own failure */ }
+        return
+      }
+      // Fallback for a build whose slot face is unavailable: click the
+      // original pill while it is mounted (expanded state).
+      const source = settingsStatusButtons().find(isDesktopUpdateButton)
+        ?? document.body?.querySelector?.(`[data-slot='sidebar.settings'] button[aria-disabled]`)
+      if (source && typeof source.click === 'function') source.click()
+    })
+    host.appendChild(icon)
+    state.updateIcon = icon
+    renderUpdateIcon()
+    return icon
+  }
+
+  const readUpdateView = () => {
+    const observable = state.updateFace?.update
+    if (!observable || typeof observable.getSnapshot !== 'function') return null
+    try { return observable.getSnapshot() } catch { return null }
+  }
+
+  /** Apply a new update snapshot completely and synchronously. Creating the
+      icon and hiding the native indicator belong to the same callback: doing
+      only the latter first leaves a visible gap while idle → available. */
+  const syncUpdatePresentation = () => {
+    if (state.suspended || state.disposed) return
+    state.updateView = readUpdateView()
+    state.updateCopy = desktopUpdateCopy(state.updateView, settingsT)
+    if (state.updateCopy) ensureUpdateIcon()
+    else if (state.updateIcon) state.updateIcon.style?.setProperty?.('display', 'none')
+    renderUpdateIcon()
+    syncStatus()
+    syncNativeUpdateVisibility()
+    updateCount()
+  }
+
+  const syncUpdateSubscription = () => {
+    if (state.suspended || state.disposed) return
+    const face = desktopUpdateFaceOf(slots)
+    // `open` is a fresh closure on every inject() call; key subscriptions on
+    // the observable identity only, and keep the latest action separately.
+    if (face?.update !== state.updateFace?.update) {
+      try { state.updateUnsubscribe?.() } catch { /* already released */ }
+      state.updateUnsubscribe = null
+      state.updateFace = face
+      const observable = face?.update
+      if (observable && typeof observable.subscribe === 'function') {
+        state.updateUnsubscribe = observable.subscribe(syncUpdatePresentation)
+      }
+    } else {
+      state.updateFace = face
+    }
+    syncUpdatePresentation()
+  }
+
+  /** The document-level attribute suppresses the native pill and blue dot
+      from the first frame, including nodes React mounts mid-transition. */
+  const syncNativeUpdateVisibility = () => {
+    const shouldHide = Boolean(state.updateCopy)
+    if (shouldHide && !state.releaseUpdateAttr) {
+      state.releaseUpdateAttr = setUpdatePresentationActive(true)
+    } else if (!shouldHide && state.releaseUpdateAttr) {
+      state.releaseUpdateAttr()
+      state.releaseUpdateAttr = null
+    }
+  }
+
+  const updateCount = () => {
     let docked = 0
+    for (const occupant of footerOccupants()) {
+      if (occupant.getAttribute?.(DOCK_STATE_ATTR) === DOCKED_VALUE) docked += 1
+    }
+    const statusCount = state.status.size + (state.updateCopy ? 1 : 0)
+    const root = document.documentElement
+    root?.style?.setProperty?.(DOCK_COUNT_VAR, String(docked + statusCount))
+    root?.style?.setProperty?.(STATUS_COUNT_VAR, String(statusCount))
+  }
+
+
+  /** Remove every visual trace of the dock while keeping observers and the
+      update subscription alive, so re-enabling the activity bar restores it. */
+  const suspendDock = () => {
+    state.suspended = true
+    for (const [source, icon] of state.status) {
+      icon.remove()
+      source.removeAttribute?.(STATUS_DOCK_ATTR)
+    }
+    state.status.clear()
+    for (const occupant of state.occupants.keys()) {
+      if (occupant.isConnected) occupant.removeAttribute?.(DOCK_STATE_ATTR)
+    }
+    state.occupants.clear()
+    state.updateIcon?.remove()
+    state.updateIcon = null
+    state.updateSource?.removeAttribute?.(STATUS_DOCK_ATTR)
+    state.updateSource = null
+    state.host?.remove()
+    state.host = null
+    state.releaseUpdateAttr?.()
+    state.releaseUpdateAttr = null
+    const root = document.documentElement
+    root?.style?.removeProperty?.(DOCK_COUNT_VAR)
+    root?.style?.removeProperty?.(STATUS_COUNT_VAR)
+  }
+
+  const apply = () => {
+    // The dock follows the activity-bar switch: when the user turns the bar
+    // off, remove every marker and injected icon and leave the host layout
+    // untouched until it is enabled again.
+    if (typeof active === 'function' && active() === false) {
+      suspendDock()
+      return
+    }
     for (const occupant of footerOccupants()) {
       const label = dockLabelOf(occupant)
       state.occupants.set(occupant, label)
@@ -347,9 +931,14 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
       if (typeof occupant.setAttribute === 'function') {
         occupant.setAttribute(DOCK_STATE_ATTR, visible ? DOCKED_VALUE : MENU_VALUE)
       }
-      if (visible) docked += 1
     }
-    document.documentElement?.style?.setProperty?.(DOCK_COUNT_VAR, String(docked))
+    state.suspended = false
+    // Resolve the settings face first: whether the update pill is cloned
+    // generically or driven by the live controller depends on it.
+    syncUpdateSubscription()
+    syncStatus()
+    syncNativeUpdateVisibility()
+    updateCount()
   }
 
   const scan = () => {
@@ -602,6 +1191,21 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
       apply()
     })
     : () => {}
+  // The settings shell registers lazily (it waits for `settings/describe`
+  // access). Re-read its injected face whenever the slot ledger changes.
+  if (slots && typeof slots.subscribe === 'function') {
+    try {
+      state.updateSlotsUnsubscribe = slots.subscribe('sidebar.settings', () => {
+        if (state.suspended || state.disposed) return
+        // A face can arrive after an earlier scan cloned the pill generically;
+        // reconcile immediately so there is only one icon.
+        syncUpdateSubscription()
+        syncStatus()
+        syncNativeUpdateVisibility()
+        updateCount()
+      })
+    } catch { /* older registries without this event rely on the DOM scan */ }
+  }
 
   return () => {
     state.disposed = true
@@ -611,9 +1215,24 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
     document.removeEventListener('contextmenu', onContextMenu, true)
     document.removeEventListener('click', onClick, true)
     try { unsubscribe() } catch { /* already released */ }
+    try { state.updateUnsubscribe?.() } catch { /* already released */ }
+    try { state.updateSlotsUnsubscribe?.() } catch { /* already released */ }
     try { state.unregister?.() } catch { /* already withdrawn */ }
+    state.releaseUpdateAttr?.()
+    state.releaseUpdateAttr = null
     state.menuStyle?.remove()
     state.menuStyle = null
+    for (const [source, icon] of state.status) {
+      icon.remove()
+      source.removeAttribute?.(STATUS_DOCK_ATTR)
+    }
+    state.status.clear()
+    state.updateIcon?.remove()
+    state.updateIcon = null
+    state.updateSource?.removeAttribute?.(STATUS_DOCK_ATTR)
+    state.updateSource = null
+    state.host?.remove()
+    state.host = null
     for (const occupant of state.occupants.keys()) {
       if (occupant.isConnected && typeof occupant.removeAttribute === 'function') {
         occupant.removeAttribute(DOCK_STATE_ATTR)
@@ -621,6 +1240,8 @@ export function mountSidebarEntryDock({ form, t, contextMenus, iconKey = PANEL_U
     }
     state.occupants.clear()
     state.accountTrigger = null
-    document.documentElement?.style?.removeProperty?.(DOCK_COUNT_VAR)
+    const root = document.documentElement
+    root?.style?.removeProperty?.(DOCK_COUNT_VAR)
+    root?.style?.removeProperty?.(STATUS_COUNT_VAR)
   }
 }

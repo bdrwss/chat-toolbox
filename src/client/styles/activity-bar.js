@@ -5,7 +5,7 @@
  */
 
 import { CHAT_BUBBLE_MASK } from '../icons.js'
-import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, FOOTER_SLOT, MENU_VALUE } from '../sidebar-entry.js'
+import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, STATUS_COUNT_VAR, FOOTER_SLOT, MENU_VALUE, STATUS_DOCK_ATTR, DOCK_HOST_ATTR, UPDATE_ACTIVE_ATTR } from '../sidebar-entry.js'
 
 /* Sidebar shell selectors. The expanded column is the one carrying
    [data-sidebar-scrollport]; the collapsed rail is the same root without it.
@@ -13,8 +13,8 @@ import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, FOOTER_SLOT, MENU_VALUE } from '../sid
    .bt-foot-account and body[data-bt-layout] / body[data-bt-motion]) and
    collapses DSH's sidebar track to zero width on Windows/macOS. Guard every
    activity-bar rule out of DS Bot mode so DSH's hidden sidebar keeps its true
-   0px track width (otherwise ds-bot measures 56px on _sidebarCol and
-   under-offsets _centerCol by 56px) and its collapsed footer never paints a
+   0px track width (otherwise ds-bot measures the rail width on _sidebarCol and
+   under-offsets _centerCol by the same amount) and its collapsed footer never paints a
    duplicate settings button over DS Bot.
    Classic Agent mode withdraws DS Bot's shell and shows button.bt-return
    instead, while ds-bot's shared SettingsShell (.bt-settings-row) stays mounted
@@ -35,7 +35,7 @@ const SB_SETTINGS = `${SB_WIDE} > div > div:has(> [data-slot='sidebar.settings']
 /* The toggle itself, in either sidebar state: it is the same button either way. */
 const SB_TOGGLE_ANY = `[data-slot='sidebar'] [data-sidebar-toggle]`
 /* Windows' native caption layout deliberately removes the whole sidebar track
-   when collapsed. Keep the plugin's activity bar as a 56px rail in that state:
+   when collapsed. Keep the plugin's activity bar as a 46px rail in that state:
    the original navigation and settings controls stay mounted and keep their
    own handlers, while the centre column gives back the rail's width. Drawer
    mode is excluded because its sidebar is an overlay rather than a rail, and
@@ -61,11 +61,113 @@ const SB_FOOT_LANE = `${SB_WIDE} > div > div:has(> [data-slot='${FOOTER_SLOT}'])
 const SB_FOOT_OCC = `${SB_FOOT_LANE} > [data-slot='${FOOTER_SLOT}']`
 const SB_FOOT_RAIL_LANE = `${SB_RAIL_FOOT} > div:has(> [data-slot='${FOOTER_SLOT}'])`
 const SB_FOOT_RAIL_OCC = `${SB_FOOT_RAIL_LANE} > [data-slot='${FOOTER_SLOT}']`
+/* The collapsed rail is the same 46px activity-bar band as the expanded
+   column, not a wider 56px strip: one width and one icon centre in both
+   states, so toggling the sidebar cannot shift the navigation or the canvas. */
+const RAIL_WIDTH = 46
+const RAIL_WIDTH_PX = `${RAIL_WIDTH}px`
+/* (46 - 36) / 2 = 5px, matching the expanded toggle and account button. */
+const RAIL_ICON_INSET = 5
+const RAIL_ICON_INSET_PX = `${RAIL_ICON_INSET}px`
+/* The stable body-level host is positioned from the account button's actual
+   box: the dock sets --dsh-mr-status-left / -bottom after measuring, so both
+   sidebar states share the same icon centre and 4px rhythm. */
+const STATUS_ICON_BASES = [`${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`]
+/** Append a suffix to every seat. */
+const statusSeat = (suffix = '') => STATUS_ICON_BASES.map(base => base + suffix).join(',\n')
+/* The native pill and blue dot are hidden structurally as soon as <html> gets
+   the active flag — before any MutationObserver scan — so React remounts
+   during a sidebar transition cannot flash them for a frame. */
+const NATIVE_UPDATE_DOT = `${SB_TOGGLE_ANY} [role='img']`
+/* Prefix every comma-separated selector with the document flag. */
+const withUpdateActive = selectors => selectors
+  .split(',\n')
+  .map((selector) => {
+    // Merge into an existing leading `html` so the rule never nests html.
+    if (selector.startsWith('html')) return selector.replace(/^html/, `html[${UPDATE_ACTIVE_ATTR}]`)
+    return `html[${UPDATE_ACTIVE_ATTR}] ${selector}`
+  })
+  .join(',\n')
 /* Set for the layout frame that hosts the sidebar transition. It disables the
    grid-track transition only for a sidebar toggle, so the centre column cannot
    slide across the rail while the column is still narrower than it. */
 export const SIDEBAR_SNAP_ATTR = 'data-mr-sidebar-snap'
-const ACTIVITY_BAR_BUTTON_SELECTOR = `${SB_NAV} button[aria-label], ${SB_SETTINGS} button[aria-haspopup="menu"][aria-label], ${SB_SETTINGS} button.bt-settings-trigger[aria-label]`
+
+/* The same compact contract also applies to non-Windows collapsed rails.
+   These selectors intentionally set visual metrics only: the existing rail
+   width, padding and anchor geometry stay owned by the rules above. */
+const SB_COMPACT_ROOT = `${NOT_DS_BOT_HTML} [data-sidebar-collapsed='true']:not([data-sidebar-drawer]) [data-slot='sidebar'] > div:not(:has([data-sidebar-scrollport]))`
+const SB_COMPACT_NAV = `${SB_COMPACT_ROOT} nav`
+const SB_COMPACT_SETTINGS = `${SB_COMPACT_ROOT} [data-slot='sidebar.settings']`
+const SB_COMPACT_FOOT = `${SB_COMPACT_ROOT} [data-slot='${FOOTER_SLOT}']`
+const SB_COMPACT_SESSION = `${SB_COMPACT_ROOT} [data-slot='sidebar.session.action']`
+/* The settings slot can mount the full Settings page (channel selectors and
+   other menu buttons) below the account trigger row. Style only that first
+   direct row; broad "any menu button in sidebar.settings" selectors would
+   compact unrelated panel controls. */
+const SETTINGS_TRIGGER_BUTTONS = [
+  "button[aria-haspopup='menu']",
+  "button[aria-haspopup='dialog']",
+  'button.bt-settings-trigger',
+]
+const ACCOUNT_TRIGGER_ROOTS = [SB_SETTINGS, SB_RAIL_SETTINGS, SB_COMPACT_SETTINGS]
+const ACCOUNT_TRIGGER_ROWS = ACCOUNT_TRIGGER_ROOTS.map(root =>
+  `${root} > [data-slot='sidebar.settings'] > div:first-child`)
+const SB_ACCOUNT_BUTTONS = ACCOUNT_TRIGGER_ROOTS.flatMap(root =>
+  SETTINGS_TRIGGER_BUTTONS.map(button =>
+    `${root} > [data-slot='sidebar.settings'] > div:first-child ${button}`))
+/* The account button lives inside the launcher occupant's own wrapper. Centre
+   that wrapper itself instead of relying on the flex row's leftover space,
+   which changes when a status occupant is mounted in only one sidebar state. */
+const ACCOUNT_LAUNCHER_ROOTS = ACCOUNT_TRIGGER_ROWS.map(row =>
+  `${row} > div:has(button[aria-haspopup])`).join(',\n')
+const SB_ACCOUNT_BUTTON = SB_ACCOUNT_BUTTONS.join(',\n')
+/* Appending a suffix to a multi-line selector list would only decorate its last
+   entry. Always generate suffixed variants per selector. */
+const accountButtonsWith = suffix => SB_ACCOUNT_BUTTONS.map(selector => `${selector}${suffix}`).join(',\n')
+const ACTIVITY_BAR_BUTTON_SELECTOR = [
+  `${SB_NAV} button[aria-label]`,
+  ...SB_ACCOUNT_BUTTONS.map(selector => `${selector}[aria-label]`),
+].join(', ')
+const NATIVE_UPDATE_PILL = `${SB_SETTINGS} button[aria-disabled],
+${SB_RAIL_SETTINGS} button[aria-disabled],
+${SB_COMPACT_SETTINGS} button[aria-disabled]`
+/* Generic status sources cloned into the fixed host are hidden in place. */
+const STATUS_SOURCE = `${SB_SETTINGS} button[${STATUS_DOCK_ATTR}],
+${SB_RAIL_SETTINGS} button[${STATUS_DOCK_ATTR}],
+${SB_COMPACT_SETTINGS} button[${STATUS_DOCK_ATTR}]`
+const SB_SNAP_BASE = `html[${SIDEBAR_SNAP_ATTR}]${NOT_DS_BOT_GUARD}:not([data-platform='darwin'])`
+const SB_SNAP_FRAME = `${SB_SNAP_BASE} [data-animating]:not([data-sidebar-drawer])`
+const SB_SNAP_SHELL = `${SB_SNAP_FRAME} [data-slot='sidebar'] > div`
+
+const ACTIVITY_ICON_BUTTON_SELECTORS = [
+  // first-of-type excludes the host's second (unpin) button in a panel row.
+  `${SB_NAV} button:first-of-type`,
+  `${SB_RAIL_NAV} button:first-of-type`,
+  `${SB_COMPACT_NAV} button:first-of-type`,
+  SB_TOGGLE,
+  SB_RAIL_TOGGLE,
+  `${SB_COMPACT_ROOT} [data-sidebar-toggle]`,
+  `${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
+  `${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
+  `${SB_COMPACT_SESSION} button`,
+  ...SB_ACCOUNT_BUTTONS,
+  `${SB_FOOT_OCC} button:first-of-type`,
+  `${SB_FOOT_RAIL_OCC} button:first-of-type`,
+  `${SB_COMPACT_FOOT} button:first-of-type`,
+  SB_RETURN,
+  statusSeat(),
+]
+const ICON_BUTTON_LIST = ACTIVITY_ICON_BUTTON_SELECTORS.join(',\n')
+const iconButtonsWith = suffix => ACTIVITY_ICON_BUTTON_SELECTORS
+  .map(selector => `${selector}${suffix}`)
+  .join(',\n')
+const SNAP_ICON_BUTTONS = `${SB_SNAP_SHELL} nav button:first-of-type,
+${SB_SNAP_SHELL} [data-slot='sidebar.session.action'] button:first-child,
+${SETTINGS_TRIGGER_BUTTONS.map(button => `${SB_SNAP_SHELL} [data-slot='sidebar.settings'] > div:first-child ${button}`).join(',\n')},
+${SB_SNAP_SHELL} [data-slot='${FOOTER_SLOT}'] button:first-of-type,
+${SB_SNAP_SHELL} [data-sidebar-toggle],
+${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`
 
 export const ACTIVITY_NAV_SELECTOR_EXPORT = ACTIVITY_NAV_SELECTOR
 export const ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT = ACTIVITY_BAR_BUTTON_SELECTOR
@@ -100,12 +202,13 @@ ${SB_WIDE} {
 }
 
 /* Paint the column with that fill (z-index 0: above the sidebar's own
-   background, below nav at 1 and the toggle/settings controls at 2) and draw
-   the divider at its inner edge. The strip also keeps the column from
-   inheriting a different background from the host's scroll region. 46px
-   matches the column reserved on that region, and border-box keeps the 0.5px
-   divider inside the band so it sits exactly on the boundary with the
-   workspace list. */
+   background, below nav at 1 and the toggle/settings controls at 2). The
+   divider is a separate opaque 1px rule at a fixed x instead of a subpixel
+   border: 0.5px borders are rasterized across two device pixels and look
+   blurred. It sits at 45px — the last physical pixel INSIDE the 46px band —
+   not at 46px, which is the first pixel of the centre column. Painting at 46
+   let the composer/status-bar surfaces (higher stacking contexts) cover the
+   bottom half of the line, so it appeared to end above the account avatar. */
 ${SB_WIDE}::before {
   content: '';
   position: absolute;
@@ -114,8 +217,19 @@ ${SB_WIDE}::before {
   inset-inline-start: 0;
   box-sizing: border-box;
   width: 46px;
-  border-inline-end: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsh-mr-activity-bar-fill);
+  pointer-events: none;
+}
+
+${SB_WIDE}::after {
+  content: '';
+  position: absolute;
+  z-index: 40;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 45px;
+  width: 1px;
+  background: var(--dsw-alias-border-l3);
   pointer-events: none;
 }
 
@@ -295,7 +409,7 @@ ${SB_SETTINGS} {
   align-items: center;
 }
 
-${SB_SETTINGS} button[aria-haspopup='menu'] {
+${SB_ACCOUNT_BUTTON} {
   width: 36px;
   height: 36px;
   margin-inline: auto;
@@ -306,8 +420,23 @@ ${SB_SETTINGS} button[aria-haspopup='menu'] {
   background-clip: border-box;
 }
 
-${SB_SETTINGS} button[aria-haspopup='menu'] > span:not(:first-child) {
-  display: none;
+/* Stronger than the generic label rule above: the host's CSS-module label is
+   wide-only and must never leak out of the 36px icon button. Zeroing the text
+   size also suppresses any future text child that bypasses the span selector. */
+${SB_ACCOUNT_BUTTON} {
+  font-size: 0 !important;
+  overflow: hidden !important;
+}
+
+${accountButtonsWith(' > :not(:first-child)')} {
+  display: none !important;
+}
+
+${ACCOUNT_LAUNCHER_ROOTS} {
+  flex: 0 0 36px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  margin-inline: auto !important;
 }
 
 /* Footer actions (DS Bot's "Back to DS Bot") share the foot area with the
@@ -515,7 +644,7 @@ ${NOT_DS_BOT_HTML} [data-slot='sidebar'] [data-sidebar-scrollport] [data-slot='s
 
 /* Windows caption collapse: AppFrame computes a zero-width sidebar track and
    SidebarRoot hides panelList/footArea with CSS-module selectors. Give the
-   existing sidebar column a visible 56px box instead of changing the frame's
+   existing sidebar column a visible 46px box instead of changing the frame's
    inline grid tracks (the third track belongs to the live right panel). The
    centre's stretch size subtracts this margin, moving BOTH its normal-flow
    header and its content clear of the rail. Its selector must look through the
@@ -523,20 +652,35 @@ ${NOT_DS_BOT_HTML} [data-slot='sidebar'] [data-sidebar-scrollport] [data-slot='s
    is its grandchild, not its direct child. */
 ${SB_RAIL_COLUMN} {
   box-sizing: border-box;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   overflow: visible;
   background: var(--dsw-specific-sidebar-fill);
-  border-inline-end: 0.5px solid var(--dsw-alias-border-l3);
+  /* The crisp divider is painted once by the rail ::after rule below. */
+  border-inline-end: 0;
+}
+
+/* Same x and same opaque 1px color as the expanded ::after divider: the last
+   pixel inside the rail, never under the centre column's surfaces. */
+${SB_RAIL}::after {
+  content: '';
+  position: absolute;
+  z-index: 40;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: 45px;
+  width: 1px;
+  background: var(--dsw-alias-border-l3);
+  pointer-events: none;
 }
 
 ${SB_RAIL_CENTER} {
-  margin-inline-start: 56px;
+  margin-inline-start: ${RAIL_WIDTH_PX};
 }
 
 ${SB_RAIL} {
   position: relative;
   box-sizing: border-box;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   height: 100%;
   padding: 0;
 }
@@ -553,7 +697,7 @@ ${SB_RAIL_LOGO_ROW} {
   align-items: flex-start;
   justify-content: center;
   box-sizing: border-box;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   height: 44px;
   margin: 0;
   padding: 8px 0 0;
@@ -571,10 +715,10 @@ ${SB_RAIL_TOGGLE} {
 }
 
 ${SB_RAIL_TOGGLE}::before {
-  width: 20px;
-  height: 20px;
-  -webkit-mask-size: 20px 20px;
-  mask-size: 20px 20px;
+  width: 18px;
+  height: 18px;
+  -webkit-mask-size: 18px 18px;
+  mask-size: 18px 18px;
 }
 
 /* Windows fixes the New Session button in the caption. Move that real button
@@ -586,7 +730,7 @@ ${SB_RAIL_NEW_SESSION_BUTTON} {
   position: absolute;
   z-index: 31;
   inset-block-start: 48px;
-  inset-inline-start: 10px;
+  inset-inline-start: ${RAIL_ICON_INSET_PX};
   width: 36px;
   height: 36px;
   min-height: 36px;
@@ -648,7 +792,7 @@ ${SB_RAIL_NEW_SESSION} {
   flex: none;
   align-items: center;
   box-sizing: border-box;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   margin: 0 0 52px;
 }
 
@@ -684,10 +828,10 @@ ${SB_RAIL_NAV} {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   min-height: 0;
   margin: 0;
-  padding: 0 10px 52px;
+  padding: 0 0 52px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -740,7 +884,7 @@ ${SB_RAIL_FOOT} {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
 }
 
 ${SB_RAIL_SETTINGS} {
@@ -754,16 +898,16 @@ ${SB_RAIL_SETTINGS} {
    on toggle and crowding it against the 52px import action while collapsed.
    Pin both states to 4px 0 so the 36x36 account button stays fixed at
    bottom: 12px with a uniform 4px gap below the import action. */
-${SB_SETTINGS} > [data-slot='sidebar.settings'] > div,
-${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings'] > div {
+${SB_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child,
+${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child,
+${SB_COMPACT_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child {
   margin: 4px 0;
 }
 
 /* When AccountMenu is unavailable in Classic Agent mode, DS Bot's SettingsShell
    renders button.bt-settings-trigger inside .bt-settings-row; match the 36x36
    activity-bar icon square in both wide and rail states. */
-${SB_SETTINGS} button.bt-settings-trigger,
-${SB_RAIL_SETTINGS} button.bt-settings-trigger {
+${SB_ACCOUNT_BUTTON} {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -774,8 +918,7 @@ ${SB_RAIL_SETTINGS} button.bt-settings-trigger {
   gap: 0;
 }
 
-${SB_SETTINGS} button.bt-settings-trigger > .bt-settings-trigger-label,
-${SB_RAIL_SETTINGS} button.bt-settings-trigger > .bt-settings-trigger-label {
+${SB_ACCOUNT_BUTTON} > .bt-settings-trigger-label {
   display: none;
 }
 
@@ -798,7 +941,9 @@ ${SB_FOOT_LANE} {
   position: absolute;
   z-index: 2;
   inset-inline-start: 3px;
-  inset-block-end: 52px;
+  /* Leave room for the fixed status host (update / connection icons) between
+     this lane and the account button: each status icon is a 36px box + 4px. */
+  inset-block-end: calc(52px + var(${STATUS_COUNT_VAR}, 0) * 40px);
   box-sizing: border-box;
   width: 40px;
   flex-direction: column;
@@ -841,6 +986,22 @@ ${SB_FOOT_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
 ${SB_FOOT_OCC} > * {
   margin: 0;
   max-width: 100%;
+}
+
+/* ds-harness-remote keeps a 42px isWide root even though this dock hides
+   its label and forces the button to 36px. With the root's extra 6px sitting
+   below the top-aligned button, Remote→update measured 10px while
+   update→avatar was 4px. Flatten the entry root to the same 36px box as the
+   status icon so both neighbours of the update button share the lane's 4px
+   rhythm. */
+${SB_FOOT_OCC} > .dshRemoteSidebarEntry,
+${SB_FOOT_RAIL_OCC} > .dshRemoteSidebarEntry {
+  flex: none;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  min-width: 0;
+  margin: 0;
 }
 
 ${SB_FOOT_OCC} button {
@@ -900,12 +1061,15 @@ ${SB_RAIL_FOOT} {
 ${SB_FOOT_RAIL_LANE} {
   position: static;
   box-sizing: border-box;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
-  margin: 0;
+  /* In the rail this lane is in flow inside the pinned foot; reserve the
+     fixed status host's height below it so Remote never overlaps the update
+     icon (the wide lane is absolutely positioned and uses inset-block-end). */
+  margin: 0 0 calc(var(${STATUS_COUNT_VAR}, 0) * 40px);
   padding: 0;
 }
 
@@ -915,7 +1079,7 @@ ${SB_FOOT_RAIL_OCC} {
   flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
-  width: 56px;
+  width: ${RAIL_WIDTH_PX};
   min-width: 0;
   margin: 0;
 }
@@ -975,9 +1139,328 @@ ${SB_FOOT_RAIL_OCC} svg {
   flex: none;
 }
 
+/* --- status buttons in the icon lane ----------------------------------------
+   DSH renders transient status controls beside the account launcher: the
+   desktop update indicator (新版本 / 下载中 … / 重试), the connection
+   indicator, and any future sibling of the same shape. sidebar-entry.js
+   marks them with [data-chat-toolbox-status-dock] and paints an icon in the
+   footer lane. The source pill is hidden, the icon matches the Remote button
+   above it, and there is deliberately no pin/unpin affordance: status is not
+   a launcher and must not enter panelPins or the context/account menus. */
+/* Generic status sources cloned into the fixed host are hidden in place. */
+${STATUS_SOURCE} {
+  display: none !important;
+}
+
+${withUpdateActive(NATIVE_UPDATE_PILL)},
+${withUpdateActive(NATIVE_UPDATE_DOT)} {
+  display: none !important;
+}
+
+/* Stable body-level stack: fixed so React sidebar re-renders and width
+   transitions cannot move or remove it. The dock measures the account button
+   and writes the left/bottom offsets; defaults match the 46px band. */
+${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 36px;
+  /* Same centre as the expanded toggle/account box: (46 - 36) / 2 = 5px. */
+  left: 5px;
+  bottom: 52px;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button {
+  pointer-events: auto;
+}
+
+/* The collapsed host moves the update state into a non-interactive blue dot
+   inside the expand toggle. The dock owns the real update icon in BOTH states,
+   so suppress that dot to avoid a duplicate indicator. */
+${SB_TOGGLE_ANY} [${STATUS_DOCK_ATTR}] {
+  display: none !important;
+}
+
+${statusSeat()} {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  line-height: 22px;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+${statusSeat(':hover:not(:disabled)')} {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+
+${statusSeat(':focus-visible')} {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+${statusSeat("[aria-disabled='true']")} {
+  cursor: default;
+}
+
+${statusSeat(' > svg')} {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+${statusSeat(' > span')} {
+  font-size: 18px;
+  line-height: 1;
+}
+
+${statusSeat("[data-update-spinning='true'] > svg")} {
+  animation: dsh-mr-status-spin 1s linear infinite;
+}
+
+@keyframes dsh-mr-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ${statusSeat("[data-update-spinning='true'] > svg")} {
+    animation: none;
+  }
+}
+
+/* --- one icon-button contract in every sidebar state -----------------------
+   DSH's own wide controls are 28px with secondary ink, while the rail switches
+   to 36px and primary ink. Its panel gaps and glyph sizes change too. The
+   activity bar already hides every label, so those differences can only make
+   identical commands grow, shrink and change colour during a toggle. Pin the
+   complete box and paint here, after the per-seat layout rules, without touching
+   the 46px band, the nav anchors, the divider or the footer count variables. */
+${ICON_BUTTON_LIST} {
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  flex: 0 0 36px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  max-width: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  border: 0 !important;
+  border-radius: var(--dsw-radius-md, 12px) !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  background-clip: border-box !important;
+  color: var(--dsw-alias-label-primary) !important;
+  opacity: 1 !important;
+  transform: none !important;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  text-align: center;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease, color 120ms ease !important;
+  transition-delay: 0s !important;
+}
+
+${SB_ACCOUNT_BUTTON} {
+  /* Keep the button block-level flex so it fills its fixed 36px launcher
+     wrapper; the wrapper owns the centring in both sidebar states. */
+  display: flex !important;
+  margin: 0 !important;
+}
+
+${iconButtonsWith(':hover:not(:disabled):not([aria-disabled="true"])')} {
+  background-color: var(--dsw-alias-interactive-bg-hover) !important;
+  color: var(--dsw-alias-label-primary) !important;
+}
+
+${iconButtonsWith("[aria-expanded='true']")} {
+  background-color: var(--dsw-alias-interactive-bg-hover) !important;
+  color: var(--dsw-alias-label-primary) !important;
+}
+
+${iconButtonsWith(':focus-visible')} {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+${iconButtonsWith(':active:not(:disabled):not([aria-disabled="true"])')} {
+  background-color: var(--dsw-alias-interactive-bg-hover) !important;
+  color: var(--dsw-alias-label-primary) !important;
+  transform: none !important;
+}
+
+${iconButtonsWith(":disabled")},
+${iconButtonsWith("[aria-disabled='true']")} {
+  opacity: 0.48 !important;
+  cursor: default;
+}
+
+/* Remote renders a second, labelled exit button beside its mode button when
+   the wide entry has enough room. It is not the docked icon and must stay
+   hidden even though the shared contract uses !important on the primary
+   button's display. */
+${SB_FOOT_OCC} button.dshRemoteExitLink,
+${SB_FOOT_RAIL_OCC} button.dshRemoteExitLink,
+${SB_COMPACT_FOOT} button.dshRemoteExitLink {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Panel wrappers, gaps and glyph boxes use the same rhythm in the expanded
+   column, the Windows rail and the host's ordinary narrow rail. */
+${SB_NAV},
+${SB_RAIL_NAV},
+${SB_COMPACT_NAV} {
+  gap: 4px;
+}
+
+${SB_NAV} > div,
+${SB_RAIL_NAV} > div,
+${SB_COMPACT_NAV} > div {
+  flex: none;
+  width: 36px;
+  margin: 0;
+  border: 0;
+}
+
+${SB_COMPACT_NAV} {
+  margin-bottom: 0;
+}
+
+${SB_NAV} button > span:first-child,
+${SB_RAIL_NAV} button > span:first-child,
+${SB_COMPACT_NAV} button > span:first-child,
+${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button > span,
+${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button > span,
+${SB_COMPACT_SESSION} button > span,
+${SB_FOOT_OCC} button > span:first-child,
+${SB_FOOT_RAIL_OCC} button > span:first-child,
+${SB_COMPACT_FOOT} button > span:first-child,
+${statusSeat(' > span:first-child')} {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+${SB_NAV} button svg,
+${SB_RAIL_NAV} button svg,
+${SB_COMPACT_NAV} button svg,
+${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button svg,
+${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button svg,
+${SB_COMPACT_SESSION} button svg,
+${SB_FOOT_OCC} button svg,
+${SB_FOOT_RAIL_OCC} button svg,
+${SB_COMPACT_FOOT} button svg,
+${SB_SETTINGS} button.bt-settings-trigger svg,
+${SB_RAIL_SETTINGS} button.bt-settings-trigger svg,
+${SB_COMPACT_SETTINGS} button.bt-settings-trigger svg,
+${statusSeat(' > svg')} {
+  display: block;
+  flex: none;
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px;
+  min-height: 18px;
+  max-width: 18px;
+  max-height: 18px;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* The chat/collapse glyph is a mask rather than an SVG. The old Windows rail
+   used 20px while the expanded state used 18px; use one optical size. */
+${SB_TOGGLE}::before,
+${SB_RAIL_TOGGLE}::before,
+${SB_COMPACT_ROOT} [data-sidebar-toggle]::before {
+  flex: none;
+  width: 18px !important;
+  height: 18px !important;
+  -webkit-mask-size: 18px 18px !important;
+  mask-size: 18px 18px !important;
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* A collapse commit keeps the already-icon-only activity controls painted at
+   full opacity and at their final geometry. The host fades each direct shell
+   child and animates the rail in from x=49; disabling only the button animation
+   cannot cancel a parent opacity transition. Scope this to the short snap mark
+   installed by mountSidebarSnapGuard, so ordinary workspace behaviour outside
+   a sidebar toggle is unchanged. */
+${SB_SNAP_SHELL} > * {
+  opacity: 1 !important;
+  transform: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+
+${SNAP_ICON_BUTTONS} {
+  transform: none !important;
+  transition: none !important;
+  animation: none !important;
+}
+
+/* Non-Windows narrow rails share the same discrete swap; macOS keeps its
+   native fully-hidden collapse and is deliberately excluded. */
+${SB_SNAP_FRAME},
+${SB_SNAP_SHELL} {
+  transition: none !important;
+}
+
 /* Rail offsets shift above the docked icons the same way. */
 ${SB_RAIL_NAV} {
-  padding: 0 10px calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
+  padding: 0 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
 }
 
 ${SB_RAIL_NEW_SESSION} {
@@ -999,6 +1482,7 @@ ${SB_FOOT_LANE},
 ${SB_FOOT_OCC},
 ${SB_FOOT_RAIL_LANE},
 ${SB_FOOT_RAIL_OCC},
+${statusSeat()},
 ${SB_RAIL_LOGO_ROW},
 ${SB_RAIL_TOGGLE},
 ${SB_RAIL_NEW_SESSION} > [data-slot='sidebar.session.action'] > *,
@@ -1014,11 +1498,11 @@ ${SB_RAIL_FOOT} * {
    width transitions for that commit, so the rail and the centre change place
    atomically. Other frame transitions (right panel, fold, viewport) keep their
    animation. */
-html[data-windows-titlebar][${SIDEBAR_SNAP_ATTR}] [data-animating] {
+html[data-windows-titlebar][${SIDEBAR_SNAP_ATTR}] [data-animating]:not([data-sidebar-drawer]) {
   transition: none !important;
 }
 
-html[data-windows-titlebar][${SIDEBAR_SNAP_ATTR}] [data-slot='sidebar'] > div {
+html[data-windows-titlebar][${SIDEBAR_SNAP_ATTR}] [data-animating]:not([data-sidebar-drawer]) [data-slot='sidebar'] > div {
   transition: none !important;
 }
 `

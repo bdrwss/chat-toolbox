@@ -503,7 +503,18 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   assert.match(css, /scrollport\] > nav\s*\{[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s)
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*46px;[^}]*border-inline-end:\s*0\.5px solid var\(--dsw-alias-border-l2\);[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s,
+    /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*46px;[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s,
+  )
+  // The divider is an opaque 1px rule at a fixed x, not a blurry 0.5px border.
+  // It sits at 45px — INSIDE the 46px band — so the centre column's composer
+  // and status-bar surfaces cannot paint over its bottom half.
+  assert.match(
+    css,
+    /\[data-sidebar-scrollport\]\)\s*::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;[^}]*background:\s*var\(--dsw-alias-border-l3\);/s,
+  )
+  assert.match(
+    css,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:not\(:has\(\[data-sidebar-scrollport\]\)\)::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;/s,
   )
   // Every icon in the expanded column is centred inside the 46px band painted
   // on the root: inset = (46 - box) / 2, so 3px for the 40px nav/row/launcher
@@ -533,11 +544,11 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // commit; the centre must never sweep across the rail during the swap.
   assert.match(
     css,
-    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]\s*\{[^}]*transition:\s*none\s*!important;/s,
+    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{[^}]*transition:\s*none\s*!important;/s,
   )
   assert.match(
     css,
-    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-slot='sidebar'\] > div\s*\{[^}]*transition:\s*none\s*!important;/s,
+    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]:not\(\[data-sidebar-drawer\]\) \[data-slot='sidebar'\] > div\s*\{[^}]*transition:\s*none\s*!important;/s,
   )
   // The existing collapse toggle is moved into the head of the column and
   // re-skinned as a chat bubble drawn from the button's own ink. Its 5px inset
@@ -573,7 +584,14 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // Active entry gets an accent bar; the account launcher anchors to the foot.
   assert.match(css, /button\[aria-current='page'\]\)::before\s*\{[^}]*var\(--dsw-alias-state-business-primary\)/s)
   assert.match(css, /\[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*width:\s*40px;/s)
-  assert.match(css, /button\[aria-haspopup='menu'\] > span:not\(:first-child\)\s*\{[^}]*display:\s*none;/s)
+  const accountLabelRule = /button\[aria-haspopup='menu'\],[\s\S]*?button\[aria-haspopup='dialog'\],[\s\S]*?button\.bt-settings-trigger > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s
+  assert.match(css, accountLabelRule, 'all three account trigger variants hide their labels')
+  assert.match(css, /button\.bt-settings-trigger\s*\{\s*font-size:\s*0\s*!important;\s*overflow:\s*hidden\s*!important;\s*\}/s,
+    'the icon-only account button clips any residual text')
+  assert.match(css, /:not\(:first-child\)\s*\{\s*display:\s*none\s*!important;/s,
+    'non-avatar children are hidden with important specificity')
+  assert.match(css, /div:has\(button\[aria-haspopup\]\)\s*\{[^}]*flex:\s*0 0 36px\s*!important;[^}]*width:\s*36px\s*!important;[^}]*margin-inline:\s*auto\s*!important;/s,
+    'the launcher wrapper is centred at a fixed 36px in both states')
   // Workspace list keeps its own scrolling next to the column.
   assert.match(
     css,
@@ -584,14 +602,17 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // its own explicit collapsed guards below, and only the toggle skin is shared.
   const blockRules = css
     .split('\n')
-    .filter(line => /^\S/.test(line) && line.trim().endsWith('{') && !line.startsWith('/*'))
+    .filter(line => /^\S/.test(line) && line.trim().endsWith('{') && !line.startsWith('/*') && !line.startsWith('@') && !/^(from|to|\d+%)\b/.test(line.trim()))
   assert.ok(blockRules.length >= 12)
   for (const line of blockRules) {
     assert.ok(
       line.includes('[data-sidebar-scrollport]')
         || line.includes('[data-sidebar-toggle]')
         || line.includes("[data-sidebar-collapsed='true']")
-        || line.includes('[data-mr-sidebar-snap]'),
+        || line.includes('[data-mr-sidebar-snap]')
+        // The fixed status host is guarded by the same DS Bot :has() clause
+        // but is intentionally outside the scrolling sidebar subtree.
+        || line.includes('body > [data-chat-toolbox-dock-host]'),
       `expected an expanded, collapsed-rail, or toggle-only guard on selector: ${line}`,
     )
 
@@ -615,12 +636,12 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
   const notDsBot = String.raw`:not\(:has\(\.bt-title-toggle, \.bt-leftcol, \.bt-foot-account, \[data-bt-layout\], \[data-bt-motion\]\)\)`
   // Desktop Windows gives a collapsed sidebar a zero-width grid track and hides
-  // its panelList/footArea. Restore a real 56px column without overwriting the
+  // its panelList/footArea. Restore a real 46px column without overwriting the
   // frame's inline grid tracks or disturbing a live right panel.
   assert.match(
     css,
     new RegExp(
-      String.raw`html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*56px;[^}]*overflow:\s*visible;[^}]*var\(--dsw-specific-sidebar-fill\)`,
+      String.raw`html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*46px;[^}]*overflow:\s*visible;[^}]*var\(--dsw-specific-sidebar-fill\)`,
       's',
     ),
   )
@@ -629,10 +650,10 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   // with the rail, so the selector must look through that wrapper.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*56px;/s,
+    /\[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*46px;/s,
   )
   assert.equal(
-    css.includes("> div:has(> [data-slot='main']) {\n  margin-inline-start: 56px;"),
+    css.includes("> div:has(> [data-slot='main']) {\n  margin-inline-start: 46px;"),
     false,
     'the centre selector must not require main to be a direct child',
   )
@@ -648,19 +669,19 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   )
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*20px;[^}]*height:\s*20px;[^}]*mask-size:\s*20px 20px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;[^}]*mask-size:\s*18px 18px;/s,
   )
   // The real New Session button moves out of the caption into the rail's
   // second 36px slot, directly below the chat/collapse toggle.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*10px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
   )
   // Additive New Session actions move below the navigation instead of sitting
   // between the toggle and the panel list.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*order:\s*2;[^}]*flex:\s*none;[^}]*width:\s*56px;[^}]*margin:\s*0 0 52px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*order:\s*2;[^}]*flex:\s*none;[^}]*width:\s*46px;[^}]*margin:\s*0 0 52px;/s,
   )
   assert.match(
     css,
@@ -670,7 +691,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   // rather than absolutely overlapping the actions.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*56px;[^}]*padding:\s*0 10px 52px;[^}]*overflow-y:\s*auto;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*46px;[^}]*padding:\s*0 0 52px;[^}]*overflow-y:\s*auto;/s,
   )
   assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav > div\s*\{[^}]*width:\s*36px;/s)
   assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav button\s*\{[^}]*height:\s*36px;/s)
@@ -678,14 +699,14 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   // Windows host's `display: none` on the collapsed foot area.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*display:\s*flex;[^}]*width:\s*56px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*display:\s*flex;[^}]*width:\s*46px;/s,
   )
   // Both expanded and collapsed settings trigger rows share the same 4px
   // vertical margin so the account button never jumps vertically on toggle.
   assert.match(
     css,
     new RegExp(
-      String.raw`\[data-sidebar-scrollport\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div,\s*html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div\s*\{[^}]*margin:\s*4px 0;`,
+      String.raw`\[data-sidebar-scrollport\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child,\s*html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child\s*\{[^}]*margin:\s*4px 0;`,
       's',
     ),
   )
@@ -694,6 +715,28 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
     css,
     new RegExp(String.raw`html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\)`),
   )
+})
+
+test('SIDEBAR_ACTIVITY_BAR_STYLES shares one button/icon/paint contract across wide, rail and transition states', () => {
+  const css = SIDEBAR_ACTIVITY_BAR_STYLES
+  const contract = /\{[^}]*box-sizing:\s*border-box\s*!important;[^}]*width:\s*36px\s*!important;[^}]*height:\s*36px\s*!important;[^}]*padding:\s*0\s*!important;[^}]*color:\s*var\(--dsw-alias-label-primary\)\s*!important;[^}]*transform:\s*none\s*!important;/s
+  assert.match(css, contract, 'one rule fixes geometry and ink for every activity-bar button')
+  assert.match(css, /button:first-of-type[\s\S]*?width:\s*36px\s*!important;/s,
+    'panel and footer selectors target the primary button, never secondary actions')
+  assert.match(css, /button\.dshRemoteExitLink\s*\{[^}]*display:\s*none\s*!important;[^}]*width:\s*0\s*!important;/s,
+    'Remote’s second exit action cannot be revived by the shared primary-button contract')
+  assert.match(css, /\.dshRemoteSidebarEntry,[\s\S]*?button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px\s*!important;/s)
+  assert.match(css, /button svg,[\s\S]*?\[data-chat-toolbox-status-dock\] > svg\s*\{[^}]*width:\s*18px\s*!important;[^}]*height:\s*18px\s*!important;[^}]*color:\s*inherit;/s)
+  assert.match(css, /\[data-sidebar-toggle\]::before,[\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px\s*!important;[^}]*mask-size:\s*18px 18px\s*!important;/s)
+  assert.match(css, /:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)[\s\S]*?interactive-bg-hover\)[^;]*!important;/s)
+  assert.match(css, /:disabled,\n[\s\S]*?\[aria-disabled='true'\]\s*\{[^}]*opacity:\s*0\.48\s*!important;/s)
+  assert.match(css, /\[aria-expanded='true'\]\s*\{[^}]*interactive-bg-hover\)[^;]*!important;/s,
+    'an open More menu keeps its selected background')
+  // The snap rule must cancel the parent's fade/slide too, not just animations
+  // on the button. It is limited to non-drawer, non-macOS shell transitions.
+  assert.match(css, /\[data-mr-sidebar-snap\][^{]*\[data-animating\]:not\(\[data-sidebar-drawer\]\)[^{]*\[data-slot='sidebar'\] > div > \*\s*\{[^}]*opacity:\s*1\s*!important;[^}]*transform:\s*none\s*!important;[^}]*transition:\s*none\s*!important;/s)
+  assert.match(css, /\[data-mr-sidebar-snap\][^{]*\[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{[^}]*transition:\s*none\s*!important;/s,
+    'drawer toggles keep their normal overlay motion')
 })
 
 test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic Agent mode return action', () => {
@@ -725,14 +768,14 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic 
   assert.match(
     css,
     new RegExp(
-      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*56px;`,
+      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*46px;`,
       's',
     ),
   )
   assert.match(
     css,
     new RegExp(
-      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*56px;`,
+      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*46px;`,
       's',
     ),
   )
@@ -748,11 +791,9 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic 
   assert.match(css, /:is\([^\n]+\) button\.bt-return\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
   assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-block-end:\s*92px;/s)
   assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*margin-bottom:\s*92px;/s)
-  assert.match(css, /button\.bt-settings-trigger[\s\S]*?width:\s*36px;\s*height:\s*36px;/s)
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\][^\n]*button\.bt-settings-trigger > \.bt-settings-trigger-label,\n[^\n]*\[data-sidebar-collapsed='true'\][^\n]*button\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;\s*\}/s,
-  )
+  assert.match(css, /button\[aria-haspopup='dialog'\][\s\S]*?width:\s*36px;\s*height:\s*36px;/s,
+    'the default SettingsRoot fallback (dialog) shares the account icon contract')
+  assert.match(css, /button\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;\s*\}/s)
 })
 
 function escapeRegExp(text) {
