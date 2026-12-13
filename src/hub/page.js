@@ -48,7 +48,9 @@ export function HubPage({ remote, t, startSession, sessionId: explicitSessionId,
   )
   const sessionId = explicitSessionId ?? storedSessionId
   const [tab, setTab] = useState('experts')
-  const [status, setStatus] = useState(undefined)
+  const [report, setReport] = useState()
+  const status = report?.remote === remote ? report?.value : undefined
+  const tabIndex = TABS.findIndex(entry => entry.id === tab)
   const tabRefs = useRef([])
   // One toast list for the whole page: every tab reports into it, so toasts
   // from different tabs stack in one place instead of overlapping.
@@ -59,21 +61,21 @@ export function HubPage({ remote, t, startSession, sessionId: explicitSessionId,
   useEffect(() => {
     let disposed = false
     void callHubRemote(remote, 'hubStatus')
-      .then(value => { if (!disposed) setStatus(value) })
+      .then(value => { if (!disposed) setReport({ remote, value }) })
       .catch(() => { /* the subtitle still describes the page */ })
     return () => { disposed = true }
   }, [remote])
 
-  const summary = status === undefined ? '' : [
-    status.experts?.available === true ? t('hubExpertsSummary', { count: status.experts.count ?? 0 }) : undefined,
+  const summary = (source, key, params) => {
+    if (source?.available !== true) return
+    const count = source.count ?? 0
+    return t(count === 1 ? `${key}One` : key, { count, ...params })
+  }
+  const description = status ? [
+    summary(status.experts, 'hubExpertsSummary'),
     status.skills?.registry === true || status.skills?.sessionCatalog === true ? t('hubSkillsSummary') : undefined,
-    status.connectors?.available === true
-      ? t('hubConnectorsSummary', {
-        count: status.connectors.count ?? 0,
-        mode: t(status.connectors.writable === true ? 'hubWritable' : 'hubReadOnly'),
-      })
-      : undefined,
-  ].filter(Boolean).join(' · ')
+    summary(status.connectors, 'hubConnectorsSummary', { mode: t(status.connectors?.writable === true ? 'hubWritable' : 'hubReadOnly') }),
+  ].filter(Boolean).join(' · ') : ''
 
   // The arrow keys, Home, and End move between the tabs and select the one
   // they land on, as a tab list is expected to behave.
@@ -95,13 +97,13 @@ export function HubPage({ remote, t, startSession, sessionId: explicitSessionId,
     h('header', { className: 'dsh-ct-hub-head' },
       h('h2', null, t('hubTitle')),
       h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle')),
-      summary === '' ? null : h('p', { className: 'dsh-ct-hub-summary' }, summary)),
+      description === '' ? null : h('p', { className: 'dsh-ct-hub-summary' }, description)),
     h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel') },
       // One pill behind the buttons, moved by a whole column plus the grid gap.
       h('span', {
         className: 'dsh-ct-hub-tab-indicator',
         'aria-hidden': true,
-        style: { transform: `translateX(calc(${String(TABS.findIndex(entry => entry.id === tab) * 100)}% + ${String(TABS.findIndex(entry => entry.id === tab) * 2)}px))` },
+        style: { transform: `translateX(calc(${tabIndex * 100}% + ${tabIndex * 2}px))` },
       }),
       TABS.map((entry, index) => h('button', {
         key: entry.id,

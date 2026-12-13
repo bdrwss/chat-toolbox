@@ -1,0 +1,25 @@
+/** Browser entry for the isolated Hub check. All data stays on this page. */
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { HubPage } from '../../src/hub/page.js'
+import { hubEn } from '../../src/hub/locale.js'
+
+const root = createRoot(document.body.appendChild(document.createElement('main')))
+const expert = {
+  id: 'review', name: 'Contract review', status: 'registered', presetId: 'chat-toolbox-expert-review',
+  base: 'internationalizationaccessibilityandlocalizationreviewassistant',
+}
+let finish
+const remote = {
+  expertsOverview: () => ({ available: true, presets: [{ id: expert.base }], experts: [expert] }),
+  skillsOverview: () => ({ skills: [] }),
+  skillsSave: ({ skill }) => new Promise(resolve => {
+    finish = () => {
+      resolve({ ok: false, error: { details: { errors: { name: 'required' } } } })
+      return skill.whenToUse
+    }
+  }),
+}
+export const rejectSave = () => finish()
+export const unmount = () => root.unmount()
+root.render(React.createElement(HubPage, { remote, t: key => hubEn[key] ?? key }))

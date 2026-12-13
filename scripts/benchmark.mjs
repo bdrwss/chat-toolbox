@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
 const args = process.argv.slice(2)
-const revision = args.find(arg => arg !== '--browser') ?? '5c2ec8d8c91e05b085642f32865af607f7eeaea9'
+const revision = args.find(arg => arg !== '--browser' && arg !== '--catalog') ?? '5c2ec8d8c91e05b085642f32865af607f7eeaea9'
 const base = git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim()
 const root = process.cwd()
 const temp = mkdtempSync(join(root, 'node_modules', '.toolbox-bench-'))
@@ -182,6 +182,51 @@ async function compare(name, measure) {
   return { name, baselineMs, currentMs, speedup: baselineMs / currentMs, samplesMs: times }
 }
 
+// Isolate the work done for twelve form changes. Exclude mounting, opening,
+// finding the controls and unmounting. The renderer has no layout or paint.
+async function catalogEdits(before) {
+  const { default: React } = await import('react')
+  const { default: renderer } = await import('react-test-renderer')
+  const { hubZh } = await import('../src/hub/locale.js')
+  const t = key => hubZh[key] ?? key
+  const timings = []
+  for (const kind of ['expert', 'skill']) {
+    const expert = kind === 'expert'
+    const tabs = await Promise.all([before, root].map(async dir => {
+      const mod = await import(pathToFileURL(join(dir, 'src/hub', `${kind}s-tab.js`)))
+      return expert ? mod.ExpertsTab : mod.SkillsTab
+    }))
+    const presets = [{ id: 'standard', isDefault: true }, { id: 'minimal', broken: 'fail' }, { id: 'test', name: 'Own', description: 'metadata' }]
+    for (const count of [10, 300]) {
+      const items = range(count, i => expert ? {
+        id: `expert-${i}`, presetId: `custom-${i}`, name: `Agent ${i}`, base: 'standard', description: `Description ${i}`,
+        promptLength: 12, status: ['registered', 'pending', 'unregistered', 'broken'][i % 4],
+      } : {
+        name: `skill-${i}`, description: `Description ${i}`, whenToUse: 'Context', modelInvocable: i % 3 !== 2,
+        managed: !(i % 2), pendingDiscovery: i % 5 === 1, path: i % 4 ? undefined : 'local/skill.txt',
+      })
+      const value = expert ? { available: true, defaultId: 'standard', presets, experts: items } : { sessionScoped: true, skills: items }
+      const remote = { [`${kind}sOverview`]: () => ({ ok: true, value }) }
+      timings.push(await compare(`12 name edits / ${count} ${kind}s`, async index => {
+        let tree
+        try {
+          await renderer.act(async () => { tree = renderer.create(React.createElement(tabs[index], { remote, t, sessionId: 'first' })) })
+          const add = tree.root.findByProps({ className: 'dsh-mr-btn dsh-mr-btn-primary' })
+          await renderer.act(async () => { add.props.onClick() })
+          const input = tree.root.findByProps({ id: `dsh-ct-hub-${kind}-name` })
+          const start = performance.now()
+          for (let i = 0; i < 12; i++) await renderer.act(async () => { input.props.onChange({ target: { value: `name ${i}` } }) })
+          const ms = performance.now() - start
+          assert.equal(input.props.value, 'name 11')
+          assert.equal(tree.root.findAllByType('article').length, count + (expert ? presets.length : 0))
+          return ms
+        } finally { await renderer.act(async () => { tree?.unmount() }) }
+      }))
+    }
+  }
+  return timings
+}
+
 // Time the same simulated Host sidebar in one browser, including the scheduled
 // frame, DOM writes and synchronous layout. Keep CDP and bundling outside it.
 async function browserSearch(before, { catalog, rows }) {
@@ -251,6 +296,7 @@ try {
     snapshotCapture: results.find(item => item.name === snapshotCase),
     manifestSaves: results.find(item => item.name === manifestCase),
     browser: args.includes('--browser') ? await browserSearch(before, inputs) : undefined,
+    catalog: args.includes('--catalog') ? await catalogEdits(before) : undefined,
   }, null, 2))
 } finally {
   rmSync(temp, { recursive: true, force: true })

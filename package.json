@@ -65,6 +65,7 @@
     "test": "node --test tests/*.test.js tests/enhancer/*.test.js",
     "test:e2e": "node e2e/smoke.mjs",
     "test:e2e:workspace": "node e2e/workspace-dom.mjs",
+    "test:e2e:hub": "node e2e/hub-dom.mjs",
     "test:e2e:sidebar-icons": "node e2e/sidebar-icon-stability.mjs",
     "test:e2e:sidebar-footer": "node e2e/sidebar-footer-spacing.mjs"
   },

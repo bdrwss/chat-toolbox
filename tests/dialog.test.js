@@ -172,6 +172,18 @@ test('with a DOM the dialog locks the page, keeps Tab inside, and returns the fo
     // Any other key is left to the control that has the focus.
     dialog.props.onKeyDown({ key: 'Enter', preventDefault() { throw new Error('not prevented') } })
 
+    // Chromium can keep the disabled Save button active until the next frame.
+    const saving = busy => act(async () => { tree.update(h(Modal, { title: '详情', busy })) })
+    last.disabled = true
+    globalThis.document.activeElement = last
+    await saving(true)
+    assert.equal(focused.at(-1), 'panel')
+    last.disabled = false
+    globalThis.document.activeElement = panel
+    panel.querySelector = selector => selector.includes('aria-invalid') ? last : first
+    await saving(false)
+    assert.equal(focused.at(-1), 'last', 'a failed save returns focus to the invalid field')
+
     await act(async () => { tree.unmount() })
     assert.equal(focused.at(-1), 'opener')
     assert.equal(globalThis.document.body.style.overflow, 'auto', 'the page scroll is restored')

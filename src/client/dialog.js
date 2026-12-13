@@ -78,6 +78,20 @@ export function Modal({ title, titleId, closeLabel, onClose, busy = false, child
     }
   }, [])
 
+  // A focused button loses focus when a save disables it. Keep Tab inside the
+  // dialog and hand focus to the first correctable field if the save fails.
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel || !hasDom()) return
+    const active = document.activeElement
+    if (busy && (active === document.body || (active?.disabled && panel.contains(active)))) panel.focus()
+    if (!busy && active === panel) {
+      const invalid = panel.querySelector('[aria-invalid="true"]:not(:disabled)')
+      const target = invalid ?? panel.querySelector(FOCUSABLE)
+      target?.focus()
+    }
+  }, [busy])
+
   const keepFocusInside = event => {
     if (event.key !== 'Tab' || !hasDom()) return
     const panel = panelRef.current

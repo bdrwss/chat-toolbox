@@ -1,35 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import React from 'react'
 import renderer from 'react-test-renderer'
+import { act, click, envelope, flush, h, renderPage, textOf as instanceText, translator as createTranslator } from './hub-ui.js'
 import { HUB_PANEL_ID, HubPage, registerHub } from '../src/hub/page.js'
 import { ExpertIcon, HubPanelIcon, PresetIcon, SkillIcon } from '../src/hub/icons.js'
-import { hubZh } from '../src/hub/locale.js'
+import { hubEn, hubZh } from '../src/hub/locale.js'
 import { mcpSettingsZh } from '../src/mcp/page.js'
-
-const { act } = renderer
-const h = React.createElement
-
-function createTranslator(dict) {
-  return (key, params = {}) => {
-    let text = dict[key] ?? key
-    for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value))
-    return text
-  }
-}
-
-/** Concatenated text below one rendered instance. */
-function instanceText(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(instanceText).join(' ')
-  if (Array.isArray(node.children)) return node.children.map(instanceText).join(' ')
-  return ''
-}
-
-function envelope(value) {
-  return { ok: true, value }
-}
 
 const MCP_OVERVIEW = {
   available: true,
@@ -80,26 +56,7 @@ function createRemote({ mcpOverview = MCP_OVERVIEW, mcpError } = {}) {
   }
 }
 
-async function flush() {
-  await act(async () => { await Promise.resolve() })
-}
-
-const mountedTrees = new Set()
-
-async function mount(remote) {
-  let tree
-  await act(async () => { tree = renderer.create(h(HubPage, { remote, t: createTranslator({ ...hubZh, ...mcpSettingsZh }) })) })
-  await flush()
-  mountedTrees.add(tree)
-  return tree
-}
-
-test.afterEach(async () => {
-  for (const tree of mountedTrees) {
-    await act(async () => { tree.unmount() })
-  }
-  mountedTrees.clear()
-})
+const mount = remote => renderPage(HubPage, { ...hubZh, ...mcpSettingsZh }, { remote })
 
 function tabButtons(tree) {
   return tree.root.findAll(node => node.type === 'button' && node.props.role === 'tab')
@@ -111,11 +68,6 @@ function visiblePanel(tree) {
 
 function panelText(tree) {
   return instanceText(visiblePanel(tree))
-}
-
-async function click(node) {
-  await act(async () => { node.props.onClick() })
-  await flush()
 }
 
 test('the page shows three tabs and switches the visible panel', async () => {
@@ -222,6 +174,17 @@ test('the header summarizes what each tab can show', async () => {
   assert.ok(text.includes(hubZh.hubExpertsSummary.replace('{count}', '4')))
   assert.ok(text.includes(hubZh.hubSkillsSummary))
   assert.ok(text.includes(hubZh.hubConnectorsSummary.replace('{count}', '1').replace('{mode}', hubZh.hubWritable)))
+})
+
+test('a single entry uses singular English and an unavailable Host cannot inherit the previous counts', async () => {
+  const remote = createRemote()
+  remote.hubStatus = async () => ({ experts: { available: true, count: 1 }, connectors: { available: true, count: 1 } })
+  const tree = await renderPage(HubPage, hubEn, { remote })
+  assert.ok(instanceText(tree.toJSON()).includes('1 expert preset · 1 MCP connector · read-only'))
+  const replacement = createRemote()
+  delete replacement.hubStatus
+  await act(async () => { tree.update(h(HubPage, { remote: replacement, t: createTranslator(hubEn) })) })
+  assert.equal(tree.root.findAllByProps({ className: 'dsh-ct-hub-summary' }).length, 0)
 })
 
 test('a build without the status read keeps the plain subtitle', async () => {

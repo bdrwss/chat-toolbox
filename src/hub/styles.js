@@ -14,16 +14,17 @@ export const HUB_STYLES = `
 .dsh-ct-hub-body{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .dsh-ct-hub-panel{display:flex;flex-direction:column;gap:12px;animation:dsh-ct-hub-fade .16s ease-out}
 .dsh-ct-hub-panel[hidden]{display:none}
-.dsh-ct-hub-tab{display:flex;flex-direction:column;gap:12px}
+.dsh-ct-hub-tab{display:flex;flex-direction:column;gap:12px;container-type:inline-size;overflow-wrap:anywhere}
 .dsh-ct-hub-status{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}
 @keyframes dsh-ct-hub-fade{from{opacity:0}to{opacity:1}}
 
 /* ---------- Tabs ---------- */
 /* The selected tab is one pill that slides to the active tab, so switching
    reads as a single movement instead of two buttons trading a background. */
-.dsh-ct-hub-tabs{position:relative;width:min(100%,360px)}
-.dsh-ct-hub-tab-indicator{position:absolute;top:2px;bottom:2px;left:2px;width:calc((100% - 4px)/3);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 0 0 .5px var(--dsw-alias-border-l2);pointer-events:none;transition:transform .18s ease}
-.dsh-ct-hub-tabs .dsh-mr-tab{position:relative;z-index:1}
+.dsh-ct-hub-tabs{position:relative;box-sizing:border-box;width:min(100%,364px)}
+.dsh-ct-hub-tab-indicator{position:absolute;top:2px;bottom:2px;inset-inline-start:2px;width:calc((100% - 8px)/3);border-radius:8px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 0 0 .5px var(--dsw-alias-border-l2);pointer-events:none;transition:transform .18s ease}
+.dsh-ct-hub-tab-indicator:dir(rtl){scale:-1 1}
+.dsh-ct-hub-tabs .dsh-mr-tab{position:relative;z-index:1;padding-inline:2px}
 .dsh-ct-hub-tabs .dsh-mr-tab[aria-selected=true]{background:transparent;box-shadow:none}
 
 /* ---------- Toolbar ---------- */
@@ -36,12 +37,20 @@ export const HUB_STYLES = `
 .dsh-ct-hub-search{flex:1 1 auto;min-width:0;box-sizing:border-box;height:32px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px}
 .dsh-ct-hub-search:focus{outline:none;border-color:var(--dsw-alias-link,#2563eb);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-link,#2563eb) 18%,transparent)}
 
+.dsh-ct-hub-toolbar button{flex:none;white-space:nowrap}
+@container (max-width:420px){
+  .dsh-ct-hub-toolbar{flex-wrap:wrap;justify-content:flex-end}
+  .dsh-ct-hub-toolbar .dsh-ct-hub-search{flex-basis:100%}
+  .dsh-ct-hub-toolbar button{padding-inline:10px}
+  .dsh-ct-hub-toolbar .dsh-ct-hub-btn-sm{margin-inline-end:auto}
+}
+
 /* ---------- Sections and cards ---------- */
 .dsh-ct-hub-section{display:flex;flex-direction:column;gap:8px}
 .dsh-ct-hub-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .dsh-ct-hub-section-title{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .dsh-ct-hub-section-count{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
-.dsh-ct-hub-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.dsh-ct-hub-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px}
 .dsh-ct-hub-item{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dsh-ct-hub-item-head{display:flex;align-items:flex-start;gap:10px;min-width:0}
 .dsh-ct-hub-avatar{flex:none;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-secondary);font-size:14px;font-weight:600}
@@ -50,8 +59,8 @@ export const HUB_STYLES = `
 .dsh-ct-hub-item-text{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dsh-ct-hub-item-name{margin:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .dsh-ct-hub-item-id{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
-.dsh-ct-hub-badges{display:flex;flex-wrap:wrap;gap:6px}
-.dsh-ct-hub-badge{padding:1px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+.dsh-ct-hub-badges{display:flex;flex-wrap:wrap;gap:6px;overflow-wrap:anywhere}
+.dsh-ct-hub-badge{padding:1px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:11px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .dsh-ct-hub-badge-warn{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 78%,var(--dsw-alias-label-primary,#111827))}
 .dsh-ct-hub-badge-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
 .dsh-ct-hub-item-desc{margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
@@ -68,7 +77,7 @@ export const HUB_STYLES = `
 .dsh-ct-hub-detail-desc{display:block;-webkit-line-clamp:unset;overflow:visible}
 .dsh-ct-hub-detail-note{display:flex;flex-direction:column;gap:2px}
 .dsh-ct-hub-detail-label{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}
-.dsh-ct-hub-field{display:flex;flex-direction:column;gap:4px}
+.dsh-ct-hub-field{display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
 .dsh-ct-hub-field label{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .dsh-ct-hub-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .dsh-ct-hub-count{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}

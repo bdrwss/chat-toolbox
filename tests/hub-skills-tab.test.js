@@ -1,29 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import React from 'react'
-import renderer from 'react-test-renderer'
+import { act, buttonByText, buttons, change, click, dialogs, flush, h, pageText, renderPage, textOf, translator, withClipboard } from './hub-ui.js'
 import { SKILL_FIELD_LIMITS, SkillsTab } from '../src/hub/skills-tab.js'
 import { SKILL_LIMITS } from '../src/hub/skills.js'
 import { hubZh } from '../src/hub/locale.js'
-
-const { act } = renderer
-const h = React.createElement
-
-function translator(dict) {
-  return (key, params = {}) => {
-    let text = dict[key] ?? key
-    for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value))
-    return text
-  }
-}
-
-function textOf(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOf).join(' ')
-  if (Array.isArray(node.children)) return textOf(node.children)
-  return ''
-}
 
 const SKILL = {
   name: 'meeting-notes',
@@ -72,45 +52,7 @@ function createRemote({ overview = OVERVIEW, read, save, remove } = {}) {
   }
 }
 
-async function flush() {
-  await act(async () => { await Promise.resolve() })
-}
-
-async function mount(remote, sessionId = 'session-1') {
-  let tree
-  await act(async () => {
-    tree = renderer.create(h(SkillsTab, { remote, t: translator(hubZh), sessionId }))
-  })
-  await flush()
-  return tree
-}
-
-function pageText(tree) {
-  return textOf(tree.toJSON())
-}
-
-function buttons(tree) {
-  return tree.root.findAll(node => node.type === 'button')
-}
-
-function buttonByText(tree, label) {
-  return buttons(tree).find(node => textOf(node.props.children) === label)
-}
-
-function dialogs(tree) {
-  return tree.root.findAll(node => node.props.role === 'dialog')
-}
-
-async function click(node) {
-  await act(async () => { node.props.onClick() })
-  await flush()
-}
-
-async function change(tree, id, value) {
-  const input = tree.root.find(node => node.props.id === id)
-  await act(async () => { input.props.onChange({ target: { value, checked: value } }) })
-  await flush()
-}
+const mount = (remote, sessionId = 'session-1') => renderPage(SkillsTab, hubZh, { remote, sessionId })
 
 test('the session id is sent with the overview request and scope copy is session-specific', async () => {
   const remote = createRemote()
@@ -133,11 +75,37 @@ test('changing the current session reloads with the new scope', async () => {
   assert.deepEqual(overviewCalls.at(-1).request, { sessionId: 'session-2' })
 })
 
+test('a late catalog cannot replace a different session or its loading state', async () => {
+  let finish
+  const remote = createRemote()
+  remote.skillsOverview = ({ sessionId }) => sessionId === 'first' ? new Promise(resolve => { finish = resolve }) : OVERVIEW
+  const tree = await mount(remote, 'first')
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'next' })) })
+  assert.ok(pageText(tree).includes(SKILL.name))
+  await act(async () => { finish({ ...OVERVIEW, skills: [] }) })
+  assert.ok(pageText(tree).includes(SKILL.name))
+})
+
+test('leaving a session closes its pending skill preview and ignores late content', async () => {
+  let finish
+  const remote = createRemote()
+  remote.skillsRead = () => new Promise(resolve => { finish = resolve })
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillDetail))
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'other' })) })
+  await act(async () => { finish({ ...SKILL, content: 'previous session' }) })
+  assert.equal(dialogs(tree).length, 0)
+  assert.equal(pageText(tree).includes('previous session'), false)
+})
+
 test('without a session the request is empty and the registry scope is explained', async () => {
   const remote = createRemote({ overview: { ...OVERVIEW, source: 'registry', sessionScoped: false } })
   const tree = await mount(remote, null)
   assert.deepEqual(remote.calls[0].request, {})
   assert.ok(pageText(tree).includes(hubZh.hubSkillsScopeRegistry))
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: NaN })) })
+  assert.ok(pageText(tree).includes(SKILL.name))
+  assert.equal(remote.calls.length, 1)
 })
 
 test('search filters by name and description', async () => {
@@ -162,6 +130,44 @@ test('details request includes the session scope and open a dialog with the body
   assert.ok(pageText(tree).includes('# 正文'))
   await click(buttonByText(tree, hubZh.hubSkillClose))
   assert.equal(dialogs(tree).length, 0)
+})
+
+test('rebinding labels while a skill preview loads does not reread the file', async () => {
+  let count = 0
+  const remote = createRemote()
+  remote.skillsRead = () => { count++; return new Promise(() => {}) }
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillDetail))
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'session-1' })) })
+  assert.equal(count, 1)
+})
+
+test('a delete confirmation cannot follow the skill name into another session', async () => {
+  const remote = createRemote()
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillRemove))
+  const confirm = buttonByText(tree, hubZh.hubSkillRemoveConfirm).props.onClick
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'different' })) })
+  assert.equal(dialogs(tree).length, 0)
+  await act(async () => { confirm() })
+  assert.equal(remote.calls.some(call => call.op === 'remove'), false)
+})
+
+for (const ok of [true, false]) test(`a previous session's ${ok ? 'completed' : 'failed'} deletion leaves the new draft intact`, async () => {
+  const remote = createRemote()
+  let finish
+  remote.skillsRemove = () => new Promise(resolve => { finish = resolve })
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillRemove))
+  await click(buttonByText(tree, hubZh.hubSkillRemoveConfirm))
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'next' })) })
+  await click(buttonByText(tree, hubZh.hubSkillNew))
+  assert.equal(dialogs(tree).length, 1)
+  await change(tree, 'dsh-ct-hub-skill-name', 'second')
+  await act(async () => { finish({ ok, error: { message: 'delete failed' } }) })
+  assert.equal(tree.root.findByProps({ id: 'dsh-ct-hub-skill-name' }).props.value, 'second')
+  assert.ok(pageText(tree).includes(ok ? hubZh.hubSkillRemoved : 'delete failed'))
+  assert.deepEqual(remote.calls.map(call => call.request.sessionId), ok ? ['session-1', 'next', 'next'] : ['session-1', 'next'])
 })
 
 test('a remote-only skill explains that no file can be previewed', async () => {
@@ -191,6 +197,56 @@ test('adding a skill sends all fields and refreshes the list', async () => {
   })
   assert.equal(remote.calls.filter(call => call.op === 'overview').length, 2)
   assert.ok(pageText(tree).includes(hubZh.hubSkillSaved))
+})
+
+test('a pending save follows the active catalog and keeps its original payload', async () => {
+  const remote = createRemote()
+  const writes = []
+  let finish
+  remote.skillsSave = request => new Promise(resolve => { writes.push(request); finish = resolve })
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillNew))
+  for (const label of tree.root.findAllByType('label')) {
+    if (label.props.htmlFor) assert.ok(tree.root.findByProps({ id: label.props.htmlFor }))
+  }
+  await change(tree, 'dsh-ct-hub-skill-name', 'new-skill')
+  const submit = buttonByText(tree, hubZh.hubSkillSave).props.onClick
+  await act(async () => { submit(); submit() })
+  for (const field of dialogs(tree)[0].findAll(node => ['input', 'textarea'].includes(node.type))) {
+    assert.equal(field.props.disabled, true, 'saved values cannot diverge from the form while a write is pending')
+  }
+  await act(async () => { tree.update(h(SkillsTab, { remote, t: translator(hubZh), sessionId: 'latest' })) })
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].skill.name, 'new-skill')
+  assert.equal(dialogs(tree).length, 1)
+  await act(async () => { finish({ ok: true }) })
+  assert.equal(dialogs(tree).length, 0)
+  assert.deepEqual(remote.calls.map(call => call.request.sessionId), ['session-1', 'latest', 'latest'])
+})
+
+test('batched field changes and a validation retry preserve the full draft', async () => {
+  const remote = createRemote()
+  const writes = []
+  remote.skillsSave = ({ skill }) => {
+    writes.push(skill)
+    return writes.length === 1 ? { ok: false, error: { details: { errors: { name: 'required' } } } } : { ok: true }
+  }
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubSkillNew))
+  const [user, model] = tree.root.findAllByProps({ type: 'checkbox' })
+  await act(async () => {
+    user.props.onChange({ target: { checked: false } })
+    model.props.onChange({ target: { checked: false } })
+  })
+  await click(buttonByText(tree, hubZh.hubSkillSave))
+  assert.ok(pageText(tree).includes(hubZh.hubSkillErrorNameRequired))
+  const invalid = tree.root.findByProps({ 'aria-invalid': true })
+  assert.equal(invalid.props.id, 'dsh-ct-hub-skill-name')
+  assert.equal(tree.root.findByProps({ id: invalid.props['aria-describedby'] }).props.children, hubZh.hubSkillErrorNameRequired)
+  await change(tree, 'dsh-ct-hub-skill-name', 'updated')
+  await click(buttonByText(tree, hubZh.hubSkillSave))
+  assert.deepEqual(writes.map(skill => [skill.name, skill.userInvocable, skill.modelInvocable]), [['', false, false], ['updated', false, false]])
+  assert.equal(dialogs(tree).length, 0)
 })
 
 test('validation errors from the Host appear beside their fields', async () => {
@@ -236,6 +292,10 @@ test('session-catalog fallback and manifest warnings are visible', async () => {
   const text = pageText(tree)
   assert.ok(text.includes(hubZh.hubSkillsSessionFallback))
   assert.ok(text.includes(hubZh.hubSkillManifestWarning))
+  assert.equal(buttonByText(tree, hubZh.hubSkillRemove)?.props.disabled, true)
+  assert.equal(buttonByText(tree, hubZh.hubSkillNew)?.props.disabled, true)
+  await click(buttonByText(tree, hubZh.hubSkillDetail))
+  assert.ok(pageText(tree).includes('# 正文'))
 })
 
 test('a failed overview shows the error', async () => {
@@ -276,23 +336,13 @@ test('the detail dialog shows the full description, the badges, and the when-to-
 })
 
 test('the detail dialog copies the file it shows', async () => {
-  const written = []
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  Object.defineProperty(globalThis, 'navigator', {
-    value: { clipboard: { writeText: async text => { written.push(text) } } },
-    configurable: true,
-    writable: true,
-  })
-  try {
+  await withClipboard(async written => {
     const tree = await mount(createRemote())
     await click(buttonByText(tree, hubZh.hubSkillDetail))
     await click(buttonByText(tree, hubZh.hubCopy))
     assert.deepEqual(written, ['# 正文'])
     assert.ok(pageText(tree).includes(hubZh.hubCopied))
-  } finally {
-    if (original === undefined) delete globalThis.navigator
-    else Object.defineProperty(globalThis, 'navigator', original)
-  }
+  })
 })
 
 test('a search with no match can be cleared', async () => {

@@ -1,34 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import React from 'react'
-import renderer from 'react-test-renderer'
+import { act, buttonByText, buttons, change as type, click, dialogs, envelope, flush, pageText, renderPage, textOf as textOfNode, withClipboard } from './hub-ui.js'
 import { EXPERT_FIELD_LIMITS, ExpertsTab } from '../src/hub/experts-tab.js'
 import { EXPERT_LIMITS } from '../src/hub/experts.js'
 import { hubZh } from '../src/hub/locale.js'
-
-const { act } = renderer
-const h = React.createElement
-
-function createTranslator(dict) {
-  return (key, params = {}) => {
-    let text = dict[key] ?? key
-    for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{${name}}`, String(value))
-    return text
-  }
-}
-
-/** Concatenated text of one rendered node, instances included. */
-function textOfNode(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOfNode).join(' ')
-  if (Array.isArray(node.children)) return textOfNode(node.children)
-  return ''
-}
-
-function envelope(value) {
-  return { ok: true, value }
-}
 
 function failure(message, code = 'chatToolbox/expert-failed', details = {}) {
   return { ok: false, error: { code, message, details } }
@@ -79,45 +54,7 @@ function createRemote({ overview = OVERVIEW, read, save, remove } = {}) {
   }
 }
 
-async function flush() {
-  await act(async () => { await Promise.resolve() })
-}
-
-async function mount(remote, startSession) {
-  let tree
-  await act(async () => {
-    tree = renderer.create(h(ExpertsTab, { remote, t: createTranslator(hubZh), startSession }))
-  })
-  await flush()
-  return tree
-}
-
-function pageText(tree) {
-  return textOfNode(tree.toJSON())
-}
-
-function buttons(tree) {
-  return tree.root.findAll(node => node.type === 'button')
-}
-
-function buttonByText(tree, label) {
-  return buttons(tree).find(node => textOfNode(node.props.children) === label)
-}
-
-function dialogs(tree) {
-  return tree.root.findAll(node => node.props.role === 'dialog')
-}
-
-async function click(node) {
-  await act(async () => { node.props.onClick() })
-  await flush()
-}
-
-async function type(tree, id, value) {
-  const input = tree.root.find(node => node.props.id === id)
-  await act(async () => { input.props.onChange({ target: { value } }) })
-  await flush()
-}
+const mount = (remote, startSession) => renderPage(ExpertsTab, hubZh, { remote, startSession })
 
 test('the tab lists my experts and the host presets', async () => {
   const tree = await mount(createRemote())
@@ -248,6 +185,44 @@ test('a new expert is sent with every field and re-read afterwards', async () =>
   assert.ok(pageText(tree).includes(hubZh.hubExpertsSaved))
 })
 
+for (const label of [hubZh.hubExpertsDetail, hubZh.hubExpertsEdit]) test(`a closed ${label} read cannot replace a new draft`, async () => {
+  let finish
+  const remote = createRemote()
+  remote.expertsRead = () => new Promise(resolve => { finish = resolve })
+  const tree = await mount(remote)
+  await click(buttonByText(tree, label))
+  await click(buttons(tree).find(node => node.props['aria-label'] === hubZh.hubCloseDialog))
+  await click(buttonByText(tree, hubZh.hubExpertsNew))
+  await type(tree, 'dsh-ct-hub-expert-name', 'draft')
+  await act(async () => { finish(envelope({ ...EXPERT, prompt: 'late content', kind: 'expert' })) })
+  assert.equal(dialogs(tree).length, 1)
+  assert.equal(tree.root.findByProps({ id: 'dsh-ct-hub-expert-name' }).props.value, 'draft')
+})
+
+for (const [op, open, submit] of [
+  ['save', hubZh.hubExpertsNew, hubZh.hubExpertsSave],
+  ['remove', hubZh.hubExpertsRemove, hubZh.hubExpertsRemoveConfirm],
+]) test(`two clicks before the next render send one expert ${op}`, async () => {
+  const remote = createRemote()
+  const tree = await mount(remote)
+  await click(buttonByText(tree, open))
+  const { onClick } = buttonByText(tree, submit).props
+  await act(async () => { onClick(); onClick() })
+  assert.equal(remote.calls.filter(call => call.op === op).length, 1)
+})
+
+test('a cancelled confirmation stays invalid when the same expert is selected again', async () => {
+  const remote = createRemote()
+  const tree = await mount(remote)
+  await click(buttonByText(tree, hubZh.hubExpertsRemove))
+  const confirm = buttonByText(tree, hubZh.hubExpertsRemoveConfirm).props.onClick
+  await click(buttonByText(tree, hubZh.hubExpertsCancel))
+  await click(buttonByText(tree, hubZh.hubExpertsRemove))
+  await act(async () => { confirm() })
+  assert.equal(remote.calls.some(call => call.op === 'remove'), false)
+  assert.equal(dialogs(tree).length, 1)
+})
+
 test('the identifier cannot change while editing an existing expert', async () => {
   const remote = createRemote({
     read: { kind: 'expert', id: 'legal-reviewer', name: '法律审阅', base: 'standard', prompt: '你是法律审阅专家。', presetId: EXPERT.presetId, status: 'registered' },
@@ -319,6 +294,19 @@ test('a failing overview shows the error and no lists', async () => {
   assert.ok(!text.includes('法律审阅'))
 })
 
+test('an incomplete refresh leaves the last good catalog usable and a later refresh clears the error', async () => {
+  const remote = createRemote()
+  const tree = await mount(remote)
+  const load = remote.expertsOverview
+  remote.expertsOverview = async () => envelope({ available: true, experts: null })
+  await click(buttonByText(tree, hubZh.hubRefresh))
+  assert.ok(pageText(tree).includes(hubZh.hubExpertsLoadFailed))
+  assert.ok(pageText(tree).includes(EXPERT.name))
+  remote.expertsOverview = load
+  await click(buttonByText(tree, hubZh.hubRefresh))
+  assert.ok(!pageText(tree).includes(hubZh.hubExpertsLoadFailed))
+})
+
 test('a profile without the preset registry explains that experts cannot be created', async () => {
   const tree = await mount(createRemote({
     overview: { available: false, reason: 'presets-missing', presets: [], experts: [{ ...EXPERT, status: 'unregistered' }] },
@@ -368,14 +356,7 @@ test('详情 shows what an expert builds on and how long its prompt is', async (
 })
 
 test('the detail dialog copies the document it shows', async () => {
-  const written = []
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  Object.defineProperty(globalThis, 'navigator', {
-    value: { clipboard: { writeText: async text => { written.push(text) } } },
-    configurable: true,
-    writable: true,
-  })
-  try {
+  await withClipboard(async written => {
     const remote = createRemote({ read: { kind: 'preset', id: 'standard', content: '- id: persona' } })
     const tree = await mount(remote)
     const detailButtons = buttons(tree).filter(node => textOfNode(node.props.children) === hubZh.hubExpertsDetail)
@@ -383,10 +364,7 @@ test('the detail dialog copies the document it shows', async () => {
     await click(buttonByText(tree, hubZh.hubCopy))
     assert.deepEqual(written, ['- id: persona'])
     assert.ok(pageText(tree).includes(hubZh.hubCopied))
-  } finally {
-    if (original === undefined) delete globalThis.navigator
-    else Object.defineProperty(globalThis, 'navigator', original)
-  }
+  })
 })
 
 test('a search with no match says so and can be cleared', async () => {
