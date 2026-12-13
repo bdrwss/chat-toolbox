@@ -16,6 +16,7 @@ const temp = mkdtempSync(join(root, 'node_modules', '.toolbox-bench-'))
 const rounds = 9
 const contextCase = 'assemble prompt context / 30k events'
 const snapshotCase = 'capture burst / 40 snapshot files'
+const manifestCase = '8 sequential manifest saves / 2k files'
 const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i))
 
 function counts(dir, names) {
@@ -84,8 +85,9 @@ async function scenarios(dir, { catalog, rows, events, servers, tree, snapshotFi
   const { parseServerJson } = await load('mcp/draft')
   const { scanManifest } = await load('workspace-baseline')
   const { FileSnapshotStore } = await load('file-snapshots')
-  const { WorkspaceBaselineStore } = await load('workspace-baseline-store')
+  const { WorkspaceBaselineStore, capturedManifest } = await load('workspace-baseline-store')
   const entries = (await scanManifest(tree)).entries
+  const paths = range(2000, i => [join('src', `dir-${i % 80}`, `file-${i}.js`), { mtimeMs: i + 0.25, size: i }])
   const { workspaces, sessions } = catalog
   let writes = 0
   let snapshots = 0
@@ -133,6 +135,23 @@ async function scenarios(dir, { catalog, rows, events, servers, tree, snapshotFi
         snapshotVerified = true
       }
       return { files: snapshotFiles.length, bytes }
+    },
+    [manifestCase]: async () => {
+      const statePath = join(temp, `${dir === root ? 'current' : 'base'}-seq-${++writes}.json`)
+      const store = new WorkspaceBaselineStore(undefined, { statePath })
+      for (let i = 0; i < 8; i++) {
+        // A real scan has a private table. Change one file and wait for each atomic save.
+        const files = new Map(paths).set(paths[i][0], { mtimeMs: i + 1, size: i + 100 })
+        const dirs = new Set(range(80, n => join('src', `dir-${n}`)))
+        store.set(`m${i}`, capturedManifest?.(tree, i, files, dirs)
+          ?? { root: tree, startedAt: i, entries: files, dirs, content: new Map() })
+        await store.saving
+      }
+      const text = readFileSync(statePath, 'utf8')
+      const { baselines } = JSON.parse(text)
+      assert.equal(Object.keys(baselines).length, 8)
+      for (let i = 0; i < 8; i++) assert.deepEqual(baselines[`m${i}`].entries[paths[i][0]], [i + 1, i + 100])
+      return text
     },
   }
 }
@@ -221,10 +240,8 @@ try {
     assert.deepStrictEqual(await current[name](), expected, name)
     results.push(await compare(name, index => sample([old, current][index][name], expected)))
   }
-  // Keep the original nine-case score comparable. The assembly case exercises the
-  // history path a second time with an in-memory Host, and the snapshot burst is a
-  // disk-bound path; both are reported alone.
-  const core = results.filter(item => item.name !== contextCase && item.name !== snapshotCase)
+  // Keep the original nine-case score comparable. Report the additional paths separately.
+  const core = results.filter(item => ![contextCase, snapshotCase, manifestCase].includes(item.name))
   console.log(JSON.stringify({
     base, node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model, rounds,
     baselineSize: counts(before, git('ls-tree', '-rz', '--name-only', base)),
@@ -232,6 +249,7 @@ try {
     geometricMean: Math.exp(core.reduce((sum, result) => sum + Math.log(result.speedup), 0) / core.length),
     results: core, supplemental: results.find(item => item.name === contextCase),
     snapshotCapture: results.find(item => item.name === snapshotCase),
+    manifestSaves: results.find(item => item.name === manifestCase),
     browser: args.includes('--browser') ? await browserSearch(before, inputs) : undefined,
   }, null, 2))
 } finally {

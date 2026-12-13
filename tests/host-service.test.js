@@ -1,7 +1,7 @@
-import { home as scratchDir } from './isolated-home.js'
+import { home as scratchDir, scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { existsSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -11,9 +11,6 @@ import TYPERT_REMOTE from '../remote.js'
 
 /** Name of the environment variable that opts `translateChat` into writing its diagnostics log. */
 const TRANSLATE_LOG_ENV = 'DSH_CHAT_TOOLBOX_TRANSLATE_LOG'
-
-// All workspaces, profiles, dictionaries and optional diagnostics stay in a private tree.
-const scratch = prefix => mkdtemp(join(scratchDir, prefix))
 
 /** Run `run` with one environment variable temporarily replaced (`undefined` unsets it). */
 async function withEnv(name, value, run) {
@@ -1418,6 +1415,27 @@ test('a newer baseline cannot offer an older tool original for manual deletion',
   assert.deepEqual(result.untracked.modified, [busy])
   assert.deepEqual(result.untracked.created, [])
   assert.equal(result.cleanedCount, 1)
+})
+
+for (const source of ['live', 'disk', 'disk with later tool']) test(`recall respects evidence for a root file called __proto__ from ${source}`, async t => {
+  const root = await scratch()
+  const { service } = await createMockHost(t, { workspaces: [{ path: root, sessionIds: ['s'] }] })
+  const file = join(root, '__proto__')
+  const { snapshots, baselines } = service
+  snapshots.setActiveMessage('s', 'm')
+  if (source === 'live') await service.recordBaseline('s', 'm')
+  else {
+    // Older writers omitted this name even when it was present in the original scan.
+    await writeFile(baselines.statePath, JSON.stringify({ version: 1, baselines: { m: { root, entries: {}, startedAt: 1 } } }))
+    service.config = { persist: true }
+    service.refreshSettings()
+    if (source === 'disk with later tool') snapshots.addCreated('m', [file])
+  }
+  await writeFile(file, 'current')
+  const result = await service.restoreFilesForRecall(makeEvents([userMsg('m', 'work')]), 0, 'child')
+  assert.equal(existsSync(file), source !== 'live')
+  assert.deepEqual(result.untracked.modified, source === 'live' ? [] : [file])
+  assert.deepEqual(result.untracked.created, [])
 })
 
 test('failed restores reach the warning list even for a file captured by a tool', async t => {

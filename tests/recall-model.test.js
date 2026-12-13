@@ -6,10 +6,10 @@
  * sequence and keeps an independent ledger of what every message should hold, so
  * a combination nobody wrote a test for still fails with the seed to reproduce it.
  */
+import { scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FileSnapshotStore } from '../src/file-snapshots.js'
 
@@ -153,10 +153,8 @@ async function runSeed(seed, dir) {
   await store.close()
 }
 
-test('random capture, recall and undo sequences agree with an independent model', async t => {
+test('random capture, recall and undo sequences agree with an independent model', async () => {
   for (const seed of [3, 11, 29, 47, 83, 101, 149, 211, 307, 401, 503, 601]) {
-    const dir = await mkdtemp(join(tmpdir(), 'mr-recall-model-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
-    await runSeed(seed, dir)
+    await runSeed(seed, await scratch())
   }
 })

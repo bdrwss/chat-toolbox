@@ -1,15 +1,9 @@
+import { scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile, unlink, access } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile, unlink, access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { FileSnapshotStore } from '../src/file-snapshots.js'
-
-async function scratch(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-snap-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return dir
-}
 
 const exists = p => access(p).then(() => true, () => false)
 
@@ -91,8 +85,8 @@ test('a failed pre-restore read leaves the original available for another recall
   assert.equal(value.toString(), 'before')
 })
 
-test('recall restores added, modified, created, and deleted files newest to oldest', async t => {
-  const dir = await scratch(t)
+test('recall restores added, modified, created, and deleted files newest to oldest', async () => {
+  const dir = await scratch()
   const edited = join(dir, 'a.js')
   const created = join(dir, 'new', 'b.js')
   const removed = join(dir, 'c.js')
@@ -124,8 +118,8 @@ test('recall restores added, modified, created, and deleted files newest to olde
   assert.equal(await readFile(created, 'utf8'), 'new\n')
 })
 
-test('recalling only the later message keeps earlier message changes', async t => {
-  const dir = await scratch(t)
+test('recalling only the later message keeps earlier message changes', async () => {
+  const dir = await scratch()
   const f = join(dir, 'x.txt')
   await writeFile(f, 'v0')
   const store = new FileSnapshotStore()
@@ -135,8 +129,8 @@ test('recalling only the later message keeps earlier message changes', async t =
   assert.equal(await readFile(f, 'utf8'), 'v1')
 })
 
-test('persists snapshots and redo across store instances', async t => {
-  const dir = await scratch(t)
+test('persists snapshots and redo across store instances', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state', 'snap.json')
   const file = join(dir, 'f.txt')
   const created = join(dir, 'new.txt')
@@ -163,8 +157,8 @@ test('persists snapshots and redo across store instances', async t => {
   assert.equal(await store.takeRedo('s2'), undefined)
 })
 
-test('a damaged current state stays intact even when a legacy file is present', async t => {
-  const dir = await scratch(t)
+test('a damaged current state stays intact even when a legacy file is present', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'current.json')
   const legacyStatePath = join(dir, 'legacy.json')
   await writeFile(legacyStatePath, '{"byMessage":{"old":{"order":1,"files":{}}}}')
@@ -180,8 +174,8 @@ test('a damaged current state stays intact even when a legacy file is present', 
   }
 })
 
-test('damaged file bytes and unknown formats never replace a workspace file or the saved state', async t => {
-  const dir = await scratch(t)
+test('damaged file bytes and unknown formats never replace a workspace file or the saved state', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   const path = join(dir, 'keep.txt')
   await writeFile(path, 'keep')
@@ -205,8 +199,8 @@ test('damaged file bytes and unknown formats never replace a workspace file or t
   }
 })
 
-test('late persistence preserves redo order and refuses to overwrite an unreadable state', async t => {
-  const dir = await scratch(t)
+test('late persistence preserves redo order and refuses to overwrite an unreadable state', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   await writeFile(statePath, '{')
   const damaged = new FileSnapshotStore(undefined, { statePath, persist: false })
@@ -228,8 +222,8 @@ test('late persistence preserves redo order and refuses to overwrite an unreadab
   assert.deepEqual(['old', 'first', 'last'].map(id => store.byMessage.get(id).order), [4, 16, 17])
 })
 
-test('recall before enabling persistence releases the earlier disk claim for the same session', async t => {
-  const dir = await scratch(t)
+test('recall before enabling persistence releases the earlier disk claim for the same session', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   await writeFile(statePath, JSON.stringify({ activeMessage: { s: 'old' }, byMessage: { old: {} } }))
   const store = new FileSnapshotStore(undefined, { statePath, persist: false })
@@ -242,8 +236,8 @@ test('recall before enabling persistence releases the earlier disk claim for the
   assert.deepEqual(Object.keys(saved.byMessage), ['old'])
 })
 
-test('a resumed message keeps the earliest file bytes when persistence turns on mid-capture', async t => {
-  const dir = await scratch(t)
+test('a resumed message keeps the earliest file bytes when persistence turns on mid-capture', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   const files = { finished: 'QQ==', pending: 'Qg==', disk: null }
   await writeFile(statePath, JSON.stringify({ byMessage: { resumed: { order: 1, files } } }))
@@ -278,8 +272,8 @@ test('closing waits for the original read already promised to a file tool', asyn
   assert.equal(await store.capture('s', 'late'), false)
 })
 
-test('reads the pre-rename state file once and saves it under the new path', async t => {
-  const dir = await scratch(t)
+test('reads the pre-rename state file once and saves it under the new path', async () => {
+  const dir = await scratch()
   const legacyPath = join(dir, 'message-recall-pro', 'file-snapshots.json')
   const statePath = join(dir, 'chat-toolbox', 'file-snapshots.json')
   const file = join(dir, 'f.txt')
@@ -308,8 +302,8 @@ test('reads the pre-rename state file once and saves it under the new path', asy
   assert.equal(await readFile(file, 'utf8'), 'orig', 'legacy snapshots should still restore files')
 })
 
-test('addCreated marks created files for deletion and undo puts them back', async t => {
-  const dir = await scratch(t)
+test('addCreated marks created files for deletion and undo puts them back', async () => {
+  const dir = await scratch()
   const created = join(dir, 'shot.png')
   await writeFile(created, 'bytes')
   const store = new FileSnapshotStore()
@@ -328,8 +322,8 @@ test('addCreated marks created files for deletion and undo puts them back', asyn
   assert.equal(await readFile(created, 'utf8'), 'bytes')
 })
 
-test('addOriginal writes a pre-image captured outside the file tools', async t => {
-  const dir = await scratch(t)
+test('addOriginal writes a pre-image captured outside the file tools', async () => {
+  const dir = await scratch()
   const file = join(dir, 'edited.txt')
   await writeFile(file, 'after')
   const store = new FileSnapshotStore()
@@ -341,8 +335,8 @@ test('addOriginal writes a pre-image captured outside the file tools', async t =
   assert.equal(await readFile(file, 'utf8'), 'before')
 })
 
-test('addOriginal can recreate a file deleted outside the file tools', async t => {
-  const dir = await scratch(t)
+test('addOriginal can recreate a file deleted outside the file tools', async () => {
+  const dir = await scratch()
   const file = join(dir, 'gone.txt')
   const store = new FileSnapshotStore()
   store.setActiveMessage('s', 'm1')
@@ -351,8 +345,8 @@ test('addOriginal can recreate a file deleted outside the file tools', async t =
   assert.equal(await readFile(file, 'utf8'), 'keep')
 })
 
-test('baseline pre-images added by addOriginal stay memory-only when persisting', async t => {
-  const dir = await scratch(t)
+test('baseline pre-images added by addOriginal stay memory-only when persisting', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'snap.json')
   const store = new FileSnapshotStore(undefined, { statePath })
   store.setActiveMessage('s1', 'm1')
@@ -435,8 +429,8 @@ test('partial undo keeps only pending file data and releases the recalled encodi
   assert.deepEqual(pending.parts.map(part => part.path), ['blocked'])
 })
 
-test('a version 2 document loads, writes back byte for byte and restores files', async t => {
-  const dir = await scratch(t)
+test('a version 2 document loads, writes back byte for byte and restores files', async () => {
+  const dir = await scratch()
   const alpha = join(dir, 'alpha.txt')
   const created = join(dir, 'created.txt')
   const statePath = join(dir, 'state.json')

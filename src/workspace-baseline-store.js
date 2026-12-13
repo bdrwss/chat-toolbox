@@ -12,7 +12,57 @@
  * carries no file bytes. In-process content pre-images (for optional content-level
  * restore) live on the record as `content`, memory only, and are dropped on load.
  */
-import { JsonStore } from './host/json-store.js'
+import { JsonStore, orderedEntries, preservesKeyOrder } from './host/json-store.js'
+
+function encodeEntries(files) {
+  const table = Object.create(null)
+  for (const [path, value] of files) table[path] = [value.mtimeMs, value.size]
+  return table
+}
+
+// Early v1 writers silently omitted this root filename. No version marker
+// distinguishes their documents from later v1 saves. A live scan is definitive.
+const restored = new WeakSet()
+export const mayHaveSkipped = (record, path) => path === '__proto__' && restored.has(record)
+
+// A fresh scan or a validated disk record owns its table exclusively. Keep
+// the latest scan ready for immediate recall. Older scans need only their text.
+const packed = new WeakMap()
+export function capturedManifest(root, startedAt, files, dirs, content = new Map()) {
+  // Numeric filenames move to the front of a JSON object. Preserve scan order in memory.
+  if (files instanceof Map && !preservesKeyOrder(files)) return { root, startedAt, entries: files, dirs, content }
+  let exposed
+  const record = {
+    root, startedAt,
+    get entries() {
+      const saved = packed.get(record)
+      if (saved) record.entries = saved.files instanceof Map ? saved.files : decodeEntries(saved.files ?? JSON.parse(saved.text))
+      return exposed
+    },
+    // Exposed maps and their metadata can change in place. Stop caching them.
+    set entries(value) { packed.delete(record); exposed = value },
+    dirs, content,
+  }
+  packed.set(record, { files })
+  return record
+}
+
+function decodeEntries(table) {
+  const entries = new Map()
+  for (const path of Object.keys(table)) {
+    const [mtimeMs, size] = table[path]
+    entries.set(path, { mtimeMs, size })
+  }
+  return entries
+}
+
+function entriesText(record, latest) {
+  const saved = packed.get(record)
+  if (!saved) return JSON.stringify(encodeEntries(record.entries))
+  saved.text ??= JSON.stringify(saved.files instanceof Map ? encodeEntries(saved.files) : saved.files)
+  if (!latest) saved.files = undefined
+  return saved.text
+}
 
 export class WorkspaceBaselineStore extends JsonStore {
   /**
@@ -40,6 +90,7 @@ export class WorkspaceBaselineStore extends JsonStore {
 
   /** Store (and persist) the baseline for one message, then prune old ones. */
   set(messageId, record) {
+    this.latest = messageId
     this.map.set(messageId, record)
     this.prune()
     void this.save()
@@ -75,19 +126,18 @@ export class WorkspaceBaselineStore extends JsonStore {
     for (const [messageId, record] of saved) {
       if (!record?.root || typeof record.root !== 'string' || !record.entries
         || typeof record.entries !== 'object' || Array.isArray(record.entries)) continue
-      const entries = new Map()
-      const pairs = Object.entries(record.entries)
-      for (const [rel, pair] of pairs) {
-        if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) break
-        entries.set(rel, { mtimeMs: pair[0], size: pair[1] })
-      }
       // Even one missing entry can misclassify an existing file as newly created.
-      if (entries.size !== pairs.length) continue
+      const pairs = Object.values(record.entries)
+      if (pairs.some(pair => !Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]))) continue
+      // Older readers keep the first two numbers and discard any trailing data.
+      const files = pairs.some(pair => pair.length > 2) ? decodeEntries(record.entries) : record.entries
       const dirs = new Set(Array.isArray(record.dirs) ? record.dirs.filter(d => typeof d === 'string') : [])
       const startedAt = Number.isFinite(record.startedAt) ? record.startedAt : this.now()
       // Content pre-images are intentionally never persisted; recall after a restart
       // still detects created files, but not in-place edits to existing ones.
-      this.map.set(messageId, { root: record.root, startedAt, entries, dirs, content: new Map() })
+      const baseline = capturedManifest(record.root, startedAt, files, dirs)
+      restored.add(baseline)
+      this.map.set(messageId, baseline)
     }
     const incomplete = this.map.size !== saved.length
     // For the same turn and root the disk manifest predates the rescan. A file
@@ -111,11 +161,24 @@ export class WorkspaceBaselineStore extends JsonStore {
 
   serialize() {
     const baselines = Object.create(null)
-    for (const [messageId, record] of this.map) {
-      const entries = Object.create(null)
-      for (const [rel, value] of record.entries) entries[rel] = [value.mtimeMs, value.size]
-      baselines[messageId] = { root: record.root, startedAt: record.startedAt, entries, dirs: [...record.dirs] }
+    for (const [id, { root, startedAt, entries, dirs }] of this.map) {
+      baselines[id] = { root, startedAt, entries: encodeEntries(entries), dirs: [...dirs] }
     }
     return { version: 1, baselines }
+  }
+
+  serializeText() {
+    const parts = ['{"version":1,"baselines":{']
+    let separator = ''
+    for (const [id, record] of orderedEntries(this.map)) {
+      const { root, startedAt, dirs } = record
+      if (typeof root !== 'string' || !Number.isFinite(startedAt)) return super.serializeText()
+      const table = entriesText(record, id === this.latest)
+      parts.push(separator, JSON.stringify(id), ':{"root":', JSON.stringify(root), ',"startedAt":', startedAt,
+        ',"entries":', table, ',"dirs":', JSON.stringify([...dirs]), '}')
+      separator = ','
+    }
+    parts.push('}}')
+    return parts.join('')
   }
 }

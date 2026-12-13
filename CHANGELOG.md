@@ -7,9 +7,10 @@
 - Sidebar search indexes workspace labels and session titles once per refresh. PromptCraft reads recent history from the end and allocates names in one pass when importing profiles.
 - Snapshot and workspace stores combine pending saves, finish writes on unload, and preserve unreadable state files. Both services share the same Remote definitions for validation and documentation.
 - Snapshot saves assemble the document in one pass, reuse encoded originals and keep numeric file keys in the same order as earlier versions. Recall releases the cached encodings of in-memory originals. After a partial Undo, only files awaiting a retry retain encoded data. Workspace baseline contents stay in memory.
-- The recall and undo state machine now has a differential test: a seeded random sequence of captures, created-file markers, baseline pre-images, shell deletions and recalls is checked against an independent ledger of what every message should hold, so a combination without a dedicated test fails with the seed that reproduces it.
+- Repeated workspace saves reuse file lists from earlier scans. Recall opens older lists on demand and resolves each distinct parent directory once. The latest scan stays ready for immediate recall.
+- Seeded tests check capture, creation, deletion, recall and Undo against independent records of the expected file contents.
 - The snapshot compatibility test reloads a version 2 document and writes it to a fresh file. It verifies the saved bytes, restores a captured file, removes a created file and checks the old and new undo records.
-- Contributors can run `npm run benchmark -- --browser` against the pinned original revision, `npm run test:e2e:workspace` in a temporary browser profile and `npm run test:e2e -- --timings` against a disposable DSH Web instance. The benchmark reports the nine scored workloads, the prompt-assembly and snapshot-capture cases, and the browser sidebar.
+- Contributors can run `npm run benchmark -- --browser` against the pinned original revision, `npm run test:e2e:workspace` in a temporary browser profile and `npm run test:e2e -- --timings` against a disposable DSH Web instance. The benchmark scores nine workloads and separately measures prompt assembly, snapshot capture, sequential workspace saves and sidebar search in a browser.
 
 ### Added
 
@@ -20,7 +21,8 @@
 
 - Completed turns release their snapshot retention exemption. Concurrent running turns remain protected. Enabling persistence after starting in memory-only mode loads earlier records, including legacy snapshots, without reviving finished turns.
 - Resumed turns share the first workspace scan. Immediate recall waits for that scan so a later missing-file marker cannot erase a file the scan found. Cancelling before the first restore attempt leaves the files and snapshots in place. Once restoration starts, unloading waits for recall or Undo to finish saving its state.
-- Pending file captures finish before stores close. Damaged snapshot encodings no longer restore partial bytes. A store with unreadable or unsupported state keeps the original document on disk. Host tests use a temporary home directory.
+- Pending file captures finish before stores close. Damaged snapshot encodings no longer restore partial bytes. A store with unreadable or unsupported state keeps the original document on disk. Host and recall tests share a temporary home fixture.
+- After a restart, recall preserves a root file named `__proto__` and flags it for review if the saved list omitted it. Earlier versions could omit this name even when the file existed.
 - The connector editor validates the selected transport and preserves unfinished fields when switching back. A late refresh cannot replace a newer connection status or a later visit to the tab.
 - Recall waits for replacement creation before touching files. Repeated recall after Undo counts generated files correctly. An older original takes priority over later cleanup candidates, even if restoration fails. Retrying a partial Undo preserves later edits to files that already succeeded.
 - Pending recall follows the exact message if it enters the conversation during recall. Failed navigation leaves the visible session unarchived, and the composer preserves new input and reports missing attachments.

@@ -32,6 +32,18 @@ export function writeJson(path, value) {
   }
 }
 
+// JSON object keys put array indices first. Ordinary paths keep Map order.
+export function preservesKeyOrder(map) {
+  for (const key of map.keys()) {
+    if (typeof key !== 'string' || (key.length <= 10 && /^\d+$/.test(key))) return false
+  }
+  return true
+}
+
+export function orderedEntries(map) {
+  return preservesKeyOrder(map) ? map : Object.entries(Object.fromEntries(map))
+}
+
 /** Ordered, best-effort persistence shared by the two recall stores. */
 export class JsonStore {
   constructor(io = nodeFs, { statePath, now, onError } = {}) {

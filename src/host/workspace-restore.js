@@ -3,6 +3,7 @@ import { dirname, join, relative } from 'node:path'
 import { open } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { diffManifest, existingDirs, pruneEmptyDirsUpTo, scanManifest } from '../workspace-baseline.js'
+import { capturedManifest, mayHaveSkipped } from '../workspace-baseline-store.js'
 import { isRecallableUserMessage } from '../recall-plan.js'
 
 /**
@@ -84,7 +85,7 @@ async function captureContent(root, entries) {
 export async function captureBaseline(root, startedAt) {
   const { entries, dirs, truncated, incomplete } = await scanManifest(root, options)
   if (truncated || incomplete) return undefined
-  return { root, startedAt, entries, dirs, content: await captureContent(root, entries) }
+  return capturedManifest(root, startedAt, entries, dirs, await captureContent(root, entries))
 }
 
 /** Compare the current tree to the first complete manifest for each root. */
@@ -133,6 +134,7 @@ async function collectChanges(ids, { snapshots, baselines }, warn, signal) {
       for (const rel of created) {
         if (tracked.has(rel) || after.entries.get(rel).mtimeMs < threshold) continue
         const abs = join(root, rel)
+        if (mayHaveSkipped(before, rel)) { untrackedModified.add(abs); continue }
         if (!snapshot || createdFiles.has(abs)) continue
         extra.set(abs, null)
         existed ??= existingDirs(root, before)
@@ -148,7 +150,7 @@ async function collectChanges(ids, { snapshots, baselines }, warn, signal) {
     for (const [root, first] of scans) {
       if (order < first.order) continue
       const rel = relative(root, path)
-      if (!first.before.entries.has(rel)) continue
+      if (!first.before.entries.has(rel) && !mayHaveSkipped(first.before, rel)) continue
       const bytes = first.before.content?.get(rel)
       if (bytes !== undefined) return bytes
       if (existsSync(path)) untrackedModified.add(path)

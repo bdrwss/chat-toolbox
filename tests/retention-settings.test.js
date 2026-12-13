@@ -1,3 +1,4 @@
+import { scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS } from '../src/retention-settings.js'
@@ -54,26 +55,21 @@ test('maxAgeDays removes old snapshots and redo but keeps the running message', 
 })
 
 test('startup cleanup and persist toggle', async () => {
-  const { mkdtemp, rm, access } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
+  const { access } = await import('node:fs/promises')
   const { join } = await import('node:path')
-  const dir = await mkdtemp(join(tmpdir(), 'mr-ret-'))
-  try {
-    const statePath = join(dir, 's.json')
-    let store = new FileSnapshotStore(undefined, { statePath })
-    for (const id of ['m1', 'm2', 'm3']) store.setActiveMessage('s', id)
-    store.activeMessage.clear()
-    await store.save()
-    store = new FileSnapshotStore(undefined, { statePath, maxMessages: 1, pruneOnStartup: false })
-    assert.equal(store.byMessage.size, 3)
-    store = new FileSnapshotStore(undefined, { statePath, maxMessages: 1, pruneOnStartup: true })
-    assert.deepEqual([...store.byMessage.keys()], ['m3'])
-    store.configure({ maxMessages: 1, persist: false })
-    await store.saving
-    await assert.rejects(access(statePath))
-    store = new FileSnapshotStore(undefined, { statePath, persist: false })
-    assert.equal(store.byMessage.size, 0)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const dir = await scratch()
+  const statePath = join(dir, 's.json')
+  let store = new FileSnapshotStore(undefined, { statePath })
+  for (const id of ['m1', 'm2', 'm3']) store.setActiveMessage('s', id)
+  store.activeMessage.clear()
+  await store.save()
+  store = new FileSnapshotStore(undefined, { statePath, maxMessages: 1, pruneOnStartup: false })
+  assert.equal(store.byMessage.size, 3)
+  store = new FileSnapshotStore(undefined, { statePath, maxMessages: 1, pruneOnStartup: true })
+  assert.deepEqual([...store.byMessage.keys()], ['m3'])
+  store.configure({ maxMessages: 1, persist: false })
+  await store.saving
+  await assert.rejects(access(statePath))
+  store = new FileSnapshotStore(undefined, { statePath, persist: false })
+  assert.equal(store.byMessage.size, 0)
 })

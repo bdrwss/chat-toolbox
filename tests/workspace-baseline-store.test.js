@@ -1,9 +1,9 @@
+import { scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { WorkspaceBaselineStore } from '../src/workspace-baseline-store.js'
+import { capturedManifest, WorkspaceBaselineStore } from '../src/workspace-baseline-store.js'
 
 /** Build a baseline record with one file (and its in-memory content pre-image). */
 function record(root, files) {
@@ -17,30 +17,81 @@ function record(root, files) {
 }
 
 test('persists manifests but not content, and reloads them', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'wbs-'))
-  try {
-    const statePath = join(dir, 'baselines.json')
-    const store = new WorkspaceBaselineStore(undefined, { statePath })
-    store.set('m1', record('/ws', { 'a.txt': 'hello' }))
-    await store.saving
-
-    const reloaded = new WorkspaceBaselineStore(undefined, { statePath })
-    const got = reloaded.get('m1')
-    assert.ok(got, 'manifest survives a reload')
-    assert.equal(got.root, '/ws')
-    assert.deepEqual([...got.entries.keys()], ['a.txt'])
-    assert.equal(got.entries.get('a.txt').size, 5)
-    assert.equal(got.startedAt, 1000)
-    assert.ok(got.dirs.has('sub'))
-    assert.equal(got.content.size, 0, 'content pre-images are never persisted')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const dir = await scratch()
+  const statePath = join(dir, 'baselines.json')
+  const store = new WorkspaceBaselineStore(undefined, { statePath })
+  const { entries, dirs, content } = record('/ws', { 'a.txt': 'hello' })
+  store.set('m1', capturedManifest('/ws', 1000, entries, dirs, content))
+  await store.close()
+  const document = '{"version":1,"baselines":{"m1":{"root":"/ws","startedAt":1000,"entries":{"a.txt":[1,5]},"dirs":["sub"]}}}'
+  assert.equal(await readFile(statePath, 'utf8'), document)
+  const reloaded = new WorkspaceBaselineStore(undefined, { statePath })
+  reloaded.statePath = join(dir, 'resaved.json')
+  await reloaded.save()
+  assert.equal(await readFile(reloaded.statePath, 'utf8'), document)
+  const got = reloaded.get('m1')
+  assert.ok(got, 'manifest survives a reload')
+  assert.equal(got.root, '/ws')
+  assert.deepEqual([...got.entries.keys()], ['a.txt'])
+  assert.equal(got.entries.get('a.txt').size, 5)
+  assert.equal(got.startedAt, 1000)
+  assert.ok(got.dirs.has('sub'))
+  assert.equal(got.content.size, 0, 'content pre-images are never persisted')
 })
 
-test('an incomplete persisted manifest cannot establish that a file was created', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wbs-incomplete-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+test('successive saves preserve scan order, mutable entries and the version 1 document', () => {
+  const store = new WorkspaceBaselineStore()
+  const owned = paths => capturedManifest('C:\\目录', 0, new Map(paths.map((path, i) => [path, { mtimeMs: i + 0.25, size: i }])), new Set(['sub']))
+  const numeric = owned(['first', '10', '2'])
+  const scanned = owned(['__proto__', 'a"b', '\ud800', '汉字'])
+  const plain = record('/ws', { a: 'old' })
+  store.set('late', numeric)
+  store.set('10', scanned)
+  store.set('2', plain)
+  const first = store.serializeText()
+  assert.equal(store.serializeText(), first)
+  const loaded = new WorkspaceBaselineStore()
+  loaded.mergeState(JSON.parse(first))
+  assert.equal(loaded.serializeText(), first)
+  assert.equal(loaded.get('10').entries.get('__proto__').mtimeMs, 0.25)
+  assert.deepEqual([...numeric.entries.keys()], ['first', '10', '2'])
+  const files = scanned.entries
+  assert.equal(scanned.entries, files)
+  const matches = () => assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+  matches()
+  files.get('__proto__').size = 4
+  files.delete('a"b')
+  files.set('added', { mtimeMs: 3.5, size: 2 })
+  scanned.dirs.add('folder')
+  plain.entries.get('a').mtimeMs = 7
+  matches()
+  scanned.entries = new Map()
+  delete plain.startedAt
+  matches()
+})
+
+test('saved scans reuse private tables and expose editable maps without stale data', () => {
+  let reads = 0
+  const store = new WorkspaceBaselineStore()
+  const make = () => capturedManifest('/ws', 1, new Map([['a', { get size() { reads++; return 1 }, mtimeMs: 4 }]]), new Set())
+  store.set('older', make())
+  store.serializeText()
+  store.set('latest', make())
+  const text = store.serializeText()
+  assert.equal(store.serializeText(), text)
+  assert.equal(reads, 2)
+  assert.equal(store.get('older').entries.get('a').size, 1)
+  store.get('latest').entries.clear()
+  assert.deepEqual(JSON.parse(store.serializeText()).baselines.latest.entries, {})
+  const disk = JSON.parse(text)
+  disk.baselines.older.entries.a.push('discard')
+  store.mergeState(disk)
+  assert.equal(store.serializeText(), text)
+  assert.deepEqual(store.get('older').entries.get('a'), { size: 1, mtimeMs: 4 })
+})
+
+test('an incomplete persisted manifest cannot establish that a file was created', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   await writeFile(statePath, JSON.stringify({ baselines: {
     missing: { root: dir },
@@ -93,9 +144,8 @@ test('closing drains the last write and refuses stale updates after unload', asy
   assert.equal(writes.length, 1)
 })
 
-test('turning persistence off clears the old manifest and respects a rapid re-enable', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wbs-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+test('turning persistence off clears the old manifest and respects a rapid re-enable', async () => {
+  const dir = await scratch()
   const statePath = join(dir, 'state.json')
   const store = new WorkspaceBaselineStore(undefined, { statePath })
   store.set('first', record('/ws', { x: '1' }))

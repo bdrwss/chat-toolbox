@@ -115,9 +115,11 @@ export function diffManifest(before, after) {
  * @returns {Set<string>}
  */
 export function existingDirs(root, baseline) {
+  // Older manifests may omit directories. Resolve each distinct parent only once.
+  const names = new Set(baseline.dirs)
+  for (const rel of baseline.entries.keys()) names.add(dirname(rel))
   const out = new Set([root])
-  for (const rel of baseline.dirs) out.add(join(root, rel))
-  for (const rel of baseline.entries.keys()) out.add(join(root, dirname(rel)))
+  for (const rel of names) out.add(join(root, rel))
   return out
 }
 

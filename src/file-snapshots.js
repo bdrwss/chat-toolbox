@@ -13,7 +13,7 @@
  * DSH restart.
  */
 import { promises as nodeFs } from 'node:fs'
-import { JsonStore } from './host/json-store.js'
+import { JsonStore, orderedEntries } from './host/json-store.js'
 import { dirname } from 'node:path'
 import { normalizeRetention } from './retention-settings.js'
 
@@ -43,25 +43,17 @@ export async function restoreContent(path, content, io = nodeFs) {
 
 const encode = content => (content === null ? null : (Buffer.isBuffer(content) ? content : Buffer.from(content)).toString('base64'))
 
-// Array indices always precede other object keys. Ordinary paths keep Map order.
-function ordered(map) {
-  for (const key of map.keys()) {
-    if (typeof key !== 'string' || (key.length <= 10 && /^\d+$/.test(key))) return Object.entries(Object.fromEntries(map))
-  }
-  return map
-}
-
 /** Append directly to one list so each large pre-image is copied only at the final join. */
 function appendRecords(parts, records, messages) {
   let separator = ''
-  for (const [id, record] of ordered(records)) {
+  for (const [id, record] of orderedEntries(records)) {
     parts.push(separator, JSON.stringify(id), ':{')
     if (messages) parts.push('"order":', Number.isFinite(record.order) ? record.order : 'null', ',')
     parts.push('"createdAt":', Number.isFinite(record.createdAt) ? record.createdAt : 'null', ',"files":{')
     // Captures append in order. Check both fields in case a loaded original replaces a slot.
     const cache = record.parts ??= []
     let index = 0
-    for (const [path, content] of ordered(record.files)) {
+    for (const [path, content] of orderedEntries(record.files)) {
       if (content === undefined || record.memoryOnly?.has(path)) continue
       let part = cache[index]
       if (part?.path !== path || part.content !== content) {
