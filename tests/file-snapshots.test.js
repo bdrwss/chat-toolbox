@@ -345,10 +345,15 @@ test('the direct writer produces exactly the document serialize() describes', as
   record.files.set('empty.txt', Buffer.alloc(0))
   record.files.set('gone.txt', null)
   record.files.set('pending.txt', undefined)
+  // Canonical integer keys sort first, including inside a message or undo map.
+  for (const path of ['10', '2', '01', '0', '__proto__', '4294967295', '4294967294']) record.files.set(path, null)
   store.addOriginal('2', 'memory-only.txt', Buffer.from('never on disk'))
-  await store.setRedo('session', new Map([['redo.txt', null], ['keep.txt', Buffer.from('k')]]))
+  await store.setRedo('session', new Map([['redo.txt', null], ['keep.txt', Buffer.from('k')], ['1', null]]))
   assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
-  // The second pass reads the cached fragments; it must still be the same document.
+  // Reordering equal values must refresh cached paths, including the comma on the first slot.
+  record.files.delete('0')
+  record.files.set('1', null)
+  record.files.delete('empty.txt')
   assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
   const parsed = JSON.parse(store.serializeText())
   assert.equal(parsed.byMessage['2'].files['memory-only.txt'], undefined, 'pre-images stay in memory')
@@ -367,6 +372,26 @@ test('a replaced pre-image is re-encoded instead of reusing the cached fragment'
   record.files.set('file', Buffer.from('second'))
   assert.equal(JSON.parse(store.serializeText()).byMessage.m.files.file, Buffer.from('second').toString('base64'))
   assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+})
+
+test('partial undo keeps only pending file data and releases the recalled encoding', async () => {
+  const store = new FileSnapshotStore({
+    async readFile() { return Buffer.from('after') },
+    async writeFile(path) { if (path === 'blocked') throw new Error('busy') },
+    async mkdir() {}, async unlink() {},
+  })
+  store.setActiveMessage('s', 'm')
+  store.addCreated('m', ['done', 'blocked'])
+  store.serializeText()
+  const original = store.byMessage.get('m')
+  await store.restore(['m'], 'undo')
+  assert.equal(original.parts, undefined, 'the in-memory original needs no encoded copy')
+  assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+  assert.deepEqual(await store.restoreRedo('undo'), [{ path: 'blocked', message: 'busy' }])
+  assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+  const pending = store.redoBySession.get('undo')
+  assert.deepEqual([...pending.files.keys()], ['blocked'])
+  assert.deepEqual(pending.parts.map(part => part.path), ['blocked'])
 })
 
 test('a version 2 document loads, writes back byte for byte and restores files', async t => {

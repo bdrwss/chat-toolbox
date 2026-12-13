@@ -43,57 +43,38 @@ export async function restoreContent(path, content, io = nodeFs) {
 
 const encode = content => (content === null ? null : (Buffer.isBuffer(content) ? content : Buffer.from(content)).toString('base64'))
 
-/** JSON text of a number; a non-finite one serializes as `null`, like JSON.stringify. */
-const numberText = value => (Number.isFinite(value) ? String(value) : 'null')
-
-/** Array-index keys lead in ascending order, then the rest keep insertion order. */
-function propertyOrder(keys) {
-  const indexes = []
-  const others = []
-  for (const key of keys) {
-    if (/^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 4294967295) indexes.push(key)
-    else others.push(key)
+// Array indices always precede other object keys. Ordinary paths keep Map order.
+function ordered(map) {
+  for (const key of map.keys()) {
+    if (typeof key !== 'string' || (key.length <= 10 && /^\d+$/.test(key))) return Object.entries(Object.fromEntries(map))
   }
-  indexes.sort((a, b) => Number(a) - Number(b))
-  return indexes.concat(others)
+  return map
 }
 
-/** One short map (`activeMessage`) as JSON text, matching JSON.stringify of the same object. */
-function mapText(map) {
-  const entries = new Map()
-  for (const [key, value] of map) entries.set(String(key), value)
-  const keys = propertyOrder([...entries.keys()])
-  return `{${keys.map(key => `${JSON.stringify(key)}:${JSON.stringify(entries.get(key))}`).join(',')}}`
-}
-
-/** One short map (`redo` entry ordered `createdAt` then `files`) as JSON text. */
-const redoText = entry => `{"createdAt":${numberText(entry.createdAt)},"files":${filesText(entry)}}`
-
-/** `{"order":…,"createdAt":…,"files":{…}}` as JSON text. */
-const messageText = record => `{"order":${numberText(record.order)},"createdAt":${numberText(record.createdAt)},"files":${filesText(record)}}`
-
-/**
- * The `files` object as JSON text. Encoding a large pre-image is the expensive
- * part of a save, and a capture never changes an existing entry, so each path
- * keeps its fragment until a different value replaces it.
- */
-function filesText(record) {
-  const cache = record.parts ??= new Map()
-  const parts = []
-  for (const [path, content] of record.files) {
-    // A placeholder marks a read still in progress, and a memory-only pre-image
-    // must never reach the file.
-    if (content === undefined || record.memoryOnly?.has(path)) continue
-    let part = cache.get(path)
-    if (part?.content !== content) {
-      // Base64 uses no character JSON escapes, so its fragment needs no quoting pass.
-      const text = content === null ? 'null' : `"${encode(content)}"`
-      part = { content, text: `${JSON.stringify(path)}:${text}` }
-      cache.set(path, part)
+/** Append directly to one list so each large pre-image is copied only at the final join. */
+function appendRecords(parts, records, messages) {
+  let separator = ''
+  for (const [id, record] of ordered(records)) {
+    parts.push(separator, JSON.stringify(id), ':{')
+    if (messages) parts.push('"order":', Number.isFinite(record.order) ? record.order : 'null', ',')
+    parts.push('"createdAt":', Number.isFinite(record.createdAt) ? record.createdAt : 'null', ',"files":{')
+    // Captures append in order. Check both fields in case a loaded original replaces a slot.
+    const cache = record.parts ??= []
+    let index = 0
+    for (const [path, content] of ordered(record.files)) {
+      if (content === undefined || record.memoryOnly?.has(path)) continue
+      let part = cache[index]
+      if (part?.path !== path || part.content !== content) {
+        const text = content === null ? 'null' : `"${encode(content)}"`
+        part = cache[index] = { path, content, text: `${index ? ',' : ''}${JSON.stringify(path)}:${text}` }
+      }
+      parts.push(part.text)
+      index++
     }
-    parts.push(part.text)
+    if (index < cache.length) cache.length = index
+    parts.push('}}')
+    separator = ','
   }
-  return `{${parts.join(',')}}`
 }
 
 function encodeFiles(files, skip) {
@@ -238,20 +219,15 @@ export class FileSnapshotStore extends JsonStore {
     return { version: 2, counter: this.counter, activeMessage: Object.fromEntries(this.activeMessage), byMessage, redo }
   }
 
-  /**
-   * The same document `serialize()` describes, written in one pass. This is the
-   * hot path: every capture saves, and most of the state is unchanged pre-images
-   * that would otherwise be re-encoded on each save.
-   */
+  /** Match serialize() without re-encoding unchanged pre-images on every capture. */
   serializeText() {
-    const byMessage = new Map()
-    for (const [id, record] of this.byMessage) byMessage.set(id, messageText(record))
-    const redo = new Map()
-    for (const [id, entry] of this.redoBySession) redo.set(id, redoText(entry))
-    const body = map => propertyOrder([...map.keys()])
-      .map(key => `${JSON.stringify(key)}:${map.get(key)}`).join(',')
-    return `{"version":2,"counter":${numberText(this.counter)},"activeMessage":${mapText(this.activeMessage)}`
-      + `,"byMessage":{${body(byMessage)}},"redo":{${body(redo)}}}`
+    const parts = ['{"version":2,"counter":', JSON.stringify(this.counter),
+      ',"activeMessage":', JSON.stringify(Object.fromEntries(this.activeMessage)), ',"byMessage":{']
+    appendRecords(parts, this.byMessage, true)
+    parts.push('},"redo":{')
+    appendRecords(parts, this.redoBySession, false)
+    parts.push('}}')
+    return parts.join('')
   }
 
   /** Attribute later file changes in `sessionId` to `messageId`. */
@@ -463,6 +439,8 @@ export class FileSnapshotStore extends JsonStore {
     // the originals. Keep them available for another attempt from the source.
     if (redo.size || !failed.length) {
       for (const [id, record] of originals) {
+        // Undo retains the bytes for another recall, but never serializes these originals.
+        record.parts = undefined
         if (this.byMessage.get(id) === record) this.byMessage.delete(id)
       }
     }
@@ -503,6 +481,7 @@ export class FileSnapshotStore extends JsonStore {
     if (failed.length === 0) await this.clearRedo(sessionId)
     else {
       entry.files = new Map(failed.map(({ path }) => [path, entry.files.get(path)]))
+      entry.parts = undefined // Release both the bytes and base64 for completed paths.
       await this.save()
     }
     return failed
