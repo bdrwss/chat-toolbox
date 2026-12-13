@@ -17,6 +17,7 @@
  */
 
 import React from 'react'
+import { elementOf } from './utils.js'
 
 /** Target family contributed to the shared context menu. */
 export const PANEL_MENU_KIND = 'sidebarPanel'
@@ -86,14 +87,6 @@ export function registerPanelMenuIcons(slots, key = PANEL_UNPIN_ICON_KEY) {
   return slots.inject('contextMenu.icon', () => slots.register({ name: 'contextMenu.icon', key }, PanelUnpinIcon))
 }
 
-/** Resolve a node that can run `closest` (text nodes fall back to their parent). */
-function closestNode(node) {
-  if (node === null || typeof node !== 'object') return null
-  if (typeof node.closest === 'function') return node
-  const parent = node.parentElement
-  return parent && typeof parent.closest === 'function' ? parent : null
-}
-
 /**
  * The panel row owning a node: the direct child of the sidebar's panel nav.
  * That nav is the one the sidebar shell mounts directly inside the expanded
@@ -104,8 +97,7 @@ function closestNode(node) {
  * @returns The row element, or null when the node is not a panel launcher.
  */
 export function panelRowOf(node) {
-  const element = closestNode(node)
-  const button = element?.closest('button[aria-label]')
+  const button = elementOf(node)?.closest('button[aria-label]')
   if (!button || typeof button.parentElement?.closest !== 'function') return null
   const nav = button.parentElement.closest('nav')
   if (!nav || typeof nav.closest !== 'function' || !nav.closest(SIDEBAR_SEAT)) return null

@@ -70,6 +70,8 @@ const RAIL_WIDTH_PX = `${RAIL_WIDTH}px`
 /* (46 - 36) / 2 = 5px, matching the expanded toggle and account button. */
 const RAIL_ICON_INSET = 5
 const RAIL_ICON_INSET_PX = `${RAIL_ICON_INSET}px`
+// One step for each 36px icon and its 4px gap, in both sidebar states.
+const aboveDock = offset => `calc(${offset}px + var(${DOCK_COUNT_VAR}, 0) * 40px)`
 /* The stable body-level host is positioned from the account button's actual
    box: the dock sets --dsh-mr-status-left / -bottom after measuring, so both
    sidebar states share the same icon centre and 4px rhythm. */
@@ -117,8 +119,10 @@ const ACCOUNT_TRIGGER_ROWS = [
   `${SB_SETTINGS} > [data-slot='sidebar.settings']`,
   `${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings']`,
 ].map(slot => `${slot} > div:first-child`)
-const SB_ACCOUNT_BUTTONS = ACCOUNT_TRIGGER_ROWS.flatMap(row =>
-  SETTINGS_TRIGGER_BUTTONS.map(button => `${row} ${button}`))
+// All three variants have the same specificity. Grouping them avoids repeating
+// each long structural path for every hover, focus and disabled state.
+const ACCOUNT_TRIGGER = `:is(${SETTINGS_TRIGGER_BUTTONS.join(', ')})`
+const SB_ACCOUNT_BUTTONS = ACCOUNT_TRIGGER_ROWS.map(row => `${row} ${ACCOUNT_TRIGGER}`)
 /* The account button lives inside the launcher occupant's own wrapper. Centre
    that wrapper itself instead of relying on the flex row's leftover space,
    which changes when a status occupant is mounted in only one sidebar state. */
@@ -167,7 +171,7 @@ const iconButtonsWith = suffix => ACTIVITY_ICON_BUTTON_SELECTORS
   .join(',\n')
 const SNAP_ICON_BUTTONS = `${SB_SNAP_SHELL} nav button:first-of-type,
 ${SB_SNAP_SHELL} [data-slot='sidebar.session.action'] button:first-child,
-${SETTINGS_TRIGGER_BUTTONS.map(button => `${SB_SNAP_SHELL} [data-slot='sidebar.settings'] > div:first-child ${button}`).join(',\n')},
+${SB_SNAP_SHELL} [data-slot='sidebar.settings'] > div:first-child ${ACCOUNT_TRIGGER},
 ${SB_SNAP_SHELL} [data-slot='${FOOTER_SLOT}'] button:first-of-type,
 ${SB_SNAP_SHELL} [data-sidebar-toggle],
 ${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`
@@ -176,6 +180,14 @@ export const ACTIVITY_NAV_SELECTOR_EXPORT = ACTIVITY_NAV_SELECTOR
 export const ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT = ACTIVITY_BAR_BUTTON_SELECTOR
 
 export const SIDEBAR_ACTIVITY_BAR_STYLES = `
+/* The Host can continue updating its own inline geometry while the tooltip is
+   pinned. Removing our marker immediately reveals the latest Host position. */
+${NOT_DS_BOT_HTML} [data-side][data-mr-session-tip] {
+  position: fixed !important;
+  inset: var(--dsh-mr-tip-inset) !important;
+  transform: none !important;
+}
+
 /* Windows caption menu (应用 / 编辑): the desktop preload positions it with
    --dsh-windows-menu-start (48px expanded, 84px collapsed by the host sidebar).
    The activity bar keeps the caption's left edge free in both states, so pin
@@ -313,22 +325,10 @@ ${SB_RAIL_NAV}::-webkit-scrollbar {
 ${SB_NAV} > div,
 ${SB_RAIL_NAV} > div {
   position: relative;
-  flex: none;
-  width: 36px;
-  margin: 0;
-  border-inline: 0;
 }
 
 ${SB_NAV} > div > :nth-child(n + 2) {
   display: none;
-}
-
-/* Keep the panel glyph at one size in both sidebar states. The host passes 16
-   while expanded and 18 while collapsed; without this the icons pop when the
-   sidebar toggles even though their boxes do not move. */
-${SB_NAV} button svg {
-  width: 18px;
-  height: 18px;
 }
 
 ${SB_NAV} button,
@@ -416,25 +416,6 @@ ${SB_SETTINGS} {
   align-items: center;
 }
 
-${SB_ACCOUNT_BUTTON} {
-  width: 36px;
-  height: 36px;
-  margin-inline: auto;
-  padding: 0;
-  justify-content: center;
-  gap: 0;
-  border-inline: 0;
-  background-clip: border-box;
-}
-
-/* Stronger than the generic label rule above: the host's CSS-module label is
-   wide-only and must never leak out of the 36px icon button. Zeroing the text
-   size also suppresses any future text child that bypasses the span selector. */
-${SB_ACCOUNT_BUTTON} {
-  font-size: 0 !important;
-  overflow: hidden !important;
-}
-
 ${accountButtonsWith(' > :not(:first-child)')} {
   display: none !important;
 }
@@ -454,7 +435,7 @@ ${ACCOUNT_LAUNCHER_ROOTS} {
 ${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settings'])) {
   position: absolute;
   z-index: 2;
-  bottom: 52px;
+  inset-block-end: ${aboveDock(52)};
   /* Same band centre as the account launcher: (46 - 40) / 2 = 3px. */
   inset-inline-start: 3px;
   width: 40px;
@@ -467,7 +448,7 @@ ${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settin
 }
 
 ${SB_WIDE}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
-  inset-block-end: 92px;
+  inset-block-end: ${aboveDock(92)};
 }
 
 /* Brand row and New Session keep clear of the icon column. */
@@ -483,7 +464,7 @@ ${SB_LOGO_ROW} {
 ${SB_NEW_SESSION} {
   position: absolute;
   z-index: 2;
-  inset-block: 0 52px;
+  inset-block: 0 ${aboveDock(52)};
   /* Center the 40px row in the 46px band: (46 - 40) / 2 = 3px. The New Session
      button inside sits at +2px, so its 36px box keeps the same centre. */
   inset-inline-start: 3px;
@@ -519,16 +500,7 @@ ${SB_NEW_SESSION_BUTTON} {
   position: absolute;
   inset-block-start: 48px;
   inset-inline-start: 2px;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-md, 12px);
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
 }
 
 ${SB_NEW_SESSION_BUTTON}:hover,
@@ -568,60 +540,16 @@ ${SB_RAIL_NEW_SESSION_BUTTON} > span + span {
   display: none;
 }
 
-/* Additive session actions (for example DeepSeek chat import) sit at the foot
-   of the icon column in both states. The host renders them as a 38px bordered
-   elevated card with a 14px glyph when expanded vs a flat 36px transparent
-   rail icon with an 18px glyph when collapsed; match the rail look in wide
-   mode so toggling keeps the button's size, chrome, and position identical. */
+/* Flatten the host's import card and the Classic Agent return pill. Both get
+   their glyph, focus and press treatment from the shared button rules. */
+${SB_RETURN},
 ${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:not(:first-child) {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  padding: 0;
-  border: 0.5px solid transparent;
-  border-radius: var(--dsw-radius-md, 12px);
   background: transparent;
-  color: var(--dsw-alias-label-primary);
 }
 
+${SB_RETURN}:hover,
 ${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:not(:first-child):hover {
   background: var(--dsw-alias-interactive-bg-hover);
-}
-
-${SB_RETURN} {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  padding: 0;
-  border: 0.5px solid transparent;
-  border-radius: var(--dsw-radius-md, 12px);
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-}
-
-${SB_RETURN}:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-/* DS Bot's "Back to DS Bot" footer action (rendered only outside DS-Bot mode)
-   ships its own pill: 999px radius, tinted fill, label + swap glyph and a
-   scale-down press. Reuse the activity-bar icon look above instead: an icon-only
-   36px square, the same hover fill, no press transform, and the shared focus
-   ring. Its accessible name and title still carry the label. */
-${SB_RETURN} {
-  justify-content: center;
-  gap: 0;
-  font: inherit;
-  transition: background-color 0.12s ease;
-}
-
-${SB_RETURN}:active {
-  transform: none;
-}
-
-${SB_RETURN}:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
 }
 
 ${SB_RETURN} > .bt-return-name,
@@ -632,12 +560,6 @@ ${SB_RETURN} > .bt-return-swap {
 ${SB_RETURN} > .bt-mark {
   width: 18px !important;
   height: 18px !important;
-}
-
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:not(:first-child) svg,
-${SB_RAIL_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:not(:first-child) svg {
-  width: 18px;
-  height: 18px;
 }
 
 ${NOT_DS_BOT_HTML} [data-slot='sidebar'] [data-sidebar-scrollport] > div:has(> [data-slot='sidebar.workspaces']) {
@@ -743,24 +665,7 @@ ${SB_RAIL_NEW_SESSION_BUTTON} {
   z-index: 31;
   inset-block-start: 48px;
   inset-inline-start: ${RAIL_ICON_INSET_PX};
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-md, 12px);
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-}
-
-/* Keep the New Session glyph at one size in both sidebar states, matching the
-   panel icons: the host passes a different size while expanded/collapsed. */
-${SB_NEW_SESSION_BUTTON} svg,
-${SB_RAIL_NEW_SESSION_BUTTON} svg {
-  width: 18px;
-  height: 18px;
 }
 
 ${SB_RAIL_NEW_SESSION} {
@@ -769,11 +674,11 @@ ${SB_RAIL_NEW_SESSION} {
   align-items: center;
   box-sizing: border-box;
   width: ${RAIL_WIDTH_PX};
-  margin: 0 0 52px;
+  margin: 0 0 ${aboveDock(52)};
 }
 
 ${SB_RAIL}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
-  margin-bottom: 92px;
+  margin-bottom: ${aboveDock(92)};
 }
 
 /* The workspace region stays hidden by the host's collapsed layout. Its top
@@ -807,7 +712,7 @@ ${SB_RAIL_NAV} {
   width: ${RAIL_WIDTH_PX};
   min-height: 0;
   margin: 0;
-  padding: 0 0 52px;
+  padding: 0 0 ${aboveDock(52)};
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -877,20 +782,6 @@ ${SB_FOOT_LANE} {
   gap: 4px;
   margin: 0;
   padding: 0;
-}
-
-/* Shift the neighbouring pinned stacks above the docked icons; with no docked
-   entries (count 0) these are the exact offsets the activity bar already used. */
-${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settings'])) {
-  inset-block-end: calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
-}
-
-${SB_NEW_SESSION} {
-  inset-block: 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
-}
-
-${SB_WIDE}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
-  inset-block-end: calc(92px + var(${DOCK_COUNT_VAR}, 0) * 40px);
 }
 
 ${SB_FOOT_OCC},
@@ -1055,45 +946,8 @@ ${SB_TOGGLE_ANY} [${STATUS_DOCK_ATTR}] {
 }
 
 ${statusSeat()} {
-  box-sizing: border-box;
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  gap: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-md, 12px);
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  line-height: 22px;
-  cursor: pointer;
   overflow: hidden;
-}
-
-${statusSeat(':hover:not(:disabled)')} {
-  background-color: var(--dsw-alias-interactive-bg-hover);
-}
-
-${statusSeat(':focus-visible')} {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-${statusSeat("[aria-disabled='true']")} {
-  cursor: default;
-}
-
-${statusSeat(' > svg')} {
-  width: 18px;
-  height: 18px;
-  flex: none;
 }
 
 ${statusSeat(' > span')} {
@@ -1158,15 +1012,18 @@ ${ICON_BUTTON_LIST} {
 }
 
 ${SB_ACCOUNT_BUTTON} {
-  /* The Host may mount the button directly in a 40px row or in a 36px wrapper. */
+  /* Centre in either a 40px row or a 36px wrapper. Suppress bare label text too. */
   display: flex !important;
   margin-inline: auto !important;
+  font-size: 0 !important;
+  overflow: hidden !important;
 }
 
-${iconButtonsWith(':hover:not(:disabled):not([aria-disabled="true"])')},
+${iconButtonsWith(':is(:hover, :active):not(:disabled):not([aria-disabled="true"])')},
 ${iconButtonsWith("[aria-expanded='true']")} {
   background-color: var(--dsw-alias-interactive-bg-hover) !important;
   color: var(--dsw-alias-label-primary) !important;
+  transform: none !important;
 }
 
 ${iconButtonsWith(':focus-visible')} {
@@ -1174,14 +1031,7 @@ ${iconButtonsWith(':focus-visible')} {
   outline-offset: -2px;
 }
 
-${iconButtonsWith(':active:not(:disabled):not([aria-disabled="true"])')} {
-  background-color: var(--dsw-alias-interactive-bg-hover) !important;
-  color: var(--dsw-alias-label-primary) !important;
-  transform: none !important;
-}
-
-${iconButtonsWith(":disabled")},
-${iconButtonsWith("[aria-disabled='true']")} {
+${iconButtonsWith(":is(:disabled, [aria-disabled='true'])")} {
   opacity: 0.48 !important;
   cursor: default;
 }
@@ -1318,19 +1168,6 @@ ${SNAP_ICON_BUTTONS} {
 ${SB_SNAP_FRAME},
 ${SB_SNAP_SHELL} {
   transition: none !important;
-}
-
-/* Rail offsets shift above the docked icons the same way. */
-${SB_RAIL_NAV} {
-  padding: 0 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
-}
-
-${SB_RAIL_NEW_SESSION} {
-  margin: 0 0 calc(52px + var(${DOCK_COUNT_VAR}, 0) * 40px);
-}
-
-${SB_RAIL}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
-  margin-bottom: calc(92px + var(${DOCK_COUNT_VAR}, 0) * 40px);
 }
 
 /* The host fades and slides the collapsed rail's controls in (.railIn:

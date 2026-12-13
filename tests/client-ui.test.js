@@ -532,7 +532,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   assert.match(css, /> nav button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
   // The host changes panel glyphs from 16px (wide) to 18px (rail); pin one
   // size in both states so toggling cannot pop the icons.
-  assert.match(css, /> nav button svg\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;/s)
+  assert.match(css, /> nav button svg,[^{}]*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s)
   // The host's rail-entry keyframes start at opacity 0 and translate 49px.
   // The rail already occupies its final coordinates in both states, so that
   // animation is what reads as blinking; keep the controls stable.
@@ -561,17 +561,17 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // y=48 keeps a uniform 4px gap below the toggle (8..44) and above nav (88+).
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0 52px;[^}]*margin:\s*0\s*!important;/s,
+    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);[^}]*margin:\s*0\s*!important;/s,
   )
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
+    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*2px;/s,
   )
   // Additive session actions (e.g. DeepSeek chat import) drop the wide card
   // chrome and match the collapsed rail's flat 36x36 button and 18px glyph.
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:not\(:first-child\)\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*border:\s*0\.5px solid transparent;[^}]*background:\s*transparent;/s,
+    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:not\(:first-child\)\s*\{[^}]*background:\s*transparent;/s,
   )
   assert.match(
     css,
@@ -579,14 +579,14 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   )
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:not\(:first-child\) svg,[\s\S]*?button:not\(:first-child\) svg\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;/s,
+    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) \[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\[data-sidebar-collapsed='true'\][^{}]*\[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s,
   )
   // Active entry gets an accent bar; the account launcher anchors to the foot.
   assert.match(css, /button\[aria-current='page'\]\)::before\s*\{[^}]*var\(--dsw-alias-state-business-primary\)/s)
   assert.match(css, /\[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*width:\s*40px;/s)
-  const accountLabelRule = /button\[aria-haspopup='menu'\],[\s\S]*?button\[aria-haspopup='dialog'\],[\s\S]*?button\.bt-settings-trigger > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s
+  const accountLabelRule = /:is\(button\[aria-haspopup='menu'\], button\[aria-haspopup='dialog'\], button\.bt-settings-trigger\) > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s
   assert.match(css, accountLabelRule, 'all three account trigger variants hide their labels')
-  assert.match(css, /button\.bt-settings-trigger\s*\{\s*font-size:\s*0\s*!important;\s*overflow:\s*hidden\s*!important;\s*\}/s,
+  assert.match(css, /button\.bt-settings-trigger\)\s*\{[^}]*margin-inline:\s*auto !important;\s*font-size:\s*0\s*!important;\s*overflow:\s*hidden\s*!important;\s*\}/s,
     'the icon-only account button clips any residual text')
   assert.match(css, /:not\(:first-child\)\s*\{\s*display:\s*none\s*!important;/s,
     'non-avatar children are hidden with important specificity')
@@ -612,7 +612,8 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
         || line.includes('[data-mr-sidebar-snap]')
         // The fixed status host is guarded by the same DS Bot :has() clause
         // but is intentionally outside the scrolling sidebar subtree.
-        || line.includes('body > [data-chat-toolbox-dock-host]'),
+        || line.includes('body > [data-chat-toolbox-dock-host]')
+        || line.endsWith('[data-side][data-mr-session-tip] {'),
       `expected an expanded, collapsed-rail, or toggle-only guard on selector: ${line}`,
     )
 
@@ -675,13 +676,13 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   // second 36px slot, directly below the chat/collapse toggle.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s,
+    /\[data-sidebar-collapsed='true'\][^{}]* > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;/s,
   )
   // Additive New Session actions move below the navigation instead of sitting
   // between the toggle and the panel list.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*order:\s*2;[^}]*flex:\s*none;[^}]*width:\s*46px;[^}]*margin:\s*0 0 52px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*order:\s*2;[^}]*flex:\s*none;[^}]*width:\s*46px;[^}]*margin:\s*0 0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s,
   )
   assert.match(
     css,
@@ -691,9 +692,9 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   // rather than absolutely overlapping the actions.
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*46px;[^}]*padding:\s*0 0 52px;[^}]*overflow-y:\s*auto;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*46px;[^}]*padding:\s*0 0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);[^}]*overflow-y:\s*auto;/s,
   )
-  assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav > div\s*\{[^}]*width:\s*36px;/s)
+  assert.match(css, /\[data-sidebar-collapsed='true'\][^{}]* > div > nav > div,[^{}]*\{[^}]*width:\s*36px;/s)
   assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav button\s*\{[^}]*height:\s*36px;/s)
   // The account/settings footer is restored too; it must not inherit the
   // Windows host's `display: none` on the collapsed foot area.
@@ -721,6 +722,12 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES shares one button/icon/paint contract across w
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
   const contract = /\{[^}]*box-sizing:\s*border-box\s*!important;[^}]*width:\s*36px\s*!important;[^}]*height:\s*36px\s*!important;[^}]*padding:\s*0\s*!important;[^}]*color:\s*var\(--dsw-alias-label-primary\)\s*!important;[^}]*transform:\s*none\s*!important;/s
   assert.match(css, contract, 'one rule fixes geometry and ink for every activity-bar button')
+  const buttons = css.slice(0, css.search(contract)).split('}').at(-1)
+  for (const mode of ["[data-sidebar-scrollport]", "[data-sidebar-collapsed='true']"]) {
+    assert.ok(buttons.split('\n').some(line => line.includes(mode) && line.includes("[data-slot='sidebar.session.action'] button,")),
+      `new session and import must share the 36px button box in ${mode}`)
+  }
+  assert.match(css, /\[data-slot='sidebar\.session\.action'\] button,[^{}]*\{[^}]*border:\s*0 !important;/s)
   assert.match(css, /button:first-of-type[\s\S]*?width:\s*36px\s*!important;/s,
     'panel and footer selectors target the primary button, never secondary actions')
   assert.match(css, /button\.dshRemoteExitLink\s*\{[^}]*display:\s*none\s*!important;[^}]*width:\s*0\s*!important;/s,
@@ -728,8 +735,8 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES shares one button/icon/paint contract across w
   assert.match(css, /\.dshRemoteSidebarEntry,[\s\S]*?button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px\s*!important;/s)
   assert.match(css, /button svg,[\s\S]*?\[data-chat-toolbox-status-dock\] > svg\s*\{[^}]*width:\s*18px\s*!important;[^}]*height:\s*18px\s*!important;[^}]*color:\s*inherit;/s)
   assert.match(css, /\[data-sidebar-toggle\]::before,[\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px\s*!important;[^}]*mask-size:\s*18px 18px\s*!important;/s)
-  assert.match(css, /:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)[\s\S]*?interactive-bg-hover\)[^;]*!important;/s)
-  assert.match(css, /:disabled,\n[\s\S]*?\[aria-disabled='true'\]\s*\{[^}]*opacity:\s*0\.48\s*!important;/s)
+  assert.match(css, /:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled="true"\]\)[^{}]*\{[^}]*interactive-bg-hover\)[^;]*!important;[^}]*transform:\s*none !important;/s)
+  assert.match(css, /:is\(:disabled, \[aria-disabled='true'\]\)\s*\{[^}]*opacity:\s*0\.48\s*!important;/s)
   assert.match(css, /\[aria-expanded='true'\]\s*\{[^}]*interactive-bg-hover\)[^;]*!important;/s,
     'an open More menu keeps its selected background')
   // The snap rule must cancel the parent's fade/slide too, not just animations
@@ -788,10 +795,10 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic 
   )
   // Classic Agent mode renders button.bt-return (and fallback button.bt-settings-trigger);
   // keep them icon-only and clear of additive session actions.
-  assert.match(css, /:is\([^\n]+\) button\.bt-return\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
-  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-block-end:\s*92px;/s)
-  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*margin-bottom:\s*92px;/s)
-  assert.match(css, /button\[aria-haspopup='dialog'\][\s\S]*?width:\s*36px;\s*height:\s*36px;/s,
+  assert.match(css, /:is\([^\n]+\) button\.bt-return,[^{}]*\{[^}]*width:\s*36px !important;[^}]*height:\s*36px !important;/s)
+  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-block-end:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
+  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*margin-bottom:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
+  assert.match(css, /button\[aria-haspopup='dialog'\][^{}]*\{[^}]*width:\s*36px !important;\s*height:\s*36px !important;/s,
     'the default SettingsRoot fallback (dialog) shares the account icon contract')
   assert.match(css, /button\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;\s*\}/s)
 })
@@ -800,9 +807,15 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-test('mountActivityBarTitles mirrors aria-label to native title on hover and cleans up', () => {
-  const prevDocument = globalThis.document
+function guardDocument(t) {
   const handlers = new Map()
+  for (const key of ['document', 'window', 'MutationObserver']) {
+    const previous = globalThis[key]
+    t.after(() => {
+      if (previous === undefined) delete globalThis[key]
+      else globalThis[key] = previous
+    })
+  }
   globalThis.document = {
     addEventListener(type, fn, capture) {
       assert.equal(capture, true)
@@ -814,28 +827,55 @@ test('mountActivityBarTitles mirrors aria-label to native title on hover and cle
       handlers.delete(type)
     },
   }
-  try {
-    const attrs = new Map([['aria-label', '插件']])
-    const button = {
-      getAttribute: name => attrs.get(name) ?? null,
-      setAttribute: (name, value) => { attrs.set(name, value) },
-      removeAttribute: name => { attrs.delete(name) },
-    }
-    const dispose = mountActivityBarTitles()
-    assert.ok(handlers.has('pointerover') && handlers.has('focusin'))
-    handlers.get('pointerover')({ target: { closest: () => button } })
-    assert.equal(attrs.get('title'), '插件')
-    // Non-activity-bar targets are ignored.
-    const other = new Map([['aria-label', 'x']])
-    handlers.get('pointerover')({ target: { closest: () => null } })
-    assert.equal(other.has('title'), false)
-    dispose()
-    assert.equal(attrs.has('title'), false)
-    assert.equal(handlers.size, 0)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
+  return { handlers, fire: (type, target, relatedTarget) => handlers.get(type)({ type, target, relatedTarget }) }
+}
+
+function makeButton(label, inBar = true) {
+  const attrs = new Map([['aria-label', label]])
+  return {
+    nodeType: 1, isConnected: true, closest() { return this }, matches: () => inBar,
+    contains(node) { return node === this || node.parentElement === this },
+    hasAttribute: name => attrs.has(name), getAttribute: name => attrs.get(name) ?? null,
+    setAttribute: (name, value) => attrs.set(name, value), removeAttribute: name => attrs.delete(name),
   }
+}
+
+test('mountActivityBarTitles mirrors aria-label to native title on hover and cleans up', t => {
+  const { handlers, fire } = guardDocument(t)
+  const button = makeButton('插件')
+  const other = makeButton('Tasks')
+  const outside = makeButton('Chat', false)
+  const dispose = mountActivityBarTitles()
+  fire('pointerover', { parentElement: button })
+  assert.equal(button.getAttribute('title'), '插件')
+  fire('pointerout', button, { nodeType: 1, parentElement: button })
+  assert.equal(button.getAttribute('title'), '插件', 'moving between child nodes keeps the hint')
+  fire('focusin', button)
+  fire('pointerout', button, outside)
+  fire('pointerover', outside)
+  assert.equal(outside.hasAttribute('title'), false)
+  assert.equal(button.getAttribute('title'), '插件', 'keyboard focus still owns the hint')
+  other.setAttribute('title', 'Host title')
+  fire('pointerover', other)
+  assert.equal(other.getAttribute('title'), 'Host title')
+  fire('pointerout', other)
+  button.setAttribute('title', 'Updated by Host')
+  fire('focusout', button)
+  assert.equal(button.getAttribute('title'), 'Updated by Host')
+  other.removeAttribute('title')
+  button.removeAttribute('title')
+  fire('pointerover', button)
+  fire('focusin', other)
+  fire('pointerover', { parentElement: button })
+  assert.equal(other.getAttribute('title'), 'Tasks', 'moving within the previous button keeps the new focus')
+  button.isConnected = false
+  fire('focusout', other)
+  assert.equal(button.hasAttribute('title'), false, 'a detached button cannot take back the title')
+  fire('focusin', other)
+  assert.equal(other.getAttribute('title'), 'Tasks')
+  dispose()
+  assert.equal(other.hasAttribute('title'), false)
+  assert.equal(handlers.size, 0)
 })
 
 test('mountPinnedNavWheelGuard stops propagation only while overflowing nav has scroll room', () => {
@@ -1000,40 +1040,44 @@ test('mountStylesheet injects combined styles into document.head and cleans up o
   }
 })
 
-test('mountFootActionTooltipPlacement registers pointer/focus listeners and disposes them', () => {
-  const prevDocument = globalThis.document
-  const prevObserver = globalThis.MutationObserver
-  const handlers = new Map()
-  let observed = false
-  globalThis.document = {
-    addEventListener(type, fn, capture) {
-      assert.equal(capture, true)
-      handlers.set(type, fn)
-    },
-    removeEventListener(type, fn, capture) {
-      assert.equal(capture, true)
-      assert.equal(handlers.get(type), fn)
-      handlers.delete(type)
-    },
+test('session tips ignore chat output, clamp to the right edge and release all listeners', t => {
+  const { handlers, fire } = guardDocument(t)
+  let notify, resize, scans = 0
+  const button = makeButton('Import')
+  button.getBoundingClientRect = () => ({ left: 260, top: 100, bottom: 136 })
+  const tip = {
+    ...makeButton(''), textContent: ' Import ', offsetWidth: 100, offsetHeight: 32,
+    style: { setProperty(key, value) { this[key] = value }, removeProperty(key) { delete this[key] } },
+  }
+  document.body = { querySelectorAll() { scans++; return [tip] } }
+  document.documentElement = {}
+  globalThis.window = {
+    innerWidth: 300, innerHeight: 200,
+    addEventListener(type, fn) { assert.equal(type, 'resize'); resize = fn },
+    removeEventListener(type, fn) { assert.equal(fn, resize); resize = null },
   }
   globalThis.MutationObserver = class {
-    observe() { observed = true }
-    disconnect() { observed = false }
+    constructor(fn) { notify = fn }
+    observe(target) { assert.ok(target === document.body || target === document.documentElement) }
+    disconnect() { notify = null }
   }
-  try {
-    const dispose = mountFootActionTooltipPlacement()
-    for (const type of ['pointerover', 'focusin', 'pointerout', 'focusout']) {
-      assert.ok(handlers.has(type), `expected ${type} listener`)
-    }
-    dispose()
-    assert.equal(handlers.size, 0)
-    assert.equal(observed, false)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-    if (prevObserver === undefined) delete globalThis.MutationObserver
-    else globalThis.MutationObserver = prevObserver
-  }
+  const dispose = mountFootActionTooltipPlacement()
+  for (const type of ['pointerover', 'focusin', 'pointerout', 'focusout']) assert.ok(handlers.has(type))
+  fire('focusin', button)
+  assert.equal(tip.style['--dsh-mr-tip-inset'], 'auto auto 106px 188px')
+  notify([{ target: {}, addedNodes: [{}], removedNodes: [] }])
+  assert.equal(scans, 1, 'the initial text fallback is the only full scan')
+  window.innerWidth = 400
+  resize()
+  assert.equal(tip.style['--dsh-mr-tip-inset'], 'auto auto 106px 260px')
+  button.isConnected = false
+  notify([])
+  assert.equal(tip.hasAttribute('data-mr-session-tip'), false)
+  assert.equal(tip.style['--dsh-mr-tip-inset'], undefined)
+  assert.equal(notify, null)
+  assert.equal(resize, null)
+  dispose()
+  assert.equal(handlers.size, 0)
 })
 
 test('settings page exposes the tool toggles and saves them in one pass', async () => {

@@ -26,6 +26,7 @@
 
 import { readPanelPins, writePanelPins, panelPinList } from './panel-pins.js'
 import { PANEL_UNPIN_ICON_KEY, PIN_BODY, PIN_NEEDLE } from './panel-menu.js'
+import { elementOf } from './utils.js'
 
 /** The footer seat DSH renders directly above the Settings/account launcher. */
 export const FOOTER_SLOT = 'sidebar.footer.action'
@@ -240,8 +241,7 @@ function isElement(node) {
  * @returns The occupant element, or null when the node is not a footer entry.
  */
 export function footerOccupantOf(node) {
-  const element = node && typeof node.closest === 'function' ? node : node?.parentElement
-  return typeof element?.closest === 'function' ? element.closest(`[data-slot='${FOOTER_SLOT}']`) : null
+  return elementOf(node)?.closest(`[data-slot='${FOOTER_SLOT}']`) ?? null
 }
 
 /** The occupant's primary button: its own labelled button, or the only one inside. */

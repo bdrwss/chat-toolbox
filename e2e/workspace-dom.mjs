@@ -2,24 +2,14 @@
 /** Isolated Chromium smoke test for the workspace controller (no DSH data). */
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { build } from 'esbuild'
-import { launchBrowser, openPage, evaluate } from './lib/cdp.mjs'
+import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
 
-const result = await build({
-  entryPoints: ['src/client/workspace-switcher.js'],
-  bundle: true,
-  format: 'iife',
-  globalName: 'WorkspaceSwitcherTest',
-  platform: 'browser',
-  write: false,
-})
-const source = result.outputFiles[0].text
-const browser = await launchBrowser({ headless: true })
+const browser = await launchBrowser()
 let cdp
 try {
   cdp = await openPage(browser)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 640, deviceScaleFactor: 1, mobile: false })
-  await cdp.send('Runtime.evaluate', { expression: source })
+  await loadBrowserModule(cdp, 'src/client/workspace-switcher.js', 'WorkspaceSwitcherTest')
   const outcome = await evaluate(cdp, async () => {
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const T = globalThis.WorkspaceSwitcherTest

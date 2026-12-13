@@ -166,18 +166,13 @@ async function compare(name, measure) {
 // Time the same simulated Host sidebar in one browser, including the scheduled
 // frame, DOM writes and synchronous layout. Keep CDP and bundling outside it.
 async function browserSearch(before, { catalog, rows }) {
-  const { build } = await import('esbuild')
-  const { launchBrowser, openPage, evaluate } = await import('../e2e/lib/cdp.mjs')
+  const { launchBrowser, openPage, evaluate, loadBrowserModule } = await import('../e2e/lib/cdp.mjs')
   const browser = await launchBrowser()
   let cdp
   try {
     cdp = await openPage(browser)
     for (const [index, dir] of [before, root].entries()) {
-      const { outputFiles } = await build({
-        entryPoints: [join(dir, 'src/client/workspace-switcher.js')], bundle: true,
-        format: 'iife', globalName: `Switcher${index}`, platform: 'browser', write: false,
-      })
-      await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
+      await loadBrowserModule(cdp, join(dir, 'src/client/workspace-switcher.js'), `Switcher${index}`)
     }
     return await compare('sidebar input to layout / 1k sessions', async index => {
       const result = await evaluate(cdp, async (key, { workspaces, sessions }, texts) => {

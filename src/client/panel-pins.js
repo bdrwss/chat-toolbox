@@ -21,6 +21,7 @@
  */
 
 import { findLauncherRow, launcherLabelOf, panelNav, panelRowOf, unpinControlOf } from './panel-menu.js'
+import { elementOf } from './utils.js'
 
 /** Config field that carries the hidden launcher names. */
 export const PANEL_PINS_FIELD = 'panelPins'
@@ -105,9 +106,7 @@ export function mountPanelPins(form) {
 
   // 1. Record every unpin, whichever control the user pressed.
   const onUnpinClick = (event) => {
-    const target = event?.target
-    const element = target && typeof target.closest === 'function' ? target : target?.parentElement
-    const control = element?.closest?.('button[aria-label]')
+    const control = elementOf(event?.target)?.closest('button[aria-label]')
     if (!control) return
     const row = panelRowOf(control)
     if (!row || unpinControlOf(row) !== control) return

@@ -369,15 +369,14 @@ test('a replaced pre-image is re-encoded instead of reusing the cached fragment'
   assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
 })
 
-test('a document written by the previous release loads, restores and writes back unchanged', async t => {
+test('a version 2 document loads, writes back byte for byte and restores files', async t => {
   const dir = await scratch(t)
   const alpha = join(dir, 'alpha.txt')
   const created = join(dir, 'created.txt')
   const statePath = join(dir, 'state.json')
   const original = Buffer.from('alpha-original')
   const undoBytes = Buffer.from('before-undo')
-  // Exactly what 4.0.x wrote: version 2, a captured pre-image, a created-file
-  // marker stored as null, and a wrapped undo entry.
+  // Version 2 wraps undo entries and uses null for files absent before capture.
   const document = '{"version":2,"counter":2,"activeMessage":{"s":"m2"},"byMessage":{'
     + `"m1":{"order":1,"createdAt":7,"files":{${JSON.stringify(alpha)}:"${original.toString('base64')}",${JSON.stringify(created)}:null}},`
     + '"m2":{"order":2,"createdAt":9,"files":{}}},'
@@ -386,14 +385,16 @@ test('a document written by the previous release loads, restores and writes back
   await writeFile(alpha, 'changed-after-the-release')
   await writeFile(created, 'made-after-the-release')
   const store = new FileSnapshotStore(undefined, { statePath, now: () => 100 })
-  assert.equal(store.serializeText(), document, 'the loaded document is reproduced byte for byte')
+  store.statePath = join(dir, 'resaved.json')
+  await store.save()
+  assert.equal(await readFile(store.statePath, 'utf8'), document, 'the persisted document is reproduced byte for byte')
   assert.deepEqual(store.peekRedo('undo-old').get(alpha), undoBytes, 'an older undo record stays readable')
   const recall = await store.restore(['m1', 'm2'], 'undo-new')
   assert.deepEqual(recall.failed, [])
   assert.equal(await readFile(alpha, 'utf8'), original.toString(), 'the captured pre-image is restored')
   assert.equal(await exists(created), false, 'the created-file marker still removes the file')
   assert.equal(recall.redo.size, 2, 'undo covers the restored file and the removed one')
-  const onDisk = JSON.parse(await readFile(statePath, 'utf8'))
+  const onDisk = JSON.parse(await readFile(store.statePath, 'utf8'))
   assert.equal(onDisk.redo['undo-new'].files[alpha], Buffer.from('changed-after-the-release').toString('base64'))
   assert.equal(onDisk.redo['undo-old'].files[alpha], undoBytes.toString('base64'))
 })

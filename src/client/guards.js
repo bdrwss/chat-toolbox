@@ -1,186 +1,170 @@
-/**
- * DOM-level guards supporting the sidebar activity bar. Each mount returns a
- * disposer; all listeners and observers are removed on dispose.
- */
-
+/** DOM guards installed only while the sidebar activity bar is enabled. */
 import { ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT, ACTIVITY_NAV_SELECTOR_EXPORT, SIDEBAR_SNAP_ATTR } from './styles/activity-bar.js'
+import { elementOf } from './utils.js'
 
-/**
- * The frame animates its grid tracks on a sidebar toggle, but paints the centre
- * column above the rail. Until the first track reaches the rail's 46px, the
- * centre's white edge sweeps across the navigation instead of the sidebar
- * covering it. Mark only the commits that change `data-sidebar-collapsed`, so
- * that one swap applies without the track/root-width transition; unrelated
- * frame animations keep theirs.
- * @returns A disposer that stops observing and clears the mark.
- */
+const noop = () => {}
+
+/** Snap just the sidebar swap so the centre column cannot paint over the rail. */
 export function mountSidebarSnapGuard() {
-  if (typeof document === 'undefined' || typeof MutationObserver !== 'function' || !document.body) {
-    return () => {}
-  }
+  if (!globalThis.document?.body || typeof MutationObserver !== 'function') return noop
   const root = document.documentElement
-  let timer = null
-  const release = () => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
-    root.removeAttribute(SIDEBAR_SNAP_ATTR)
-  }
-  const observer = new MutationObserver((records) => {
-    if (!records.some(record => record.type === 'attributes' && record.attributeName === 'data-sidebar-collapsed')) return
+  let timer
+  const release = () => root.removeAttribute(SIDEBAR_SNAP_ATTR)
+  const observer = new MutationObserver(records => {
+    if (!records.some(record => record.attributeName === 'data-sidebar-collapsed')) return
     root.setAttribute(SIDEBAR_SNAP_ATTR, '')
-    if (timer !== null) clearTimeout(timer)
+    clearTimeout(timer)
     timer = setTimeout(release, 250)
   })
-  observer.observe(document.body, {
-    attributes: true,
-    subtree: true,
-    attributeFilter: ['data-sidebar-collapsed'],
-  })
+  observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['data-sidebar-collapsed'] })
   return () => {
     observer.disconnect()
+    clearTimeout(timer)
     release()
   }
 }
 
-/**
- * When the pinned sidebar <nav> overflows (short viewport or many pinned panels),
- * let wheel events scroll <nav> natively while it has room in the wheel direction
- * instead of being intercepted by SidebarRoot's scroll-handoff listener.
- */
+/** Hand scrolling back to the sidebar only when the pinned nav hits an edge. */
 export function mountPinnedNavWheelGuard() {
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}
-  const onWheel = (event) => {
-    if (event.defaultPrevented || event.ctrlKey) return
-    const deltaX = Number(event.deltaX ?? 0)
-    const deltaY = Number(event.deltaY ?? 0)
-    if (deltaY === 0 || Math.abs(deltaX) > Math.abs(deltaY)) return
-    const rawTarget = event.target
-    const target = rawTarget && typeof rawTarget === 'object'
-      ? (typeof rawTarget.closest === 'function' ? rawTarget : rawTarget.parentElement)
-      : null
-    if (!target || typeof target.closest !== 'function') return
-    const nav = target.closest(ACTIVITY_NAV_SELECTOR_EXPORT)
+  if (!globalThis.window?.addEventListener) return noop
+  const onWheel = event => {
+    const dy = Number(event.deltaY)
+    if (event.defaultPrevented || event.ctrlKey || !dy || Math.abs(event.deltaX ?? 0) > Math.abs(dy)) return
+    const nav = elementOf(event.target)?.closest(ACTIVITY_NAV_SELECTOR_EXPORT)
     if (!nav) return
-    const maxScroll = (nav.scrollHeight ?? 0) - (nav.clientHeight ?? 0)
-    if (maxScroll < 1) return
-    const scrollTop = nav.scrollTop ?? 0
-    const canScrollDown = deltaY > 0 && scrollTop < maxScroll - 0.5
-    const canScrollUp = deltaY < 0 && scrollTop > 0.5
-    if (canScrollDown || canScrollUp) {
-      event.stopPropagation()
-    }
+    const max = nav.scrollHeight - nav.clientHeight
+    const top = nav.scrollTop ?? 0
+    if (max >= 1 && (dy > 0 ? top < max - 0.5 : top > 0.5)) event.stopPropagation()
   }
   window.addEventListener('wheel', onWheel, { capture: true, passive: true })
-  return () => { window.removeEventListener('wheel', onWheel, { capture: true }) }
+  return () => window.removeEventListener('wheel', onWheel, { capture: true })
 }
 
-/**
- * The icon-only activity bar hides the panel labels, and the sidebar's own
- * tooltip is disabled in wide mode, so mirror each button's accessible name into
- * a native `title` on hover/focus. Titles added here are removed on dispose.
- */
-export function mountActivityBarTitles() {
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
-  const touched = new Set()
-  const onEnter = (event) => {
-    const raw = event.target
-    const target = raw && typeof raw === 'object'
-      ? (typeof raw.closest === 'function' ? raw : raw.parentElement)
-      : null
-    if (!target || typeof target.closest !== 'function') return
-    const button = target.closest(ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT)
-    if (!button) return
-    // The docked update icon owns a richer, phase-specific tooltip
-    // (e.g. "新版本：0.3.0-rc.1"); never overwrite it with the short label.
-    if (button.hasAttribute?.('data-chat-toolbox-update-icon')) return
-    const label = button.getAttribute('aria-label')
-    if (!label || button.getAttribute('title') === label) return
-    button.setAttribute('title', label)
-    touched.add(button)
-  }
-  document.addEventListener('pointerover', onEnter, true)
-  document.addEventListener('focusin', onEnter, true)
-  return () => {
-    document.removeEventListener('pointerover', onEnter, true)
-    document.removeEventListener('focusin', onEnter, true)
-    for (const button of touched) button.removeAttribute('title')
-    touched.clear()
-  }
-}
-
-/**
- * Additive session actions (DeepSeek chat import) stack at the foot of the icon
- * column. The host opens their tooltip below the button (wide) or beside it
- * (rail); below lands on the account avatar and clips the bubble's first words.
- * While one of those buttons is hovered or focused, move its own bubble so it
- * floats ABOVE the button, left-aligned to the button and clamped to the
- * viewport. Detection is structural but descendant-based: any labelled button
- * inside the sidebar's session-action seat qualifies, whatever wrappers the
- * host renders between the seat and the button. The bubble disappears with the
- * hover like any host tooltip — this guard only moves it.
- */
-const FOOT_TOOLTIP_GAP = 6
-
-export function mountFootActionTooltipPlacement() {
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof MutationObserver !== 'function') return () => {}
-  let active = null
-  let observer = null
-  const place = () => {
-    if (!active || !active.isConnected) return
-    const label = active.getAttribute('aria-label')
-    if (!label) return
-    const rect = active.getBoundingClientRect()
-    for (const bubble of document.body.querySelectorAll('[data-side]')) {
-      if (bubble === active || bubble.contains(active) || (bubble.textContent?.trim() ?? '') !== label.trim()) continue
-      const width = bubble.offsetWidth
-      const margin = 12
-      const maxLeft = Math.max(margin, window.innerWidth - width - margin)
-      const left = Math.min(Math.max(margin, rect.left), maxLeft)
-      const top = Math.max(margin, rect.top - FOOT_TOOLTIP_GAP)
-      const nextLeft = `${left}px`
-      const nextTop = `${top}px`
-      if (bubble.style.left !== nextLeft) bubble.style.left = nextLeft
-      if (bubble.style.top !== nextTop) bubble.style.top = nextTop
-      // Park the bubble's baseline just above the button: translate(-50%,-100%)
-      // from the host would offset it wrongly after our left/top override.
-      if (bubble.style.transform !== 'none') bubble.style.transform = 'none'
-    }
-  }
-  const stop = () => {
-    observer?.disconnect()
-    observer = null
-    active = null
-  }
-  const onEnter = (event) => {
-    const raw = event.target
-    const target = raw && typeof raw === 'object' && typeof raw.closest === 'function' ? raw : raw?.parentElement
-    if (!target || typeof target.closest !== 'function') return
-    // Candidate trigger: any labelled button inside the sidebar's session-action seat.
-    const button = target.closest("[data-slot='sidebar'] [data-slot='sidebar.session.action'] button[aria-label]")
-    if (!button || button === active) return
-    stop()
+/** Pointer and keyboard can occupy different controls. Return to the other one on exit. */
+function trackButton(selector, show) {
+  if (!globalThis.document?.addEventListener) return noop
+  let focused, hovered, active, release
+  function activate(button) {
+    if (button === active) return
+    release?.()
     active = button
-    observer = new MutationObserver(place)
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-side'] })
-    place()
+    release = button && show(button, resume)
   }
-  const onLeave = (event) => {
-    if (!active) return
-    const next = event.relatedTarget
-    if (next && typeof next === 'object' && active.contains(next)) return
-    stop()
+  function resume() {
+    // The other control can have been replaced while this one was active.
+    if (!focused?.isConnected || !focused.matches(selector)) focused = null
+    if (!hovered?.isConnected || !hovered.matches(selector)) hovered = null
+    activate(focused || hovered)
   }
-  document.addEventListener('pointerover', onEnter, true)
-  document.addEventListener('focusin', onEnter, true)
-  document.addEventListener('pointerout', onLeave, true)
-  document.addEventListener('focusout', onLeave, true)
+  const enter = event => {
+    const focus = event.type === 'focusin'
+    const button = elementOf(event.target)?.closest('button[aria-label]')
+    if (!button || button === (focus ? focused : hovered) || !button.matches(selector)) return
+    if (focus) focused = button
+    else hovered = button
+    activate(button)
+  }
+  const leave = event => {
+    const focus = event.type === 'focusout'
+    const button = focus ? focused : hovered
+    if (!button?.contains(event.target) || (event.relatedTarget?.nodeType && button.contains(event.relatedTarget))) return
+    if (focus) focused = null
+    else hovered = null
+    resume()
+  }
+  const events = { pointerover: enter, focusin: enter, pointerout: leave, focusout: leave }
+  for (const [type, fn] of Object.entries(events)) document.addEventListener(type, fn, true)
   return () => {
-    document.removeEventListener('pointerover', onEnter, true)
-    document.removeEventListener('focusin', onEnter, true)
-    document.removeEventListener('pointerout', onLeave, true)
-    document.removeEventListener('focusout', onLeave, true)
-    stop()
+    for (const [type, fn] of Object.entries(events)) document.removeEventListener(type, fn, true)
+    release?.()
   }
+}
+
+/** Mirror hidden labels without taking ownership of a title supplied by the Host. */
+export function mountActivityBarTitles() {
+  return trackButton(ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT, button => {
+    const label = button.getAttribute('aria-label')
+    if (!label || button.hasAttribute('title') || button.hasAttribute('data-chat-toolbox-update-icon')) return
+    button.setAttribute('title', label)
+    return () => {
+      if (button.getAttribute('title') === label) button.removeAttribute('title')
+    }
+  })
+}
+
+const ACTION = "[data-slot='sidebar'] [data-slot='sidebar.session.action'] button[aria-label]"
+const TIP = '[data-side]:is([role="tooltip"], :not([role])):not(:has([role="menu"], [role="dialog"], [role="listbox"], button, input, a[href]))'
+
+/** Match a described tooltip first. Older hosts expose only the visible text. */
+function tooltipFor(button) {
+  const ids = button.getAttribute('aria-describedby')?.trim()
+  for (const id of ids ? ids.split(/\s+/) : []) {
+    const bubble = document.getElementById(id)?.closest(TIP)
+    if (bubble && !bubble.contains(button)) return bubble
+  }
+  const label = button.getAttribute('aria-label')?.trim()
+  if (!label) return null
+  let match = null
+  for (const bubble of document.body.querySelectorAll(TIP)) {
+    if (bubble.contains(button) || bubble.textContent.trim() !== label || !bubble.offsetHeight) continue
+    if (match) return null // Ambiguous labels must not move another control's popup.
+    match = bubble
+  }
+  return match
+}
+
+/** Keep the session-action hint clear of the account button at the foot of the rail. */
+export function mountFootActionTooltipPlacement() {
+  if (typeof MutationObserver !== 'function') return noop
+  return trackButton(ACTION, (button, resume) => {
+    let tip, positioned
+    function clear() {
+      tip?.removeAttribute('data-mr-session-tip')
+      tip?.style.removeProperty('--dsh-mr-tip-inset')
+    }
+    function place() {
+      const next = tooltipFor(button)
+      if (tip !== next) clear()
+      tip = next
+      if (!tip) return
+      const rect = button.getBoundingClientRect()
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - tip.offsetWidth - 12))
+      // Anchor the lower edge so a second line or a late font cannot cover the control.
+      const vertical = rect.top >= tip.offsetHeight + 18
+        ? `auto auto ${window.innerHeight - rect.top + 6}px`
+        : `${Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - tip.offsetHeight - 12))}px auto auto`
+      tip.style.setProperty('--dsh-mr-tip-inset', `${vertical} ${left}px`)
+      tip.setAttribute('data-mr-session-tip', '')
+      positioned = tip.style.cssText
+    }
+    function affectsTip({ target, attributeName, addedNodes, removedNodes }) {
+      if (target === tip && attributeName === 'style') return tip.style.cssText !== positioned
+      if (target === button || target === tip || target === document.documentElement || attributeName === 'data-side') return true
+      if (attributeName && target.contains(button)) return true
+      if (elementOf(target)?.closest('[data-side]')) return true
+      for (const nodes of [addedNodes, removedNodes]) {
+        for (const node of nodes) if (node.matches?.('[data-side]') || node.querySelector?.('[data-side]')) return true
+      }
+      return false
+    }
+    const observer = new MutationObserver(records => {
+      if (!button.isConnected) return resume()
+      if (!records.some(affectsTip)) return
+      if (button.matches(ACTION)) place()
+      else resume()
+    })
+    // The dock stores its height on html. Chat output must not force layout.
+    observer.observe(document.documentElement, { childList: true, attributeFilter: ['style'] })
+    observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true,
+      attributeFilter: ['data-side', 'style', 'aria-label', 'aria-describedby', 'role', 'id', 'data-slot', 'data-sidebar-collapsed'],
+    })
+    window.addEventListener('resize', place)
+    place()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', place)
+      clear()
+    }
+  })
 }

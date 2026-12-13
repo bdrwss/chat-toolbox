@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react'
 
-/** Small shared helpers for the recall client UI. */
+/** Resolve a delegated event target, including text inside a control. */
+export function elementOf(node) {
+  const element = typeof node?.closest === 'function' ? node : node?.parentElement
+  return typeof element?.closest === 'function' ? element : null
+}
 
 /**
  * Read a Remote answer as its value: the Remote envelope (`{ ok, value }`), a

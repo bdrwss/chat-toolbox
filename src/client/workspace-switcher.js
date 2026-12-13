@@ -13,6 +13,7 @@
  */
 
 import React from 'react'
+import { elementOf } from './utils.js'
 import {
   UNGROUPED_VIEW, createSearchResolver, hasUngroupedSessions, navigationTarget,
   nextWorkspaceId, normalizeWorkspaceTitle, reconcileWorkspaceView, rowVisibleForView,
@@ -92,11 +93,6 @@ function observableSnapshot(source) {
   } catch {
     return undefined
   }
-}
-
-function elementOf(node) {
-  if (!node || typeof node !== 'object') return null
-  return typeof node.closest === 'function' ? node : node.parentElement
 }
 
 function clickElement(element) {
@@ -219,8 +215,7 @@ export function createWorkspaceSwitcher(options) {
   function onWheel(event) {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
     if (getMenuTarget() !== null) return
-    const target = elementOf(event.target)
-    if (!target || !target.closest?.(`[${NAME_ATTR}]`)) return
+    if (!elementOf(event.target)?.closest(`[${NAME_ATTR}]`)) return
     if (Math.abs(Number(event.deltaX ?? 0)) > Math.abs(Number(event.deltaY ?? 0))) return
     const rawDelta = Number(event.deltaY ?? 0)
     if (!Number.isFinite(rawDelta) || rawDelta === 0) return

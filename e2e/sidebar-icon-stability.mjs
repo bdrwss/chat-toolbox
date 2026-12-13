@@ -9,26 +9,16 @@
  * are measured before, during and after collapse/expand.
  */
 import assert from 'node:assert/strict'
-import { build } from 'esbuild'
-import { launchBrowser, openPage, evaluate } from './lib/cdp.mjs'
+import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
 
-const result = await build({
-  entryPoints: ['src/client/styles/activity-bar.js'],
-  bundle: true,
-  format: 'iife',
-  globalName: 'ActivityBarTest',
-  platform: 'browser',
-  write: false,
-})
-const source = result.outputFiles[0].text
-
-const browser = await launchBrowser({ headless: true })
+const browser = await launchBrowser()
+let cdp
 try {
-  const cdp = await openPage(browser)
+  cdp = await openPage(browser)
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1000, height: 900, deviceScaleFactor: 1, mobile: false,
   })
-  await cdp.send('Runtime.evaluate', { expression: source })
+  await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
 
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
@@ -304,8 +294,22 @@ try {
     // The ordinary compact rail has one settings slot, without a Windows caption.
     document.documentElement.removeAttribute('data-windows-titlebar')
     const compactAccount = metrics('account')
+    account.setAttribute('aria-haspopup', 'dialog')
+    const dialog = metrics('account')
+    account.removeAttribute('aria-haspopup')
+    account.classList.add('bt-settings-trigger')
+    const classic = metrics('account')
+    const panel = document.getElementById('panel-one')
+    panel.focus()
+    const focusRing = getComputedStyle(panel).outlineWidth
+    panel.setAttribute('aria-expanded', 'true')
+    panel.setAttribute('aria-disabled', 'true')
+    const status = document.getElementById('status')
+    status.disabled = true
+    await settle(150)
+    const states = [focusRing, getComputedStyle(panel).backgroundColor, getComputedStyle(panel).opacity, getComputedStyle(status).opacity]
     return {
-      frames, unpinOpacity, remoteExit, settingsPortal, compactAccount, cssLength: css.length,
+      frames, unpinOpacity, remoteExit, settingsPortal, compactAccount, dialog, classic, states, cssLength: css.length,
       accountInteraction: {
         clicks: accountClicks,
         hit: hit?.closest?.('button')?.id ?? hit?.tagName ?? null,
@@ -339,8 +343,11 @@ try {
   assert.ok(outcome.settingsPortal.width > 36, 'a portalled settings select keeps its labelled width')
   assert.equal(outcome.settingsPortal.height, 32)
   assert.equal(outcome.settingsPortal.padding, '0px 12px')
-  assert.equal(outcome.compactAccount.labelDisplay, 'none', 'the ordinary compact rail must hide the account label too')
-  assert.equal(outcome.compactAccount.rect.width, 36)
+  for (const button of [outcome.compactAccount, outcome.dialog, outcome.classic]) {
+    assert.equal(button.labelDisplay, 'none', 'each compact account variant hides its label')
+    assert.deepEqual([button.rect.width, button.rect.height], [36, 36])
+  }
+  assert.deepEqual(outcome.states, ['2px', 'rgba(32, 33, 36, 0.08)', '0.48', '0.48'], 'focus, expanded, aria-disabled and disabled styles')
   assert.deepEqual(outcome.accountInteraction, {
     clicks: 1,
     hit: 'account',
@@ -354,5 +361,6 @@ try {
     snapshots: outcome.frames.map(frame => frame.label),
   }, null, 2))
 } finally {
+  cdp?.close()
   await browser.close()
 }

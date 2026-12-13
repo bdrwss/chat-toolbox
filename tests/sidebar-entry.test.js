@@ -900,6 +900,6 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES hides the status pill and paints an icon-only 
   // during the collapse/expand commit are hidden before their first paint.
   assert.match(css, /html\[data-chat-toolbox-update-active\][^{]*\[data-sidebar-toggle\][^{]*\[role='img'\][^{]*\{\s*display:\s*none\s*!important;/s)
   assert.match(css, /body > \[data-chat-toolbox-dock-host\]\s*\{[^}]*position:\s*fixed;[^}]*flex-direction:\s*column;[^}]*left:\s*5px;[^}]*bottom:\s*52px;/s)
-  assert.match(css, /body > \[data-chat-toolbox-dock-host\] > button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
-  assert.match(css, /\[data-chat-toolbox-status-dock\]\s*:\s*hover:not\(:disabled\)/s)
+  assert.match(css, /body > \[data-chat-toolbox-dock-host\] > button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px !important;[^}]*height:\s*36px !important;/s)
+  assert.match(css, /\[data-chat-toolbox-status-dock\]:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled="true"\]\)[^{}]*\{[^}]*interactive-bg-hover/s)
 })

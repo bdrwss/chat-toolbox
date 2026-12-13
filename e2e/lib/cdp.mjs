@@ -164,6 +164,16 @@ export async function openPage(browser) {
   return cdp
 }
 
+/** Bundle a source module for an isolated page. Live smoke tests need no bundler. */
+export async function loadBrowserModule(cdp, entry, globalName) {
+  const { build } = await import('esbuild')
+  const { outputFiles } = await build({
+    entryPoints: [entry], bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
+  })
+  const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
+  if (exceptionDetails) throw new Error(`Failed to load ${entry}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
+}
+
 /** Evaluate a function in the page with JSON-serializable arguments. */
 export async function evaluate(cdp, fn, ...args) {
   const expression = `(${fn.toString()})(${args.map(argument => JSON.stringify(argument)).join(', ')})`

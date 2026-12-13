@@ -8,24 +8,15 @@
  * Isolated: no DSH profile, account, or network access is touched.
  */
 import assert from 'node:assert/strict'
-import { build } from 'esbuild'
-import { launchBrowser, openPage, evaluate } from './lib/cdp.mjs'
+import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
 
-const result = await build({
-  entryPoints: ['src/client/styles/activity-bar.js'],
-  bundle: true,
-  format: 'iife',
-  globalName: 'ActivityBarTest',
-  platform: 'browser',
-  write: false,
-})
-const source = result.outputFiles[0].text
-
-const browser = await launchBrowser({ headless: true })
+const browser = await launchBrowser()
+let cdp
 try {
-  const cdp = await openPage(browser)
+  cdp = await openPage(browser)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 820, deviceScaleFactor: 1, mobile: false })
-  await cdp.send('Runtime.evaluate', { expression: source })
+  await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
+  await loadBrowserModule(cdp, 'src/client/guards.js', 'Guards')
 
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
@@ -162,6 +153,81 @@ try {
   assert.ok(Math.abs(outcome.gaps.updateToAccount - 4) <= 1,
     `update→account gap should be 4px, got ${outcome.gaps.updateToAccount}`)
   console.log('PASS footer spacing', outcome.gaps)
+
+  const tooltip = await evaluate(cdp, async () => {
+    const dispose = globalThis.Guards.mountFootActionTooltipPlacement()
+    const row = document.createElement('div')
+    row.innerHTML = `<div data-slot="sidebar.session.action"><button>New</button>
+      <div><button aria-label="Import" aria-describedby="tip"><svg></svg></button></div></div>`
+    document.documentElement.style.setProperty('--dsh-mr-dock-count', '2')
+    document.querySelector('.root').append(row)
+    const button = row.querySelector('[aria-label]')
+    const rect = button.getBoundingClientRect.bind(button)
+    const action = [rect().width, rect().height, getComputedStyle(button).borderWidth, button.firstElementChild.getBoundingClientRect().width]
+    let reads = 0
+    button.getBoundingClientRect = () => { reads++; return rect() }
+    button.focus()
+    const portal = document.createElement('div')
+    portal.innerHTML = `<div data-side="right" role="menu">Import</div>
+      <div id="tip" data-side="bottom" style="position:fixed;top:800px;left:5px;height:32px;transform:translateX(-50%)">Import</div>`
+    document.body.append(portal)
+    await Promise.resolve()
+    const tip = portal.lastElementChild
+    const gap = () => rect().top - tip.getBoundingClientRect().bottom
+    const initial = gap()
+    const left = tip.getBoundingClientRect().left
+    const stream = document.createElement('main')
+    document.body.append(stream)
+    await Promise.resolve()
+    reads = 0
+    for (let i = 0; i < 100; i++) {
+      stream.textContent = String(i)
+      stream.style.width = `${i}px`
+      await Promise.resolve()
+    }
+    const streamReads = reads
+    stream.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
+    tip.style.top = '790px'
+    await Promise.resolve()
+    const focused = gap()
+    const previous = rect().top
+    document.documentElement.style.setProperty('--dsh-mr-dock-count', '3')
+    await Promise.resolve()
+    const dock = [previous - rect().top, gap()]
+    button.blur()
+    const released = tip.getBoundingClientRect().top
+    button.setAttribute('aria-describedby', 'other-description')
+    button.firstElementChild.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    const hovered = gap()
+    const duplicate = tip.cloneNode(true)
+    duplicate.removeAttribute('id')
+    duplicate.removeAttribute('data-mr-session-tip')
+    duplicate.style.removeProperty('--dsh-mr-tip-inset')
+    portal.append(duplicate)
+    await Promise.resolve()
+    const ambiguous = [tip, duplicate].map(el => el.getBoundingClientRect().top)
+    duplicate.remove()
+    await Promise.resolve()
+    const resumed = gap()
+    button.remove()
+    await Promise.resolve()
+    const detached = tip.getBoundingClientRect().top
+    const head = row.querySelector('button')
+    head.setAttribute('aria-label', 'New')
+    head.setAttribute('aria-describedby', 'tip')
+    tip.style.height = '64px'
+    head.focus()
+    const below = tip.getBoundingClientRect().top - head.getBoundingClientRect().bottom
+    dispose()
+    const disposed = tip.getBoundingClientRect().top
+    return { action, initial, left, streamReads, focused, dock, released, hovered, ambiguous, resumed, detached, below, disposed, menuStyle: portal.firstElementChild.style.cssText }
+  })
+  console.log('Session action tooltip', tooltip)
+  assert.deepEqual(tooltip, {
+    action: [36, 36, '0px', 18], initial: 6, left: 12, streamReads: 0, focused: 6, dock: [40, 6], released: 790, hovered: 6,
+    ambiguous: [790, 790], resumed: 6, detached: 790, below: 6, disposed: 790, menuStyle: '',
+  })
 } finally {
+  cdp?.close()
   await browser.close()
 }
