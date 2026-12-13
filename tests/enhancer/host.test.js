@@ -14,9 +14,8 @@ async function* streamOf(...chunks) {
 // empty before ending the context-assembly tests.
 async function settleTrackedWork(service) {
   service.lifetime.abort(new Error('test teardown'))
-  for (let i = 0; i < 20 && service.pending.size > 0; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
+  await Promise.allSettled(service.pending)
+  assert.equal(service.pending.size, 0)
 }
 
 const textChunks = (text, reason = { kind: 'stop' }) => [
@@ -227,6 +226,19 @@ test('UNCHANGED from the intent-first playbook returns the original draft, not t
   const result = await service.runEnhancement({ sessionId: 'session-1', prompt: '已经清晰的草稿' }, new AbortController().signal)
   assert.deepEqual(result, { text: '已经清晰的草稿' })
   await settleTrackedWork(service)
+})
+
+test('UNCHANGED during repair returns the original draft with its markers and expansion notes', async () => {
+  const { service } = hostStub({
+    activeProfile: 'builtin:intent-first',
+    chunksByCall: [textChunks('partial', { kind: 'max-tokens' }), textChunks('lost the marker'), textChunks('UNCHANGED')],
+  })
+  const prompt = 'read {{DSH_REF_1}}'
+  const result = await service.enhance({
+    sessionId: 's', prompt, references: [{ marker: '{{DSH_REF_1}}', label: 'file', clipboardText: '@file' }],
+  }, new AbortController().signal)
+  assert.equal(result.text, prompt)
+  assert.deepEqual(result.notes.expanded, { retries: 1, maxTokens: 3072 })
 })
 
 test('Host frames command arguments and readable reference markers without editor-local identities', async () => {
@@ -548,14 +560,18 @@ test('Host repairs slash-command prefix violations and accepts JSON-wrapped resp
   assert.match(repairRequest.violation, /slash command prefix "\/goal"/)
 })
 
+test('direct enhance and preview calls also work without a caller signal', async () => {
+  const { service } = hostStub()
+  assert.deepEqual(await service.runEnhancement({ sessionId: 's1', prompt: 'hello' }), { text: 'Improved' })
+  assert.deepEqual(await service.runPreview({ prompt: 'sample' }), { text: 'Improved' })
+})
+
 test('tracked enhance and preview calls drain from the pending set', async () => {
   const { service } = hostStub()
   service.pending = new Set()
   assert.deepEqual(await service.enhance({ sessionId: 's1', prompt: 'hello' }, new AbortController().signal), { text: 'Improved' })
-  await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(service.pending.size, 0)
   assert.deepEqual(await service.preview({ prompt: 'sample' }, new AbortController().signal), { text: 'Improved' })
-  await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(service.pending.size, 0)
 })
 
@@ -792,6 +808,32 @@ test('composer documents are validated into context and dropped when file refere
   assert.equal(skipped.notes, undefined, 'a suppressed document does not produce a skip notice')
   const offPayload = JSON.parse(off.captured.options.messages[0].content[0].text.slice(off.captured.options.messages[0].content[0].text.lastIndexOf('\n') + 1))
   assert.equal(offPayload.context, undefined)
+})
+
+test('cancellation reaches route lookup and prevents dispatch after a late prepareCall', async () => {
+  const { service, captured } = hostStub()
+  const request = { sessionId: 's', prompt: 'fix it' }
+  const controller = new AbortController()
+  let lookupSignal
+  service.ctx.llm.resolveModelInfo = async (_provider, _model, signal) => {
+    lookupSignal = signal
+    controller.abort(new Error('cancel lookup'))
+    return {}
+  }
+  await assert.rejects(service.enhance(request, controller.signal), /cancel lookup/)
+  assert.equal(lookupSignal?.aborted, true)
+  assert.equal(captured.prepare, undefined)
+  assert.equal(service.pending.size, 0)
+
+  const late = new AbortController()
+  let dispatched = false
+  service.ctx.llm.prepareCall = async () => {
+    late.abort(new Error('cancel prepared call'))
+    return { stream() { dispatched = true; return streamOf(...textChunks('late')) } }
+  }
+  await assert.rejects(service.preview(request, late.signal), /cancel prepared call/)
+  assert.equal(dispatched, false)
+  assert.equal(service.pending.size, 0)
 })
 
 test('context assembly is inside the request deadline', async () => {

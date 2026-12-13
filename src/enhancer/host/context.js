@@ -11,6 +11,7 @@
  * metadata, byte budgets) so the budgeting rules are testable without a Host.
  */
 
+import { readLive as liveValue } from '../../retention-settings.js'
 import { documentCharLimit, normalizeRequestDocuments } from '../documents.js'
 
 /** Bounds shared by the config defaults and this planner. */
@@ -33,29 +34,21 @@ export const CONTEXT_LIMITS = Object.freeze({
 
 const SESSION_URI = /\(dsh-session:([^)\s]+)\)/u
 
-/** Bytes of one UTF-8 string, without depending on `Buffer` in planners. */
+/** The Host can measure UTF-8 without allocating a second copy of the string. */
 export function byteLengthUtf8(text) {
   if (typeof text !== 'string') return 0
-  return new TextEncoder().encode(text).length
+  return typeof Buffer === 'undefined' ? new TextEncoder().encode(text).length : Buffer.byteLength(text, 'utf8')
 }
 
 /** Cut text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
 export function truncateUtf8(text, maxBytes) {
   if (typeof text !== 'string' || maxBytes <= 0) return ''
-  const encoded = new TextEncoder().encode(text)
+  // A UTF-16 code unit contributes at most 3 bytes. Encode at most one
+  // extra unit past the limit so even very long inputs use bounded memory.
+  if (text.length * 3 <= maxBytes) return text
+  const encoded = new TextEncoder().encode(text.slice(0, maxBytes + 1))
   if (encoded.length <= maxBytes) return text
-  let end = maxBytes
-  // Walk back over continuation bytes (10xxxxxx) so the tail stays decodable.
-  while (end > 0 && (encoded[end] & 0xc0) === 0x80) end -= 1
-  return new TextDecoder().decode(encoded.subarray(0, end))
-}
-
-/** Read one live (volatile) config value; plain values pass through. */
-function liveValue(value) {
-  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
-    try { return value.get() } catch { return undefined }
-  }
-  return value
+  return new TextDecoder().decode(encoded.subarray(0, maxBytes), { stream: true })
 }
 
 /** Resolve the effective planner bounds from the merged plugin config. */
@@ -127,41 +120,26 @@ export function parseReference(reference) {
   return { kind: reference.appearance === 'folder' ? 'folder' : 'file', path }
 }
 
-/** Text blocks of one message content array, joined readably. */
-function messageText(content) {
-  const blocks = Array.isArray(content) ? content : []
-  const parts = []
-  for (const block of blocks) {
-    if (block === null || typeof block !== 'object') continue
-    if (block.type !== 'text' || typeof block.text !== 'string') continue
-    const text = block.text.trim()
-    if (text !== '') parts.push(text)
-  }
-  return parts.join('\n')
-}
+/** Human prompts and assistant prose only, excluding compaction replacements. */
+function historyText(event, maxUnits) {
+  if (event === null || typeof event !== 'object') return ''
+  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return ''
+  let content
+  if (event.type === 'user/message' && event.data?.source?.kind === 'user') content = event.data.content
+  else if (event.type === 'assistant/message') content = event.data?.message?.content
+  if (!Array.isArray(content)) return ''
 
-/**
- * One conversation turn worth showing the rewriter, or null.
- *
- * Human prompts and assistant prose carry the intent; tool traffic, reasoning,
- * synthetic context injections, and compaction replacements are noise that
- * costs the same to send and says less.
- */
-function historyEntry(event) {
-  if (event === null || typeof event !== 'object') return null
-  // A surface replacement is a compaction checkpoint over text already read;
-  // counting both would send the same turns twice.
-  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return null
-  if (event.type === 'user/message') {
-    if (event.data?.source?.kind !== 'user') return null
-    const text = messageText(event.data?.content)
-    return text === '' ? null : { role: 'user', text }
+  let text = ''
+  for (const block of content) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    const part = block.text.trim()
+    if (part === '') continue
+    text = text === '' ? part : `${text}\n${part}`
+    // UTF-8 uses at least one byte per UTF-16 unit. Remaining blocks cannot
+    // fit once this prefix fills the budget. A zero limit only counts turns.
+    if (text.length >= maxUnits) break
   }
-  if (event.type === 'assistant/message') {
-    const text = messageText(event.data?.message?.content)
-    return text === '' ? null : { role: 'assistant', text }
-  }
-  return null
+  return text
 }
 
 /**
@@ -171,6 +149,12 @@ function historyEntry(event) {
  * @returns the chosen turns in order plus how many readable turns were dropped.
  */
 export function planHistory(events, limits = {}) {
+  return selectHistory(events, limits, Infinity)
+}
+
+// The public planner reports the exact count. A referenced transcript only
+// needs evidence of one omitted turn, and the current chat needs no count.
+function selectHistory(events, limits, omittedLimit) {
   const maxMessages = Number.isInteger(limits.maxMessages) && limits.maxMessages > 0
     ? limits.maxMessages
     : CONTEXT_LIMITS.maxMessages
@@ -178,30 +162,34 @@ export function planHistory(events, limits = {}) {
     ? limits.maxBytes
     : CONTEXT_LIMITS.maxHistoryBytes
   const list = Array.isArray(events) ? events : []
-  const readable = []
-  for (const event of list) {
-    const entry = historyEntry(event)
-    if (entry !== null) readable.push(entry)
-  }
   const picked = []
   let bytes = 0
-  for (let index = readable.length - 1; index >= 0; index -= 1) {
-    const entry = readable[index]
-    const size = byteLengthUtf8(entry.text) + 32
-    if (picked.length >= maxMessages) break
+  let readable = 0
+  let full = false
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (full && readable - picked.length >= omittedLimit) break
+    const event = list[index]
+    const text = historyText(event, full ? 0 : maxBytes - bytes)
+    if (text === '') continue
+    readable += 1
+    if (full) continue
+
+    const role = event.type === 'user/message' ? 'user' : 'assistant'
+    const size = text.length + 32 > maxBytes - bytes ? Infinity : byteLengthUtf8(text) + 32
     if (bytes + size > maxBytes) {
-      // The newest turn alone can still be worth sending, cut to fit; everything
-      // older than a turn that did not fit is older still.
-      if (picked.length === 0 && maxBytes > 0) {
-        const cut = truncateUtf8(entry.text, maxBytes)
-        if (cut !== '') picked.unshift({ role: entry.role, text: cut, truncated: true })
+      // Only the newest turn can be clipped. Never fill gaps with older turns.
+      if (picked.length === 0) {
+        const cut = truncateUtf8(text, maxBytes)
+        if (cut !== '') picked.push({ role, text: cut, truncated: true })
       }
-      break
+      full = true
+      continue
     }
-    picked.unshift(entry)
+    picked.push({ role, text })
     bytes += size
+    full = picked.length === maxMessages
   }
-  return { messages: picked, omitted: readable.length - picked.length, bytes }
+  return { messages: picked.reverse(), omitted: readable - picked.length, bytes }
 }
 
 /** Compact one directory listing for the model. */
@@ -278,7 +266,7 @@ export function emptyContextNotes() {
 /** Whether an assembly read nothing worth reporting to the user. */
 export function isEmptyNotes(notes) {
   if (notes === undefined || notes === null) return true
-  if (notes.failed === true || notes.expanded === true) return false
+  if (notes.failed === true || notes.expanded) return false
   if (notes.historyMessages > 0) return false
   if (Array.isArray(notes.files) && notes.files.length > 0) return false
   if ((notes.documents?.read ?? 0) > 0 || (notes.documents?.skipped ?? 0) > 0) return false
@@ -309,16 +297,17 @@ function sessionCwd(ctx, sessionId) {
  * whether the route can read images at all.
  * @param ctx - Host context.
  * @param route - the provider/model pair the enhancement will use.
+ * @param signal - cancellation shared with the rewrite.
  * @returns the context window in tokens and `images: false` only when the route
  *   positively declares it cannot take images.
  */
-export async function readRouteCapabilities(ctx, route) {
+export async function readRouteCapabilities(ctx, route, signal = undefined) {
   const fallback = { window: CONTEXT_LIMITS.fallbackWindow, images: undefined }
   if (typeof route?.provider !== 'string' || typeof route?.model !== 'string') return fallback
   const llm = optionalService(ctx, 'llm')
   if (llm === null || typeof llm.resolveModelInfo !== 'function') return fallback
   try {
-    const info = await llm.resolveModelInfo(route.provider, route.model)
+    const info = await llm.resolveModelInfo(route.provider, route.model, signal)
     const window = info?.context?.contextWindow
     const modalities = info?.inputModalities
     return {
@@ -362,7 +351,7 @@ async function readFileMaterial(fs, target, info, budget, signal) {
   const size = typeof info.size === 'number' && info.size >= 0 ? info.size : 0
   if (size > budget) {
     const bytes = await fs.readByteRange(target, { offset: 0, length: budget }, signal)
-    return { text: new TextDecoder().decode(bytes), truncated: true }
+    return { text: new TextDecoder().decode(bytes, { stream: true }), truncated: true }
   }
   return { text: await fs.readText(target, signal), truncated: false }
 }
@@ -380,6 +369,7 @@ async function readFileMaterial(fs, target, info, budget, signal) {
 export async function assembleContext(ctx, {
   sessionId, references, images, documents, documentSkipped, config, route, signal,
 } = {}) {
+  signal?.throwIfAborted()
   const limits = limitsFromConfig(config)
   const historyOn = contextSwitchEnabled(config, 'history')
   const filesOn = contextSwitchEnabled(config, 'files')
@@ -387,8 +377,9 @@ export async function assembleContext(ctx, {
   const notes = emptyContextNotes()
   const list = Array.isArray(references) ? references : []
   const capabilities = imagesOn
-    ? await readRouteCapabilities(ctx, route)
+    ? await readRouteCapabilities(ctx, route, signal)
     : { window: CONTEXT_LIMITS.fallbackWindow, images: false }
+  signal?.throwIfAborted()
   let remaining = Math.min(limits.maxContextBytes, contextByteBudget(capabilities.window))
 
   const documentResult = normalizeRequestDocuments(documents, {
@@ -427,19 +418,30 @@ export async function assembleContext(ctx, {
 
   const files = []
   const fileEntries = []
+  const sessionEntries = []
   if (filesOn) for (const reference of list) {
     const parsed = parseReference(reference)
     if (parsed === null) continue
-    if (parsed.kind === 'file' || parsed.kind === 'folder') fileEntries.push({ reference, parsed })
+    if (parsed.kind !== 'session') fileEntries.push({ reference, parsed })
+    else if (parsed.sessionId !== undefined) sessionEntries.push({ reference, sessionId: parsed.sessionId })
   }
-  const cwd = filesOn ? sessionCwd(ctx, sessionId) : undefined
-  const fs = optionalService(ctx, 'fs')
+  // Charge the final text for every marker, including headings and cached transcripts.
+  const appendFile = (reference, label, path, material, budget) => {
+    const marker = typeof reference.marker === 'string' ? reference.marker : undefined
+    const text = truncateUtf8(material.text, budget)
+    const truncated = material.truncated === true || text !== material.text
+    remaining -= byteLengthUtf8(text)
+    files.push({ marker, label, path, text, truncated })
+    notes.files.push({ label, chars: text.length, truncated })
+  }
+  const cwd = fileEntries.length > 0 ? sessionCwd(ctx, sessionId) : undefined
+  const fs = fileEntries.length > 0 ? optionalService(ctx, 'fs') : null
 
   for (const [index, { reference, parsed }] of fileEntries.entries()) {
+    signal?.throwIfAborted()
     const label = typeof reference.label === 'string' && reference.label !== ''
       ? reference.label
       : String(reference.clipboardText ?? '')
-    const marker = typeof reference.marker === 'string' ? reference.marker : undefined
     if (index >= limits.maxFileCount) {
       notes.files.push({ label, chars: 0, truncated: false, reason: 'limit' })
       continue
@@ -475,11 +477,7 @@ export async function assembleContext(ctx, {
     try {
       if (info.type === 'directory') {
         const listing = formatDirectoryListing(await fs.listDir(resolved.target, signal))
-        const text = truncateUtf8(listing.text, remaining)
-        const truncated = listing.truncated || text !== listing.text
-        remaining -= byteLengthUtf8(text)
-        files.push({ marker, label, path: parsed.path, text, truncated })
-        notes.files.push({ label, chars: text.length, truncated })
+        appendFile(reference, label, parsed.path, listing, remaining)
         continue
       }
       if (info.type !== 'file') {
@@ -488,11 +486,7 @@ export async function assembleContext(ctx, {
       }
       const fileBudget = Math.min(limits.maxFileBytes, remaining)
       const material = await readFileMaterial(fs, resolved.target, info, fileBudget, signal)
-      const text = truncateUtf8(material.text, fileBudget)
-      const truncated = material.truncated === true || text !== material.text
-      remaining -= byteLengthUtf8(text)
-      files.push({ marker, label, path: parsed.path, text, truncated })
-      notes.files.push({ label, chars: text.length, truncated })
+      appendFile(reference, label, parsed.path, material, fileBudget)
     } catch (error) {
       if (signal?.aborted) throw error
       notes.files.push({ label, chars: 0, truncated: false, reason: fileFailureReason(error) })
@@ -502,32 +496,23 @@ export async function assembleContext(ctx, {
   // A session reference names another conversation: read its readable turns
   // under the same budget as this one, once per referenced session.
   const sessionCache = new Map()
-  if (filesOn) for (const reference of list) {
-    const parsed = parseReference(reference)
-    if (parsed === null || parsed.kind !== 'session' || parsed.sessionId === undefined) continue
+  for (const { reference, sessionId: target } of sessionEntries) {
     if (remaining <= 0) break
-    const label = typeof reference.label === 'string' ? reference.label : parsed.sessionId
-    if (!sessionCache.has(parsed.sessionId)) {
-      sessionCache.set(parsed.sessionId, await readSessionTranscript(ctx, parsed.sessionId, Math.min(remaining, limits.maxHistoryBytes), limits, signal))
+    const label = typeof reference.label === 'string' ? reference.label : target
+    const budget = Math.min(remaining, limits.maxHistoryBytes)
+    if (!sessionCache.has(target)) {
+      sessionCache.set(target, await readSessionTranscript(ctx, target, budget, limits, signal))
     }
-    const transcript = sessionCache.get(parsed.sessionId)
+    const transcript = sessionCache.get(target)
     if (transcript.text === '') {
       notes.files.push({ label, chars: 0, truncated: false, reason: 'not-found' })
       continue
     }
-    remaining -= byteLengthUtf8(transcript.text)
-    files.push({
-      marker: typeof reference.marker === 'string' ? reference.marker : undefined,
-      label,
-      path: parsed.sessionId,
-      text: transcript.text,
-      truncated: transcript.truncated,
-    })
-    notes.files.push({ label, chars: transcript.text.length, truncated: transcript.truncated })
+    appendFile(reference, label, target, transcript, budget)
   }
 
   const history = historyOn
-    ? await readHistory(ctx, sessionId, Math.min(remaining, limits.maxHistoryBytes), limits, signal)
+    ? await readHistory(ctx, sessionId, Math.min(remaining, limits.maxHistoryBytes), limits.maxMessages, signal)
     : { messages: [] }
   notes.historyMessages = history.messages.length
 
@@ -539,50 +524,42 @@ export async function assembleContext(ctx, {
   const imageResult = imagesOn
     ? await readImages(ctx, images, capabilities, signal)
     : { blocks: [], skipped: 0 }
+  signal?.throwIfAborted()
   notes.images = { read: imageResult.blocks.length, skipped: imageResult.skipped }
 
   return { context, images: imageResult.blocks, notes }
 }
 
-/** Read this Session's own log and plan its readable turns. */
-async function readHistory(ctx, sessionId, maxBytes, limits, signal) {
-  if (typeof sessionId !== 'string' || sessionId === '' || maxBytes <= 0) return planHistory([], {})
-  const events = await readSessionEvents(ctx, sessionId, signal)
-  if (events === null) return planHistory([], {})
-  return planHistory(events, { maxMessages: limits.maxMessages, maxBytes })
-}
-
-/** One referenced Session's turns, rendered as a fenced transcript. */
-async function readSessionTranscript(ctx, targetSessionId, maxBytes, limits, signal) {
-  const events = await readSessionEvents(ctx, targetSessionId, signal)
-  if (events === null) return { text: '', truncated: false }
-  const plan = planHistory(events, {
-    maxMessages: Math.min(limits.maxMessages, CONTEXT_LIMITS.maxSessionRefMessages),
-    maxBytes,
-  })
-  if (plan.messages.length === 0) return { text: '', truncated: false }
-  const lines = plan.messages.map(turn => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
-  return {
-    text: [`Referenced session ${targetSessionId}:`, ...lines].join('\n'),
-    truncated: plan.omitted > 0 || plan.messages.some(turn => turn.truncated === true),
-  }
-}
-
-/** Observe one Session log through the optional query service. */
-async function readSessionEvents(ctx, sessionId, signal) {
+/** Select turns while the observation still owns the log. */
+async function readHistory(ctx, sessionId, maxBytes, maxMessages, signal, omittedLimit = 0) {
+  if (typeof sessionId !== 'string' || !sessionId || maxBytes <= 0) return { messages: [] }
+  signal?.throwIfAborted()
   const query = optionalService(ctx, 'sessionQuery')
-  if (query === null || typeof query.observeSession !== 'function') return null
+  if (typeof query?.observeSession !== 'function') return { messages: [] }
   let observation
   try {
     observation = await query.observeSession(sessionId)
   } catch (error) {
     if (signal?.aborted) throw error
-    return null
+    return { messages: [] }
   }
   try {
-    return Array.isArray(observation?.events) ? observation.events : null
+    signal?.throwIfAborted()
+    return selectHistory(observation?.events, { maxMessages, maxBytes }, omittedLimit)
   } finally {
     observation?.[Symbol.dispose]?.()
+  }
+}
+
+/** One referenced Session's turns, rendered as a fenced transcript. */
+async function readSessionTranscript(ctx, targetSessionId, maxBytes, limits, signal) {
+  const count = Math.min(limits.maxMessages, CONTEXT_LIMITS.maxSessionRefMessages)
+  const plan = await readHistory(ctx, targetSessionId, maxBytes, count, signal, 1)
+  if (plan.messages.length === 0) return { text: '', truncated: false }
+  const lines = plan.messages.map(turn => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
+  return {
+    text: [`Referenced session ${targetSessionId}:`, ...lines].join('\n'),
+    truncated: plan.omitted > 0 || plan.messages.some(turn => turn.truncated === true),
   }
 }
 
@@ -609,6 +586,7 @@ async function readImages(ctx, images, capabilities, signal) {
   let totalBytes = 0
   const maxTotal = Number.isFinite(limits.maxMessageImageBytes) ? limits.maxMessageImageBytes : undefined
   for (const image of list) {
+    signal?.throwIfAborted()
     if (blocks.length >= maxImages) { skipped += 1; continue }
     if (image === null || typeof image !== 'object' || typeof image.data !== 'string') { skipped += 1; continue }
     if (typeof image.mediaType !== 'string' || (Array.isArray(limits.mediaTypes) && !limits.mediaTypes.includes(image.mediaType))) {

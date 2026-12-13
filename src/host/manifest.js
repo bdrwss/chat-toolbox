@@ -1,7 +1,56 @@
 import TYPERT_REMOTE from '../../remote.js'
 
-/** The merged bundle package. One package, one Host face, both Remote namespaces. */
-export const PACKAGE = 'dsh-chat-toolbox'
+export const PACKAGE = TYPERT_REMOTE.package
+
+function typeName(codec) {
+  return codec.typeSymbol.slice(PACKAGE.length + 1)
+}
+
+// Snapshot the vendored RemoteInfo's definitions without resolving its lazy
+// descriptors at import time. Each manifest gets its own mutable member objects.
+function serviceMembers(service, summaries) {
+  const members = []
+  for (const [endpoint, method] of Object.entries(TYPERT_REMOTE.spec.methods)) {
+    if (method.service !== service) continue
+    const name = endpoint.slice(service.length + 1)
+    const parameters = method.parameters.map(parameter => {
+      const type = typeName(parameter.codec)
+      // The Host API has always spelled the empty model-catalog request inline.
+      const request = type === 'ModelListRequest' ? '{}' : type
+      return `${parameter.name}${parameter.acceptsUndefined ? '?' : ''}: ${request}`
+    })
+    parameters.push(`${method.cancellation.parameter}: AbortSignal`)
+    members.push({
+      kind: 'method',
+      name,
+      signature: `@Remote ${name}(${parameters.join(', ')}): Promise<${typeName(method.result)}>`,
+      summary: summaries[name] ?? method.description,
+    })
+  }
+  return () => members.map(member => ({ ...member }))
+}
+
+// Keep the Host's shorter summaries only where they differ from the wire docs.
+const toolboxMembers = serviceMembers('chatToolbox', {
+  recall: 'Recall a pending inbox message in place or build a truncated replacement session.',
+  finalizeArchive: 'Archive the original session after the client switches to the replacement session.',
+  archiveChild: 'Archive the temporary replacement session after navigating back to the restored original.',
+  purgeResidues: 'Delete untracked file residues listed by a recall toast, confined to the session workspace.',
+  uiOptions: 'Read the live UI feature toggles derived from the plugin configuration.',
+  changelog: 'Read the shipped release notes for the settings panel.',
+  translateChat: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
+  mcpOverview: 'Read the profile MCP manager row: configured servers with drafts and origins, plus registered and retained servers.',
+  mcpStatuses: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile.',
+  mcpSaveServer: 'Add, edit, rename, enable, or disable one configured MCP server.',
+  mcpRemoveServer: 'Delete a user-added MCP server or restore an inherited one to its base entry.',
+  mcpProbeServer: 'Probe one saved MCP server without touching its live instance.',
+  expertsOverview: 'Read the Host presets and the plugin own experts, each with its registration state.',
+})
+const enhancerMembers = serviceMembers('promptEnhancer', {
+  enhance: 'Rewrite a draft with the referenced file text, recent conversation, and composer images in view, without adding a Session message.',
+  preview: 'Rewrite a sample prompt with the saved profile; nothing is written back.',
+  listModels: 'List selectable enhancement routes and their exact reasoning efforts.',
+})
 
 /**
  * The merged strict Remote metadata.
@@ -21,137 +70,7 @@ export function createHostManifest() {
         exportName: 'default',
         tags: [],
         description: 'Chat toolbox host service: recall pending or sent user messages and expose the live UI feature toggles.',
-        members: [{
-          kind: 'method',
-          name: 'recall',
-          signature: '@Remote recall(request: RecallRequest, signal: AbortSignal): Promise<RecallResult>',
-          summary: 'Recall a pending inbox message in place or build a truncated replacement session.',
-        }, {
-          kind: 'method',
-          name: 'finalizeArchive',
-          signature: '@Remote finalizeArchive(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
-          summary: 'Archive the original session after the client switches to the replacement session.',
-        }, {
-          kind: 'method',
-          name: 'undoRecall',
-          signature: '@Remote undoRecall(request: UndoRecallRequest, signal: AbortSignal): Promise<UndoRecallResult>',
-          summary: 'Unarchive the original session and restore its pinned state when undoing a recall.',
-        }, {
-          kind: 'method',
-          name: 'archiveChild',
-          signature: '@Remote archiveChild(request: ArchiveSessionRequest, signal: AbortSignal): Promise<ArchiveSessionResult>',
-          summary: 'Archive the temporary replacement session after navigating back to the restored original.',
-        }, {
-          kind: 'method',
-          name: 'purgeResidues',
-          signature: '@Remote purgeResidues(request: PurgeResiduesRequest, signal: AbortSignal): Promise<PurgeResiduesResult>',
-          summary: 'Delete untracked file residues listed by a recall toast, confined to the session workspace.',
-        }, {
-          kind: 'method',
-          name: 'uiOptions',
-          signature: '@Remote uiOptions(signal: AbortSignal): Promise<UiOptionsResult>',
-          summary: 'Read the live UI feature toggles derived from the plugin configuration.',
-        }, {
-          kind: 'method',
-          name: 'changelog',
-          signature: '@Remote changelog(signal: AbortSignal): Promise<ChangelogResult>',
-          summary: 'Read the shipped release notes for the settings panel.',
-        }, {
-          kind: 'method',
-          name: 'scanSlash',
-          signature: '@Remote scanSlash(request: ScanSlashRequest, signal: AbortSignal): Promise<ScanSlashResult>',
-          summary: 'List every slash-menu row (commands + skills) for a session with its source description.',
-        }, {
-          kind: 'method',
-          name: 'translateSlash',
-          signature: '@Remote translateSlash(request: TranslateSlashRequest, signal: AbortSignal): Promise<TranslateSlashResult>',
-          summary: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
-        }, {
-          kind: 'method',
-          name: 'translateChat',
-          signature: '@Remote translateChat(request: TranslateChatRequest, signal: AbortSignal): Promise<TranslateChatResult>',
-          summary: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
-        }, {
-          kind: 'method',
-          name: 'saveSlashOverrides',
-          signature: '@Remote saveSlashOverrides(request: SaveSlashOverridesRequest, signal: AbortSignal): Promise<SaveSlashOverridesResult>',
-          summary: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
-        }, {
-          kind: 'method',
-          name: 'mcpOverview',
-          signature: '@Remote mcpOverview(signal: AbortSignal): Promise<McpOverview>',
-          summary: 'Read the profile MCP manager row: configured servers with drafts and origins, plus registered and retained servers.',
-        }, {
-          kind: 'method',
-          name: 'mcpStatuses',
-          signature: '@Remote mcpStatuses(signal: AbortSignal): Promise<McpStatusesResult>',
-          summary: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile.',
-        }, {
-          kind: 'method',
-          name: 'mcpSaveServer',
-          signature: '@Remote mcpSaveServer(request: McpSaveRequest, signal: AbortSignal): Promise<McpSaveResult>',
-          summary: 'Add, edit, rename, enable, or disable one configured MCP server.',
-        }, {
-          kind: 'method',
-          name: 'mcpRemoveServer',
-          signature: '@Remote mcpRemoveServer(request: McpRemoveRequest, signal: AbortSignal): Promise<McpRemoveResult>',
-          summary: 'Delete a user-added MCP server or restore an inherited one to its base entry.',
-        }, {
-          kind: 'method',
-          name: 'mcpProbeServer',
-          signature: '@Remote mcpProbeServer(request: McpProbeRequest, signal: AbortSignal): Promise<McpProbeResultView>',
-          summary: 'Probe one saved MCP server without touching its live instance.',
-        }, {
-          kind: 'method',
-          name: 'mcpRestartServer',
-          signature: '@Remote mcpRestartServer(request: McpRestartRequest, signal: AbortSignal): Promise<McpRestartResult>',
-          summary: 'Rebuild one MCP server with a fresh reconnect budget.',
-        }, {
-          kind: 'method',
-          name: 'hubStatus',
-          signature: '@Remote hubStatus(signal: AbortSignal): Promise<HubStatus>',
-          summary: 'Report which expert, skill, and connector sources the running DSH exposes, with counts where they are cheap to read.',
-        }, {
-          kind: 'method',
-          name: 'expertsOverview',
-          signature: '@Remote expertsOverview(signal: AbortSignal): Promise<ExpertsOverview>',
-          summary: 'Read the Host presets and the plugin own experts, each with its registration state.',
-        }, {
-          kind: 'method',
-          name: 'expertsRead',
-          signature: '@Remote expertsRead(request: ExpertsReadRequest, signal: AbortSignal): Promise<ExpertsReadResult>',
-          summary: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
-        }, {
-          kind: 'method',
-          name: 'expertsSave',
-          signature: '@Remote expertsSave(request: ExpertsSaveRequest, signal: AbortSignal): Promise<ExpertsSaveResult>',
-          summary: 'Create or replace one expert, persist it, and register it as a preset.',
-        }, {
-          kind: 'method',
-          name: 'expertsRemove',
-          signature: '@Remote expertsRemove(request: ExpertsRemoveRequest, signal: AbortSignal): Promise<ExpertsRemoveResult>',
-          summary: 'Delete one expert and withdraw its preset registration.',
-        }, {
-          kind: 'method',
-          name: 'skillsOverview',
-          signature: '@Remote skillsOverview(request?: SkillsOverviewRequest, signal: AbortSignal): Promise<SkillsOverview>',
-          summary: 'List the skills visible to one Session or the Host registry, with plugin ownership flags.',
-        }, {
-          kind: 'method',
-          name: 'skillsRead',
-          signature: '@Remote skillsRead(request: SkillsReadRequest, signal: AbortSignal): Promise<SkillsReadResult>',
-          summary: 'Read one visible skill instruction file, capped for preview.',
-        }, {
-          kind: 'method',
-          name: 'skillsSave',
-          signature: '@Remote skillsSave(request: SkillsSaveRequest, signal: AbortSignal): Promise<SkillsSaveResult>',
-          summary: 'Add a skill under the user DSH skill root and record its ownership.',
-        }, {
-          kind: 'method',
-          name: 'skillsRemove',
-          signature: '@Remote skillsRemove(request: SkillsRemoveRequest, signal: AbortSignal): Promise<SkillsRemoveResult>',
-          summary: 'Delete one skill created by this plugin; unmanaged skills are refused.',
-        }],
+        members: toolboxMembers(),
         types: [
           { name: 'RecallRequest', declaration: '{ sessionId: string; targetSeq?: number; itemId?: string; latest?: boolean }' },
           { name: 'RecallResult', declaration: '{ mode: "pending" | "replaced"; originalSessionId: string; newSessionId?: string; strategy: "pending" | "fresh-blank" | "fork"; boundarySeq?: number | null; recalledText: string; attachmentCount: number; recalledAttachments?: Array<{ type: "image" | "file"; mediaType?: string; data?: string; name?: string; error?: boolean }>; hadToolCalls: boolean; removedMessageCount: number; untracked?: { created: string[]; modified: string[]; deleted: string[] }; cleanedCount?: number; wasPinned?: boolean; workspaceId?: string }' },
@@ -214,22 +133,7 @@ export function createHostManifest() {
         exportName: 'enhancer',
         tags: [],
         description: 'Single-call composer prompt enhancement through the default Session route or an independent custom profile.',
-        members: [{
-          kind: 'method',
-          name: 'enhance',
-          signature: '@Remote enhance(request: EnhanceRequest, signal: AbortSignal): Promise<EnhanceResult>',
-          summary: 'Rewrite a draft with the referenced file text, recent conversation, and composer images in view, without adding a Session message.',
-        }, {
-          kind: 'method',
-          name: 'preview',
-          signature: '@Remote preview(request: PreviewRequest, signal: AbortSignal): Promise<EnhanceResult>',
-          summary: 'Rewrite a sample prompt with the saved profile; nothing is written back.',
-        }, {
-          kind: 'method',
-          name: 'listModels',
-          signature: '@Remote listModels(request: {}, signal: AbortSignal): Promise<ModelListResult>',
-          summary: 'List selectable enhancement routes and their exact reasoning efforts.',
-        }],
+        members: enhancerMembers(),
         types: [
           { name: 'EnhanceRequest', declaration: '{ sessionId: string; prompt: string; command?: { name: string }; references?: Array<{ marker: string; label: string; clipboardText: string; appearance?: "session" | "file" | "folder" }>; attachments?: Array<{ type: "image"; mediaType: string; data: string; name?: string }> }' },
           { name: 'PreviewRequest', declaration: '{ prompt: string }' },

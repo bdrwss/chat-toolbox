@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { missingClientCapabilities, readLive, readProfileConfig } from '../../src/enhancer/compat.js'
-import { openSettingsSection } from '../../src/enhancer/settings-navigation.js'
+import { createSettingsNavigation, openPromptConfiguration, openSettingsSection } from '../../src/enhancer/settings-navigation.js'
 import { registerPromptSettings } from '../../src/enhancer/settings-page.js'
 
 const profile = { id: 'p1', name: 'P', provider: 'a', model: 'b', temperature: 1, reasoningEffort: '', prompt: 'x' }
@@ -38,6 +38,43 @@ test('settings navigation finds openSection on the entry store or its options', 
     () => openSettingsSection({ slots: { entries: () => [{ store: {} }] } }, 'c', { timeoutMs: 30 }),
     /unavailable/,
   )
+})
+
+test('settings shell can publish synchronously inside subscribe and releases its listener exactly once', async () => {
+  let entries = [], opened = 0, disposed = 0
+  const slots = {
+    entries: () => entries,
+    subscribe(_name, notify) {
+      entries = [{ store: { actions: { openSection() { opened++ } } } }]
+      notify()
+      notify()
+      return () => { disposed++ }
+    },
+  }
+  assert.equal(await openSettingsSection({ slots }), true)
+  assert.deepEqual([opened, disposed], [1, 1])
+})
+
+test('late settings action errors reject the caller and release the subscription', async () => {
+  let entries = [], emit, disposed = false
+  const work = openSettingsSection({ slots: {
+    entries: () => entries,
+    subscribe(_name, listener) { emit = listener; return () => { disposed = true } },
+  } }, 'test', { timeoutMs: 200 })
+  const rejection = assert.rejects(work, /detached/)
+  entries = [{ store: { actions: { openSection() { throw new Error('detached') } } } }]
+  assert.doesNotThrow(emit)
+  await rejection
+  assert.ok(disposed)
+})
+
+test('a late settings timeout cannot roll back a newer successful deep link', async () => {
+  const nav = createSettingsNavigation()
+  const old = openPromptConfiguration({ slots: { entries: () => [] } }, nav, 'old', { timeoutMs: 20 })
+  const store = { actions: { openSection() {} } }
+  await openPromptConfiguration({ slots: { entries: () => [{ store }] } }, nav, 'new')
+  await assert.rejects(old, { code: 'timeout' })
+  assert.equal(nav.profileId, 'new')
 })
 
 test('a foreign settings shell without a store handle fails fast instead of waiting', async () => {

@@ -1,4 +1,4 @@
-﻿import test from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS } from '../src/retention-settings.js'
 import { FileSnapshotStore } from '../src/file-snapshots.js'
@@ -19,6 +19,9 @@ test('parseIntegerSetting enforces integer and range', () => {
   assert.deepEqual(parseIntegerSetting('maxRedo', '0'), { ok: false, error: 'outOfRange' })
   assert.deepEqual(parseIntegerSetting('maxRedo', 'abc'), { ok: false, error: 'notInteger' })
   assert.deepEqual(parseIntegerSetting('maxAgeDays', ' 0 '), { ok: true, value: 0 })
+  for (const raw of [true, false, ['3'], Symbol('invalid'), { valueOf: () => 1 }, '  ']) {
+    assert.deepEqual(parseIntegerSetting('maxAgeDays', raw), { ok: false, error: 'notInteger' })
+  }
 })
 
 test('configure lowers limits and prunes immediately when pruneOnLimit is on', () => {

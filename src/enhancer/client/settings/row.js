@@ -1,6 +1,5 @@
 import React, { useState } from 'react'
 import { ChevronIcon } from '../icons.js'
-import { Styles } from '../styles.js'
 import { Notice } from './components.js'
 import { activeProfileName } from './helpers.js'
 import { useConfig } from './hooks.js'
@@ -13,7 +12,6 @@ export function PromptSettingsRow({ form, openPage, t }) {
   const [failed, setFailed] = useState(false)
   const current = snapshot.value === undefined ? t('loading') : activeProfileName(snapshot.value, t)
   return h('div', { className: 'dsh-pe-settings-row' },
-    h(Styles),
     h('button', {
       type: 'button',
       className: 'dsh-pe-settings-link',

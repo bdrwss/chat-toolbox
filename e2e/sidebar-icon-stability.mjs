@@ -301,8 +301,11 @@ try {
     const ar = account.getBoundingClientRect()
     const hit = document.elementFromPoint(ar.x + ar.width / 2, ar.y + ar.height / 2)
     account.click()
+    // The ordinary compact rail has one settings slot, without a Windows caption.
+    document.documentElement.removeAttribute('data-windows-titlebar')
+    const compactAccount = metrics('account')
     return {
-      frames, unpinOpacity, remoteExit, settingsPortal, cssLength: css.length,
+      frames, unpinOpacity, remoteExit, settingsPortal, compactAccount, cssLength: css.length,
       accountInteraction: {
         clicks: accountClicks,
         hit: hit?.closest?.('button')?.id ?? hit?.tagName ?? null,
@@ -336,6 +339,8 @@ try {
   assert.ok(outcome.settingsPortal.width > 36, 'a portalled settings select keeps its labelled width')
   assert.equal(outcome.settingsPortal.height, 32)
   assert.equal(outcome.settingsPortal.padding, '0px 12px')
+  assert.equal(outcome.compactAccount.labelDisplay, 'none', 'the ordinary compact rail must hide the account label too')
+  assert.equal(outcome.compactAccount.rect.width, 36)
   assert.deepEqual(outcome.accountInteraction, {
     clicks: 1,
     hit: 'account',

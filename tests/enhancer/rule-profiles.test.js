@@ -93,6 +93,39 @@ test('rule picker switches through the same config form and closes only after ac
   assert.equal(refusing.getSnapshot().value.activeProfile, 'default')
 })
 
+test('two consecutive context menu rule changes work with the picker closed', async () => {
+  const picker = createRulePickerController()
+  const form = createForm({ activeProfile: 'default' })
+  assert.ok(await picker.select(form, LEGACY_PROFILE_ID))
+  assert.equal(picker.getSnapshot().busy, false)
+  assert.ok(await picker.select(form, WORKBUDDY_PROFILE_ID))
+  assert.equal(form.getSnapshot().value.activeProfile, WORKBUDDY_PROFILE_ID)
+})
+
+test('a late rule change cannot close or report an error in a reopened picker', async () => {
+  const picker = createRulePickerController()
+  for (const accepted of [true, false]) {
+    let finish
+    const form = createForm({}, () => new Promise(resolve => { finish = resolve }))
+    picker.open('s1')
+    const pending = picker.select(form, LEGACY_PROFILE_ID)
+    picker.close()
+    picker.open('s1')
+    const reopened = picker.getSnapshot()
+    finish(accepted)
+    assert.equal(await pending, accepted)
+    assert.equal(picker.getSnapshot(), reopened)
+  }
+})
+
+test('unmounting an old composer leaves the replacement owner registered', () => {
+  const picker = createRulePickerController()
+  const release = picker.registerOwner('s1', () => false)
+  picker.registerOwner('s1', () => true)
+  release()
+  assert.equal(picker.openFromShortcut(), true)
+})
+
 test('rule picker chooses an available owner and keeps the menu inside narrow viewports', () => {
   const controller = createRulePickerController()
   controller.registerOwner('background', () => false)

@@ -27,56 +27,45 @@ export function mountSlashZhGuard(getState = getSlashLive) {
   if (typeof document === 'undefined' || typeof MutationObserver !== 'function' || !document.body) {
     return () => {}
   }
-  const originals = new WeakMap()
-  const tracked = new Set()
+  let tracked = new Map()
   let timer = null
   let disposed = false
 
-  const applyRow = (row, dict) => {
-    const match = OPTION_ID.exec(row.id ?? '')
-    if (!match) return
-    const source = match[1]
+  const applyRow = (row, dict, next) => {
+    const source = OPTION_ID.exec(row.id ?? '')?.[1]
     if (!TRANSLATED_SOURCES.has(source)) return
-    const elements = []
-    const descriptors = []
-    for (const child of row.children) {
-      if (child.tagName !== 'SPAN') continue
-      elements.push(child)
-      descriptors.push({
-        text: child.textContent ?? '',
-        hasSvg: typeof child.querySelector === 'function' && child.querySelector('svg') !== null,
-        hasKbd: typeof child.querySelector === 'function' && child.querySelector('kbd') !== null,
-      })
+    const spans = []
+    for (const el of row.children) {
+      if (el.tagName !== 'SPAN' || el.querySelector?.('svg') || el.querySelector?.('kbd')) continue
+      const current = el.textContent ?? ''
+      const old = tracked.get(el)
+      // A recycled row can keep the same element while receiving new Host text.
+      spans.push({ el, current, text: old?.rendered === current ? old.original : current })
     }
-    // Rebuild the eligible element list in the same order classifySpans uses.
-    const eligibleEls = elements.filter((el, i) => !descriptors[i].hasSvg && !descriptors[i].hasKbd)
-    const classified = classifySpans(descriptors, source, dict)
+    const classified = classifySpans(spans, source, dict)
     if (!classified || classified.descriptionIndex < 0) return
-    // Host already localizes built-in commands; never overwrite their curated copy.
     if (source === 'command' && isBuiltinCommand(classified.name)) return
-    const target = eligibleEls[classified.descriptionIndex]
-    if (!target) return
-    const current = target.textContent ?? ''
-    const next = translateDescription(source, classified.name, current, dict)
-    if (next === null || next === current) return
-    if (!originals.has(target)) originals.set(target, current)
-    tracked.add(target)
-    target.textContent = next
+    const { el, current, text } = spans[classified.descriptionIndex]
+    const rendered = translateDescription(source, classified.name, text, dict)
+    if (rendered === null) return
+    if (current !== rendered) el.textContent = rendered
+    next.set(el, { original: text, rendered })
   }
 
-  const restoreAll = () => {
-    for (const el of tracked) {
-      if (el.isConnected !== false && originals.has(el)) {
-        try { el.textContent = originals.get(el) } catch { /* node may be gone */ }
+  const reconcile = (next = new Map()) => {
+    for (const [el, { original, rendered }] of tracked) {
+      if (!next.has(el) && el.isConnected !== false && el.textContent === rendered) {
+        try { el.textContent = original } catch { /* node may be gone */ }
       }
     }
-    tracked.clear()
+    tracked = next
   }
 
   const applyAll = () => {
     if (disposed) return
     const state = getState()
-    if (!state || state.enabled === false) { restoreAll(); return }
+    if (!state || state.enabled === false) return reconcile()
+    const next = new Map()
     const dict = state.dict ?? {}
     let menus
     try { menus = document.body.querySelectorAll(MENU_SELECTOR) } catch { return }
@@ -84,13 +73,10 @@ export function mountSlashZhGuard(getState = getSlashLive) {
       let rows
       try { rows = menu.querySelectorAll('button[role="option"]') } catch { continue }
       for (const row of rows) {
-        try { applyRow(row, dict) } catch { /* one bad row must not starve the rest */ }
+        try { applyRow(row, dict, next) } catch { /* one bad row must not starve the rest */ }
       }
     }
-    // Drop detached nodes so the tracked set does not grow without bound.
-    for (const el of tracked) {
-      if (el.isConnected === false) { tracked.delete(el); originals.delete(el) }
-    }
+    reconcile(next)
   }
 
   const schedule = () => {
@@ -98,22 +84,15 @@ export function mountSlashZhGuard(getState = getSlashLive) {
     timer = setTimeout(() => { timer = null; applyAll() }, 0)
   }
 
-  const touchesMenu = (node) => {
-    if (!node) return false
-    // characterData records target text nodes; climb to the owning element.
-    const el = node.nodeType === 1 ? node : node.parentElement
-    if (!el) return false
-    if (typeof el.closest === 'function' && el.closest(MENU_SELECTOR)) return true
-    if (typeof el.querySelector === 'function' && el.querySelector(MENU_SELECTOR)) return true
-    return false
-  }
-
-  const observer = new MutationObserver((records) => {
-    for (const record of records) {
-      if (touchesMenu(record.target)) { schedule(); return }
-      for (const node of record.addedNodes ?? []) {
-        if (touchesMenu(node)) { schedule(); return }
-      }
+  const containsMenu = node => node.nodeType === 1 && (node.matches?.(MENU_SELECTOR) || node.querySelector?.(MENU_SELECTOR))
+  const observer = new MutationObserver(records => {
+    if (disposed || timer !== null) return
+    for (const { target, addedNodes, removedNodes } of records) {
+      // Avoid searching the whole chat subtree on every streaming text change.
+      const el = target.nodeType === 1 ? target : target.parentElement
+      if (el?.closest?.(MENU_SELECTOR)) return schedule()
+      for (const node of addedNodes ?? []) if (containsMenu(node)) return schedule()
+      if (tracked.size) for (const node of removedNodes ?? []) if (containsMenu(node)) return schedule()
     }
   })
   observer.observe(document.body, { childList: true, subtree: true, characterData: true })
@@ -126,6 +105,6 @@ export function mountSlashZhGuard(getState = getSlashLive) {
     removeHook()
     observer.disconnect()
     if (timer !== null) { clearTimeout(timer); timer = null }
-    restoreAll()
+    reconcile()
   }
 }

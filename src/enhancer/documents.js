@@ -6,6 +6,8 @@
  * their leaf component so a local directory path never leaves the machine.
  */
 
+import { readLive } from '../retention-settings.js'
+
 export const DOCUMENT_LIMITS = Object.freeze({
   maxDocuments: 2,
   maxBytes: 5 * 1024 * 1024,
@@ -22,9 +24,7 @@ export const DOCUMENT_LIMITS = Object.freeze({
 
 /** Resolve the live per-document character cap, falling back per invalid value. */
 export function documentCharLimit(value) {
-  const raw = value && typeof value === 'object' && typeof value.get === 'function'
-    ? (() => { try { return value.get() } catch { return undefined } })()
-    : value
+  const raw = readLive(value)
   return typeof raw === 'number' && Number.isFinite(raw)
     ? Math.min(DOCUMENT_LIMITS.maxChars, Math.max(DOCUMENT_LIMITS.minChars, Math.floor(raw)))
     : DOCUMENT_LIMITS.defaultChars
@@ -43,6 +43,7 @@ export function leafName(name) {
 /** Cut by Unicode code points without splitting a surrogate pair. */
 export function clipDocumentText(text, maxChars = DOCUMENT_LIMITS.defaultChars) {
   if (typeof text !== 'string') return { text: '', truncated: false }
+  if (text.length <= maxChars) return { text, truncated: false }
   let length = 0
   let end = 0
   for (const character of text) {

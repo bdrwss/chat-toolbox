@@ -83,20 +83,19 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onPurg
   const [paused, setPaused] = useState(false)
   const toastId = toast?.id ?? null
   const toastDuration = toast?.durationMs ?? 2000
-  // A toast that reports untracked changes must stay until the user dismisses it,
-  // so the list (and the cleanup affordance) does not vanish before it is read.
-  const hasUntracked = Boolean(toast?.untracked)
-    && ['created', 'modified', 'deleted'].some(key => (toast.untracked[key]?.length ?? 0) > 0)
+  // Leave file warnings and retryable undo failures visible until dismissed.
+  const keepVisible = (toast?.kind === 'error' && toast.canUndo) || (Boolean(toast?.untracked)
+    && ['created', 'modified', 'deleted'].some(key => (toast.untracked[key]?.length ?? 0) > 0))
 
   useEffect(() => {
     setPaused(false)
   }, [toastId])
 
   useEffect(() => {
-    if (toastId === null || paused || undoing || purging || hasUntracked) return undefined
+    if (toastId === null || paused || undoing || purging || keepVisible) return undefined
     const timer = setTimeout(() => { onDismiss() }, toastDuration)
     return () => { clearTimeout(timer) }
-  }, [toastId, toastDuration, paused, undoing, purging, hasUntracked, onDismiss])
+  }, [toastId, toastDuration, paused, undoing, purging, keepVisible, onDismiss])
 
   useEffect(() => {
     if (toastId === null || undoing || typeof window === 'undefined') return undefined
@@ -124,7 +123,7 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onPurg
   React.createElement('div', {
     className: 'dsh-mr-toast',
     'data-tone': tone,
-    'data-paused': (paused || undoing) ? 'true' : undefined,
+    'data-paused': (paused || undoing || purging || keepVisible) ? 'true' : undefined,
     role: tone === 'error' ? 'alert' : 'status',
     'aria-live': tone === 'error' ? 'assertive' : 'polite',
     'aria-atomic': true,
@@ -146,7 +145,7 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onPurg
       ? React.createElement('button', {
         type: 'button',
         className: 'dsh-mr-toast-btn',
-        disabled: undoing,
+        disabled: undoing || purging,
         onClick: onReplaceDraft,
       }, t('toast.replaceDraft'))
       : null,
@@ -163,7 +162,7 @@ export function RecallToastOverlay({ recallStore, onUndo, onReplaceDraft, onPurg
         type: 'button',
         className: 'dsh-mr-toast-btn',
         'data-primary': 'true',
-        disabled: undoing,
+        disabled: undoing || purging,
         onClick: () => { void onUndo() },
       },
       undoing

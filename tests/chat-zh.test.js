@@ -68,6 +68,22 @@ test('lookupChatZh matches whole text and is case-insensitive', () => {
   assert.equal(lookupChatZh(42), null)
 })
 
+test('one render shares a folded dictionary without hiding exact keys or later edits', async t => {
+  const { root, summary } = buildRow({ summary: 'REad · WRITE · wRiTe · eDIt', title: null })
+  let scans = 0
+  const dict = new Proxy({ Read: '甲', read: '乙', wRiTe: '丙', Write: '丁', Edit: '戊' }, {
+    ownKeys(target) { scans++; return Object.keys(target) },
+  })
+  const guard = await mountGuard(root, { state: readyState({ dict, translator: false }) })
+  t.after(guard.dispose)
+  assert.equal(lineOf(root).textContent, '乙 · 丙 · 丙 · 戊')
+  assert.equal(scans, 1)
+  dict.Edit = '己'
+  guard.dom.fire([{ type: 'characterData', target: summary }])
+  assert.ok(await until(() => lineOf(root).textContent === '乙 · 丙 · 丙 · 己'))
+  assert.equal(scans, 2)
+})
+
 test('skipReason protects paths, URLs, files, short text, and Chinese rows', () => {
   assert.equal(skipReason(''), 'empty')
   assert.equal(skipReason('the'), 'short')
@@ -272,6 +288,58 @@ test('a fragment that failed waits longer after each failure and stops after too
     assert.equal(calls, CHAT_ZH_MAX_ATTEMPTS + 1)
   } finally {
     queue.dispose()
+  }
+})
+
+test('a detached result listener cannot cause another batch or suppress the next item', async t => {
+  const received = []
+  const queue = createChatZhQueue({ translate: echo, onResult(text) {
+    received.push(text)
+    if (text === 'first') throw new Error('detached')
+  } })
+  t.after(() => queue.dispose())
+  for (const text of ['first', 'second']) queue.enqueue(text)
+  queue.flush()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(received, ['first', 'second'])
+  assert.equal(queue.stats().parked, 0)
+  assert.equal(queue.stats().cached, 2)
+})
+
+test('a retry already due at batch completion is woken without further input', async t => {
+  let calls = 0
+  const queue = createChatZhQueue({
+    debounceMs: 0, retryDelays: [0], now: () => 0,
+    translate: async texts => ++calls === 1 ? [] : echo(texts),
+  })
+  t.after(() => queue.dispose())
+  queue.enqueue('late')
+  assert.ok(await until(() => queue.get('late') === zhOf('late')))
+  assert.equal(calls, 2)
+})
+
+test('three rejected Remote envelopes pause the queue even when calls resolve', async t => {
+  const queue = createChatZhQueue({
+    batchSize: 1, concurrency: 1, now: () => 10,
+    translate: async () => ({ ok: false, error: { code: 'busy' } }),
+  })
+  t.after(() => queue.dispose())
+  for (const text of ['first', 'second', 'third', 'fourth']) queue.enqueue(text)
+  queue.flush()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(queue.stats().requests, 3)
+  assert.equal(queue.stats().breaker, true)
+  assert.equal(queue.stats().pending, 1)
+})
+
+test('invalid cache and rate limits use defaults and zero cache is supported', async t => {
+  for (const limit of [-1, 0, NaN]) {
+    const queue = createChatZhQueue({ cacheLimit: limit, maxPerMinute: 0, translate: async texts => echo(texts) })
+    t.after(() => queue.dispose())
+    queue.enqueue('hello')
+    queue.flush()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(queue.stats().cached, limit === 0 ? 0 : 1)
   }
 })
 
@@ -771,6 +839,39 @@ test('disabling restores everything and stops requests', async () => {
   }
 })
 
+test('unrelated streamed editor changes do not rescan every conversation row', async t => {
+  const { root, summary } = buildRow({ summary: 'Read' })
+  const guard = await mountGuard(root, { state: readyState({ translator: false }) })
+  t.after(guard.dispose)
+  const panel = child(guard.doc.body, 'aside')
+  const node = addText(panel, 'unrelated')
+  const select = guard.doc.body.querySelectorAll
+  let scans = 0
+  guard.doc.body.querySelectorAll = selector => { scans++; return select(selector) }
+  guard.dom.fire([{ type: 'characterData', target: node }, { type: 'childList', target: panel, addedNodes: [node] }])
+  await sleep(10)
+  assert.equal(scans, 0)
+  summary.nodeValue = 'Running'
+  guard.dom.fire([{ type: 'characterData', target: summary }])
+  assert.ok(await until(() => scans === 1))
+  assert.equal(lineOf(root).textContent, lookupChatZh('Running', CHAT_ZH_DEFAULTS))
+})
+
+test('losing the translator cancels a pending burst and reconnecting requeues it', async t => {
+  const state = readyState()
+  const { root } = buildRow({ summary: 'Check the plugin settings.' })
+  const rec = recorder(echo)
+  const guard = await mountGuard(root, { state, translate: rec.translate, debounceMs: 40 })
+  t.after(guard.dispose)
+  state.translator = false
+  guard.dom.fire([{ type: 'attributes', target: root }])
+  await sleep(70)
+  assert.equal(rec.requested.length, 0)
+  state.translator = true
+  guard.dom.fire([{ type: 'attributes', target: root }])
+  assert.ok(await until(() => rec.requested.length === 1))
+})
+
 test('switching the feature off at once cancels what was already queued', async () => {
   const { root } = buildRow({ summary: 'Some private reasoning text.' })
   const rec = recorder()
@@ -1052,6 +1153,45 @@ test('a translation learned for the old target language is discarded after a swi
   } finally {
     queue.dispose()
   }
+})
+
+test('a target switch immediately requeues identical text and isolates late failures', async t => {
+  const runs = []
+  const queue = createChatZhQueue({
+    concurrency: 1,
+    translate: (texts, signal) => new Promise((resolve, reject) => runs.push({ resolve, reject, signal })),
+  })
+  t.after(() => queue.dispose())
+  const submit = () => { queue.enqueue('Same sentence.'); queue.flush() }
+  submit()
+  queue.clear()
+  submit()
+  assert.equal(runs.length, 2)
+  assert.ok(runs[0].signal.aborted)
+  runs[0].reject(new Error('unavailable'))
+  await Promise.resolve()
+  submit()
+  assert.equal(runs.length, 2)
+  assert.equal(queue.stats().breaker, false)
+  assert.equal(queue.stats().active, 1)
+  assert.equal(queue.stats().inflight, 1)
+  assert.equal(queue.stats().parked, 0)
+  runs[1].resolve([{ text: 'Same sentence.', zh: '新译文' }])
+  await Promise.resolve()
+  assert.equal(queue.get('Same sentence.'), '新译文')
+  assert.equal(queue.stats().active, 0)
+})
+
+test('only-zh restores the source when its dictionary entry goes away', async t => {
+  const original = 'Task notes from this workspace.'
+  const { root, summary } = buildRow({ summary: original })
+  const state = readyState({ mode: 'zh', translator: false, dict: mergeChatZhDict({ [original]: '任务笔记' }) })
+  const guard = await mountGuard(root, { state, translate: echo })
+  t.after(() => guard.dispose())
+  assert.equal(summary.nodeValue, '任务笔记')
+  state.dict = mergeChatZhDict({})
+  guard.dom.fire([{ type: 'childList', addedNodes: [] }])
+  assert.ok(await until(() => summary.nodeValue === original))
 })
 
 test('the guard disposes cleanly and leaves no line or rewritten text behind', async () => {
@@ -1350,6 +1490,31 @@ test('a Host answer arriving after dispose is not applied', async () => {
   } finally {
     dispose()
   }
+})
+
+test('a rejected options request after disposal cannot reapply defaults or send diagnostics', async () => {
+  const calls = []
+  let rejectRequest
+  const dispose = createUiOptionsTracker({
+    uiOptions: () => new Promise((_, reject) => { rejectRequest = reject }),
+  }, () => calls.push('apply'), () => calls.push('report'))
+  dispose()
+  rejectRequest(new Error('connection closed'))
+  await Promise.resolve()
+  assert.deepEqual(calls, [])
+})
+
+test('an options mount failure retries even when the next answer is identical', async () => {
+  let attempts = 0
+  const warn = console.warn
+  console.warn = () => {}
+  const dispose = createUiOptionsTracker({ uiOptions: async () => ({ chatZh: true }) }, () => {
+    if (++attempts === 1) throw new Error('mount not ready')
+  })
+  try {
+    await sleep(1100)
+    assert.equal(attempts, 2)
+  } finally { dispose(); console.warn = warn }
 })
 
 test('uiOptions is called without a business request (zero-parameter Remote)', async () => {

@@ -2,6 +2,7 @@ import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
+import { COMBINED_STYLES as styles } from '../../src/client/stylesheet.js'
 import {
   createProfileDraftStore, createSettingsNavigation, ProfileSettingsPage, PromptSettingsRow,
   registerPromptContextMenu,
@@ -177,7 +178,7 @@ test('panel header merges profile selection and + button without duplicate statu
   assert.ok(summaryParagraph)
   assert.equal(textOf(summaryParagraph), t('profileSummary'))
   assert.equal(summaryParagraph.findAllByType('button').length, 0)
-  const styles = textOf(renderer.root.findByType('style'))
+  assert.equal(renderer.root.findAllByType('style').length, 0)
   // The header renders the flat plugin mark inside a light rounded tile.
   assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;'))
   const headerTile = renderer.root.findAll(node => node.props?.className === 'dsh-pe-header-icon')[0]
@@ -502,7 +503,7 @@ test('switching the top-right selector persists activeProfile and keeps current 
 
 test('status notices render standalone in the success color below the profile panel without flickering and auto-dismiss after 1s', async testCtx => {
   const { renderer, form } = await renderPage()
-  const styles = textOf(renderer.root.findByType('style'))
+  assert.equal(renderer.root.findAllByType('style').length, 0)
   assert.ok(styles.includes('.dsh-pe-notice-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 78%,'))
 
   const pageChildren = () => renderer.root.findByProps({ className: 'dsh-pe-settings-page' }).children
@@ -595,7 +596,7 @@ test('clicking + opens an unsaved new-profile draft and saves atomically only wh
   const cancelButton = findButtonByLabel(renderer.root, t('cancelCreate'))
   assert.equal(saveButton.props.className, 'dsh-pe-icon-btn dsh-pe-icon-btn-primary')
   assert.equal(cancelButton.props.className, 'dsh-pe-icon-btn')
-  const styles = textOf(renderer.root.findByType('style'))
+  assert.equal(renderer.root.findAllByType('style').length, 0)
   assert.ok(styles.includes('.dsh-pe-badge{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;padding:5px 12px;'))
   assert.ok(styles.includes('.dsh-pe-actions .dsh-pe-badge{margin-right:auto}'))
   assert.ok(styles.includes('font-size:13px;line-height:20px;font-weight:500;white-space:nowrap}'))

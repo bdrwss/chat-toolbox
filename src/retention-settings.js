@@ -40,7 +40,7 @@ export function readLive(value) {
 export function parseIntegerSetting(key, raw) {
   const limits = RETENTION_LIMITS[key]
   const text = typeof raw === 'string' ? raw.trim() : raw
-  const value = typeof text === 'number' ? text : (text === '' || text === undefined || text === null ? Number.NaN : Number(text))
+  const value = typeof text === 'string' && text !== '' ? Number(text) : text
   if (!Number.isSafeInteger(value)) return { ok: false, error: 'notInteger' }
   if (value < limits.min || value > limits.max) return { ok: false, error: 'outOfRange' }
   return { ok: true, value }

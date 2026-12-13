@@ -1,6 +1,7 @@
+import './isolated-home.js'
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -220,7 +221,13 @@ async function createMockHost(overrides = {}) {
   await fork
   const service = ctx.get('chatToolbox')
   assert.ok(service, 'chatToolbox service should be registered on Cordis context')
-  // Keep translateChat diagnostics out of the real state directory (see scratchLogDir).
+  // Tests replace the entire live config, which may implicitly re-enable persistence.
+  // Route every store and dictionary to a private path before making any calls.
+  const state = await mkdtemp(join(scratchLogDir, 'host-'))
+  service.snapshots.statePath = join(state, 'file-snapshots.json')
+  service.baselines.statePath = join(state, 'workspace-baselines.json')
+  service.slashZhOverridesPath = join(state, 'slash-zh.json')
+  service.chatZhDictPath = join(state, 'chat-zh.json')
   service.chatZhLogPath = join(scratchLogDir, 'translate-chat.log')
 
   return {
@@ -235,6 +242,7 @@ async function createMockHost(overrides = {}) {
     archived,
     async dispose() {
       await fork.dispose()
+      await Promise.all([service.snapshots.saving, service.baselines.saving])
     },
   }
 }
@@ -413,6 +421,109 @@ test('uiOptions reports the live sidebarActivityBar toggle', async () => {
   } finally {
     await host.dispose()
   }
+})
+
+test('reading UI settings cannot change persistence, and explicit toggles update both stores', async t => {
+  const host = await createMockHost()
+  t.after(() => host.dispose())
+  const { service } = host
+  const stores = [service.snapshots, service.baselines]
+  service.config = { persist: true, sidebarActivityBar: { get() { throw new Error('unavailable') } } }
+  assert.equal((await service.uiOptions()).sidebarActivityBar, true)
+  assert.ok(stores.every(store => !store.persisting && !existsSync(store.statePath)))
+  for (const persist of [true, false]) {
+    service.config = { persist, maxMessages: 8 }
+    service.refreshSettings()
+    for (const store of stores) {
+      await store.saving
+      assert.equal(store.maxMessages, 8)
+      assert.equal(existsSync(store.statePath), persist)
+    }
+  }
+})
+
+test('a completed turn no longer pins snapshots or receives later edits while another session runs', async t => {
+  const host = await createMockHost({ workspaces: [], serviceConfig: { maxMessages: 1 } })
+  t.after(() => host.dispose())
+  const { ctx, service } = host
+  const { snapshots } = service
+  const claim = id => ctx.emit('agent/inbox/claimed', { agent: { id }, message: userMsg(`m-${id}`, 'work').data })
+  claim('a')
+  claim('b')
+  ctx.emit('session/event', { id: 'a' }, { type: 'step/end' })
+  assert.equal(snapshots.byMessage.size, 2, 'both active messages are protected')
+  ctx.emit('session/event', { id: 'a' }, { type: 'turn/end' })
+  assert.deepEqual([...snapshots.byMessage.keys()], ['m-b'])
+  assert.deepEqual([...snapshots.activeMessage], [['b', 'm-b']])
+  ctx.emit('session/event', { id: 'b' }, { type: 'turn/end' })
+  assert.equal(await snapshots.capture('b', join(scratchLogDir, 'unrelated')), false)
+  assert.equal(snapshots.byMessage.has('m-b'), true, 'the last completed turn remains recallable')
+})
+
+test('turn completion before the first persistence load supersedes stale disk activity', async t => {
+  const host = await createMockHost({ workspaces: [] })
+  t.after(() => host.dispose())
+  const { ctx, service } = host
+  const { snapshots } = service
+  const disk = { activeMessage: { s: 'earlier', other: 'in-progress' }, byMessage: { earlier: {}, 'in-progress': {} } }
+  await writeFile(snapshots.statePath, JSON.stringify(disk))
+  snapshots.setActiveMessage('s', 'recent')
+  ctx.emit('session/event', { id: 's' }, { type: 'turn/end' })
+  service.config = { persist: true }
+  service.refreshSettings()
+  await snapshots.saving
+  assert.deepEqual(JSON.parse(await readFile(snapshots.statePath, 'utf8')).activeMessage, { other: 'in-progress' })
+  ctx.emit('session/event', { id: 'other' }, { type: 'turn/end' })
+  await snapshots.saving
+  assert.deepEqual(JSON.parse(await readFile(snapshots.statePath, 'utf8')).activeMessage, {})
+})
+
+test('enabling persistence after a memory-only startup preserves prior records and newer in-memory turns', async t => {
+  const host = await createMockHost()
+  t.after(() => host.dispose())
+  const { service } = host
+  const { snapshots, baselines } = service
+  const old = { order: 12, files: { remembered: 'QQ==' } }
+  await writeFile(snapshots.statePath, JSON.stringify({ byMessage: { old }, activeMessage: { s: 'old' }, redo: { previous: { f: null } } }))
+  const prior = { root: scratchLogDir, entries: {}, dirs: [] }
+  await writeFile(baselines.statePath, JSON.stringify({ baselines: { old: prior } }))
+  snapshots.setActiveMessage('s', 'new')
+  baselines.set('new', { root: scratchLogDir, entries: new Map(), dirs: new Set(), content: new Map() })
+  const current = snapshots.byMessage.get('new')
+  assert.equal(snapshots.byMessage.has('old'), false)
+  assert.equal(baselines.get('old'), undefined)
+  service.config = { persist: true }
+  service.refreshSettings()
+  await Promise.all([snapshots.saving, baselines.saving])
+  const disk = JSON.parse(await readFile(snapshots.statePath, 'utf8'))
+  assert.equal(disk.byMessage.old?.files.remembered, 'QQ==')
+  assert.equal(disk.activeMessage.s, 'new')
+  assert.ok(disk.byMessage.new.order > disk.byMessage.old.order)
+  assert.equal(disk.counter, disk.byMessage.new.order)
+  assert.equal(disk.redo.previous.files.f, null)
+  assert.equal(snapshots.byMessage.get('new'), current)
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(baselines.statePath, 'utf8')).baselines), ['old', 'new'])
+})
+
+for (const inFlight of [false, true]) test(`a resumed turn keeps its first manifest when a newer scan is ${inFlight ? 'in progress' : 'complete'}`, async t => {
+  const dir = await mkdtemp(join(scratchLogDir, 'resumed-'))
+  const host = await createMockHost({ workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'] }] })
+  t.after(() => host.dispose())
+  const { service } = host
+  const prior = { root: dir, entries: { 'original.png': [1, 1] }, dirs: [], startedAt: 1 }
+  await writeFile(service.baselines.statePath, JSON.stringify({ baselines: { m: prior } }))
+  service.snapshots.setActiveMessage('s-1', 'm')
+  const scan = service.recordBaseline('s-1', 'm')
+  if (!inFlight) await scan
+  service.config = { persist: true }
+  service.refreshSettings()
+  await scan
+  const original = join(dir, 'original.png')
+  await writeFile(original, 'recreated')
+  const result = await service.restoreFilesForRecall(makeEvents([userMsg('m', 'resume')]), 0, 'child')
+  assert.equal(existsSync(original), true)
+  assert.deepEqual(result.untracked.modified, [original])
+  assert.equal(result.cleanedCount, 0)
 })
 
 test('uiOptions reports slashMenuZh and reads description overrides from a user file', async () => {
@@ -979,6 +1090,10 @@ test('saveSlashOverrides merges and persists the dictionary', async () => {
     assert.deepEqual((await host.service.uiOptions()).slashZhOverrides, { 'command:bots': '打开 Bots 面板' })
     const again = await host.service.saveSlashOverrides({ entries: { 'skill:office': '办公' } })
     assert.deepEqual(again.overrides, { 'command:bots': '打开 Bots 面板', 'skill:office': '办公' })
+    await writeFile(file, '{"unfinished":')
+    assert.deepEqual(host.service.readSlashZhOverrides(), {})
+    await assert.rejects(host.service.saveSlashOverrides({ entries: { key: 'value' } }), { code: 'chatToolbox/save-failed' })
+    assert.equal(await readFile(file, 'utf8'), '{"unfinished":')
   } finally {
     await host.dispose()
     await rm(dir, { recursive: true, force: true })
@@ -1009,6 +1124,61 @@ test('recall removes pending next-step steering message in place without forking
   } finally {
     await host.dispose()
   }
+})
+
+test('latest follows the claimed queue item, never a previous message or a newer submission', async t => {
+  const host = await createMockHost({
+    onUpdateQueue() {
+      host.observations.set('s-1', { events: makeEvents([userMsg('old', 'First'), userMsg('queued', 'Mine'), userMsg('next', 'Next')]) })
+      throw new RemoteError('session/queue-item-not-found', 'claimed', {})
+    },
+  })
+  t.after(() => host.dispose())
+  host.observations.set('s-1', { events: makeEvents([userMsg('old', 'First')]) })
+  host.agentsMap.set('s-1', createMockAgent('s-1', { id: 's-1' }, {
+    nextStep: [{ id: 'queued', source: { kind: 'user' }, content: [{ type: 'text', text: 'Mine' }] }], calls: host.calls,
+  }))
+  const result = await host.service.recall({ sessionId: 's-1', latest: true })
+  assert.equal(result.recalledText, 'Mine')
+  assert.equal(host.calls.filter(c => c.op === 'observation.dispose').length, 2)
+})
+
+test('overlapping undo and recall requests cannot race a file reapply', async t => {
+  const host = await createMockHost()
+  t.after(() => host.dispose())
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const request = { originalSessionId: 's-1', newSessionId: 's-child' }
+  host.service.snapshots.restoreRedo = async () => { await gate; return [] }
+  const undo = host.service.undoRecall(request)
+  try {
+    await assert.rejects(host.service.undoRecall(request), { code: 'chatToolbox/busy' })
+    for (const sessionId of ['s-1', 's-child']) {
+      await assert.rejects(host.service.recall({ sessionId, latest: true }), { code: 'chatToolbox/busy' })
+    }
+  } finally { release() }
+  assert.deepEqual(await undo, { restored: true })
+  assert.equal(host.service.inFlight.size, 0)
+})
+
+test('partial undo rejects and retries only failed writes, preserving later edits', async t => {
+  const host = await createMockHost()
+  t.after(() => host.dispose())
+  const { snapshots } = host.service
+  const writes = []
+  let locked = true
+  snapshots.io = { async mkdir() {}, async writeFile(path) {
+    writes.push(path)
+    if (locked && path === 'second') throw new Error('locked')
+  } }
+  await snapshots.setRedo('s-child', new Map([['first', Buffer.from('1')], ['second', Buffer.from('2')]]))
+  const undo = () => host.service.undoRecall({ originalSessionId: 's-1', newSessionId: 's-child' })
+  await assert.rejects(undo, { code: 'chatToolbox/undo-failed' })
+  assert.deepEqual([...snapshots.peekRedo('s-child').keys()], ['second'])
+  locked = false
+  assert.deepEqual(await undo(), { restored: true })
+  assert.deepEqual(writes, ['first', 'second', 'second'])
+  assert.equal(snapshots.peekRedo('s-child'), undefined)
 })
 
 test('recall falls back to durable recall when pending item was claimed before updateQueue ran', async () => {
@@ -1090,11 +1260,52 @@ test('recall on Turn 2 forks, cancels running turn, clears child inbox, preserve
     assert.equal(host.calls.some(c => c.op === 'sessionTitle.rename' && c.sessionId === 's-fork-2' && c.title === 'Pinned work'), true)
     assert.equal(host.calls.some(c => c.op === 'insertSessionBefore' && c.sessionId === 's-fork-2' && c.beforeSessionId === 's-1'), true)
     assert.equal(host.calls.some(c => c.op === 'pinSession' && c.sessionId === 's-fork-2'), true)
-    // Original session must NOT be archived inside recall() 鈥?deferred to finalizeArchive().
+    // Only finalizeArchive() may archive the original after navigation.
     assert.equal(host.calls.some(c => c.op === 'archiveSession'), false)
   } finally {
     await host.dispose()
   }
+})
+
+test('a failed replacement keeps files and originals, and a successful retry supports recall → undo → recall', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'recall-retry-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let fails = true
+  const host = await createMockHost({
+    workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }],
+    onCreate() {
+      if (fails) throw new Error('create failed')
+      return { sessionId: 's-new' }
+    },
+  })
+  t.after(() => host.dispose())
+  host.observations.set('s-1', { events: makeEvents([userMsg('m', 'test')]) })
+  const file = join(dir, 'original.txt')
+  const outputs = join(dir, 'results')
+  const generated = join(outputs, 'generated.txt')
+  const { service } = host
+  await writeFile(file, 'original')
+  service.snapshots.setActiveMessage('s-1', 'm')
+  await service.recordBaseline('s-1', 'm')
+  await service.snapshots.capture('s-1', file)
+  await writeFile(file, 'edited')
+  await mkdir(outputs)
+  await writeFile(generated, 'new')
+  const recall = () => service.recall({ sessionId: 's-1', latest: true })
+  await assert.rejects(recall, /create failed/)
+  assert.equal(await readFile(file, 'utf8'), 'edited')
+  assert.ok(existsSync(generated))
+  assert.ok(service.snapshots.byMessage.has('m') && service.baselines.get('m'))
+  fails = false
+  assert.equal((await recall()).cleanedCount, 1)
+  assert.equal(await readFile(file, 'utf8'), 'original')
+  assert.ok(!existsSync(outputs))
+  await service.undoRecall({ originalSessionId: 's-1', newSessionId: 's-new' })
+  assert.equal(await readFile(file, 'utf8'), 'edited')
+  assert.ok(existsSync(generated))
+  assert.equal((await recall()).cleanedCount, 1, 'the next scan still recognizes the untracked file')
+  assert.equal(await readFile(file, 'utf8'), 'original')
+  assert.ok(!existsSync(outputs))
 })
 
 test('recall on Turn 1 creates fresh-blank session without pinning fallback title', async () => {
@@ -1161,8 +1372,7 @@ test('rejects subagent sessions, forbidden sessions, and concurrent recalls', as
   }
 
   // Concurrency guard: lock rejects a second in-flight call on the same session.
-  // Wait until the first recall actually reaches create() instead of sleeping a fixed
-  // amount: snapshot restore runs real file I/O first and can take well over 10ms.
+  // Hold create() open so the second call overlaps deterministically.
   let releaseCreate
   let markCreateEntered
   const createEntered = new Promise(resolve => { markCreateEntered = resolve })
@@ -1233,7 +1443,7 @@ test('undoRecall restores the baselines a recall removed so a later recall can c
 
 test('recall restores untracked content edits/deletes from pre-images, removes created files, and reports the rest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-baseline-'))
-  const { mkdir, unlink } = await import('node:fs/promises')
+  const { unlink } = await import('node:fs/promises')
   const { existsSync } = await import('node:fs')
   try {
     const keep = join(dir, 'keep.txt')
@@ -1291,9 +1501,77 @@ test('recall restores untracked content edits/deletes from pre-images, removes c
   }
 })
 
+for (const sameTurn of [true, false]) test(`re-creation ${sameTurn ? 'in the same turn' : 'in a later turn'} cannot erase a pre-existing file`, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-recreate-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const host = await createMockHost({ workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'] }] })
+  t.after(() => host.dispose())
+  const { snapshots } = host.service
+  const paths = ['tool.png', 'external.png', 'note.txt'].map(name => join(dir, name))
+  for (const path of paths) await writeFile(path, 'old')
+  snapshots.setActiveMessage('s-1', 'm1')
+  await host.service.recordBaseline('s-1', 'm1')
+  for (const path of paths) await rm(path)
+  const messages = [userMsg('m1', 'delete')]
+  if (!sameTurn) {
+    snapshots.setActiveMessage('s-1', 'm2')
+    await host.service.recordBaseline('s-1', 'm2')
+    messages.push(userMsg('m2', 'create'))
+  }
+  for (const path of [paths[0], paths[2]]) await snapshots.capture('s-1', path)
+  for (const path of paths) await writeFile(path, 'replacement')
+  const events = makeEvents(messages)
+  const result = await host.service.restoreFilesForRecall(events, 0, 's-child')
+  assert.deepEqual(await Promise.all(paths.map(path => readFile(path, 'utf8'))), ['replacement', 'replacement', 'old'])
+  assert.deepEqual(result.untracked.created, [])
+  assert.deepEqual(result.untracked.modified.sort(), paths.slice(0, 2).sort())
+  assert.equal(result.cleanedCount, 0)
+})
+
+test('a newer baseline cannot offer an older tool original for manual deletion', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'recall-missing-first-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const host = await createMockHost({ workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'] }] })
+  t.after(() => host.dispose())
+  const { snapshots } = host.service
+  const file = join(dir, 'original.txt')
+  const busy = join(dir, 'busy.txt')
+  snapshots.setActiveMessage('s-1', 'm1')
+  for (const path of [file, busy]) {
+    await writeFile(path, 'before')
+    await snapshots.capture('s-1', path)
+    await rm(path)
+  }
+  snapshots.setActiveMessage('s-1', 'm2')
+  await host.service.recordBaseline('s-1', 'm2')
+  for (const path of [file, busy, join(dir, 'generated.txt')]) await writeFile(path, 'after')
+  snapshots.io = { ...snapshots.io, async writeFile(path, bytes) {
+    if (path === busy) throw new Error('busy')
+    await writeFile(path, bytes)
+  } }
+  const events = makeEvents([userMsg('m1', 'delete'), userMsg('m2', 'create')])
+  const result = await host.service.restoreFilesForRecall(events, 0, 's-child')
+  assert.equal(await readFile(file, 'utf8'), 'before')
+  assert.equal(await readFile(busy, 'utf8'), 'after')
+  assert.deepEqual(result.untracked.modified, [busy])
+  assert.deepEqual(result.untracked.created, [])
+  assert.equal(result.cleanedCount, 1)
+})
+
+test('failed restores reach the warning list even for a file captured by a tool', async t => {
+  const host = await createMockHost()
+  t.after(() => host.dispose())
+  const { snapshots } = host.service
+  snapshots.setActiveMessage('s-1', 'm1')
+  snapshots.addOriginal('m1', 'busy', Buffer.from('old'))
+  snapshots.io = { async readFile() { throw new Error('busy') } }
+  const result = await host.service.restoreFilesForRecall(makeEvents([userMsg('m1', 'edit')]), 0)
+  assert.deepEqual(result.untracked.modified, ['busy'])
+  assert.ok(snapshots.byMessage.has('m1'))
+})
+
 test('recall removes Python __pycache__ bytecode created during the turn', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'chat-toolbox-pycache-'))
-  const { mkdir } = await import('node:fs/promises')
   const { existsSync } = await import('node:fs')
   try {
     const host = await createMockHost({
@@ -1336,7 +1614,6 @@ test('purgeResidues removes in-workspace files and refuses paths outside it', as
     const outFile = join(outside, 'secret.txt')
     await writeFile(keep, 'keep')
     await writeFile(a, 'x')
-    const { mkdir } = await import('node:fs/promises')
     await mkdir(join(dir, 'nested'))
     await mkdir(join(dir, '..cache'))
     await writeFile(icon, '<svg/>')

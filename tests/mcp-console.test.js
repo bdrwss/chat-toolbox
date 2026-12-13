@@ -65,6 +65,18 @@ test('overview reports a missing manager or editor instead of throwing', () => {
   assert.deepEqual(editorOnly.servers, [])
 })
 
+test('one overview uses one consistent manager snapshot', () => {
+  const row = createRow({ config: { servers: { saved: { command: 'local' } } } })
+  let calls = 0
+  const manager = { list() {
+    calls++
+    return [{ name: 'saved', status: { state: 'disabled' } }, { name: `runtime-${calls}` }]
+  } }
+  const result = createMcpConsole(createCtx({ editor: createFakeEditor(row), manager })).overview()
+  assert.deepEqual(result.servers.map(server => server.name), ['saved', 'runtime-1'])
+  assert.equal(calls, 1)
+})
+
 test('overview reports an editor without the manager row', () => {
   const overview = createMcpConsole(createCtx({ editor: createFakeEditor(undefined), manager: createFakeManager() })).overview()
   assert.deepEqual(overview, {
@@ -182,6 +194,15 @@ test('save adds one server and preserves the rest of the config', async () => {
     },
     other: { keep: true },
   })
+})
+
+test('an edit cannot silently recreate a server removed while waiting for the profile lock', async () => {
+  const row = createRow({ config: { servers: { old: { command: 'a' } } } })
+  const current = { servers: {} }
+  const editor = createFakeEditor(row, { current })
+  const api = createMcpConsole(createCtx({ editor }))
+  await assert.rejects(api.save({ name: 'old', originalName: 'old', draft: { command: 'b' } }), { code: 'mcp-unknown-server' })
+  assert.deepEqual(current.servers, {})
 })
 
 test('save renames one server in the same write', async () => {

@@ -16,6 +16,7 @@
 import {
   MANAGER_PACKAGE,
   configEqual,
+  isExpression,
   normalizeEntry,
   normalizeStatus,
   serializeEntry,
@@ -31,11 +32,6 @@ function isPlainObject(value) {
 
 function plainObject(value) {
   return isPlainObject(value) ? value : {}
-}
-
-/** Whether a raw config value is a Loader `!!js` expression marker. */
-function isExpression(value) {
-  return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.__jsExpr === 'string'
 }
 
 /**
@@ -132,20 +128,6 @@ export function createMcpConsole(ctx) {
   }
 
   /**
-   * Statuses by server name, without reading the profile document.
-   * @param {object | undefined} manager The manager service.
-   * @returns {Map<string, object>}
-   */
-  function statusMap(manager) {
-    const map = new Map()
-    if (manager === undefined) return map
-    for (const view of manager.list()) {
-      if (typeof view?.name === 'string') map.set(view.name, normalizeStatus(view.status))
-    }
-    return map
-  }
-
-  /**
    * Configured entries in document order, then servers only the manager knows
    * (plugin registrations and retained cleanup failures).
    * @returns {object} The overview payload.
@@ -183,7 +165,20 @@ export function createMcpConsole(ctx) {
     }
     const configured = serversOf(row.entry.options.config)
     const inherited = serversOf(row.inherited)
-    const statuses = statusMap(manager)
+    const statuses = new Map()
+    const runtime = []
+    for (const view of manager?.list() ?? []) {
+      const name = view?.name
+      if (typeof name !== 'string') continue
+      const status = normalizeStatus(view.status)
+      if (Object.hasOwn(configured, name)) statuses.set(name, status)
+      else runtime.push({
+        name,
+        source: view.configured === true ? 'registered' : 'retained',
+        toolNamespace: `mcp__${name}__`,
+        status,
+      })
+    }
     const servers = []
     for (const [name, raw] of Object.entries(configured)) {
       const draft = normalizeEntry(raw)
@@ -200,23 +195,12 @@ export function createMcpConsole(ctx) {
         },
       })
     }
-    if (manager !== undefined) {
-      for (const view of manager.list()) {
-        if (typeof view?.name !== 'string' || Object.hasOwn(configured, view.name)) continue
-        servers.push({
-          name: view.name,
-          source: view.configured === true ? 'registered' : 'retained',
-          toolNamespace: `mcp__${view.name}__`,
-          status: normalizeStatus(view.status),
-        })
-      }
-    }
     return {
       available: manager !== undefined,
       writable: true,
       entryId: typeof row.entry.options.id === 'string' ? row.entry.options.id : undefined,
       documentPath: typeof editor.documentPath === 'string' ? editor.documentPath : undefined,
-      servers,
+      servers: servers.concat(runtime),
     }
   }
 
@@ -294,12 +278,10 @@ export function createMcpConsole(ctx) {
           throw mcpError('mcp-invalid', 'The servers map is stored as a !!js expression and cannot be edited here')
         }
         const servers = { ...serversOf(current) }
-        if (originalName !== undefined && originalName !== name) {
-          if (!Object.hasOwn(servers, originalName)) {
-            throw mcpError('mcp-unknown-server', `No configured server named "${originalName}"`)
-          }
-          delete servers[originalName]
+        if (originalName !== undefined && !Object.hasOwn(servers, originalName)) {
+          throw mcpError('mcp-unknown-server', `No configured server named "${originalName}"`)
         }
+        if (originalName !== undefined && originalName !== name) delete servers[originalName]
         if (Object.hasOwn(servers, name) && originalName !== name) {
           throw mcpError('mcp-name-taken', `A server named "${name}" already exists`)
         }

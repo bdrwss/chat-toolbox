@@ -989,6 +989,8 @@ test('mountStylesheet injects combined styles into document.head and cleans up o
       'the activity-bar CSS is toggled separately so turning the setting off restores the host sidebar',
     )
     assert.ok(appended[0].textContent.includes(MESSAGE_RECALL_STYLES))
+    assert.ok(appended[0].textContent.includes('.dsh-pe-button{'))
+    assert.equal(appended[0].textContent.split('.dsh-pe-settings-page{').length, 2)
     assert.equal(removed, false)
     dispose()
     assert.equal(removed, true)

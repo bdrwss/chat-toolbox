@@ -1,3 +1,4 @@
+import { readLive } from '../retention-settings.js'
 import { DEFAULT_PROFILE_ID } from './profiles.js'
 
 /**
@@ -5,13 +6,7 @@ import { DEFAULT_PROFILE_ID } from './profiles.js'
  * DSH changes the shape of an internal value between releases.
  */
 
-/** Unwrap a live (volatile) config handle; plain values pass through. */
-export function readLive(value) {
-  if (value !== null && typeof value === 'object' && !Array.isArray(value) && typeof value.get === 'function') {
-    try { return value.get() } catch { return undefined }
-  }
-  return value
-}
+export { readLive }
 
 function isProfile(value) {
   return value !== null && typeof value === 'object'

@@ -171,6 +171,13 @@ test('preserves standalone compaction checkpoint between completed turn and reca
   assert.equal(plan.boundarySeq, 5) // keeps the replace-surface compaction checkpoint
 })
 
+test('a recent recall never replays events before the last closed turn', () => {
+  const events = makeLog([userEvent('old', 'old'), { type: 'turn/end' }, { type: 'session/title' },
+    { type: 'turn/start' }, { type: 'step/start' }, userEvent('new', 'new')])
+  Object.defineProperty(events, 0, { get() { return assert.fail('old turn read') } })
+  assert.equal(computeRecallPlan(events, 5).boundarySeq, 2)
+})
+
 test('helper extractors locate latest recall target, message by id, title, model, preset, and attachments', () => {
   const events = makeLog([
     { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } },

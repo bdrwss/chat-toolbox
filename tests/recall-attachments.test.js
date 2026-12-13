@@ -1,3 +1,4 @@
+import './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadRecalledAttachments } from '../index.js'
@@ -21,6 +22,17 @@ test('host loads image and file attachments in original order with bytes', async
   assert.equal(Buffer.from(out[0].data, 'base64').toString(), 'Fa')
   assert.equal(Buffer.from(out[1].data, 'base64').toString(), 'IMGb')
   assert.equal(out[1].mediaType, 'image/png')
+})
+
+test('an attachment provider that ignores cancellation cannot complete a recalled message', async () => {
+  for (const type of ['file', 'image']) {
+    const controller = new AbortController()
+    const store = {
+      async readImage(ref) { controller.abort(); return { ref, data: Buffer.from('image') } },
+      async *readFileStream() { controller.abort(); yield Buffer.from('file') },
+    }
+    await assert.rejects(loadRecalledAttachments(store, [{ type, attachment: {} }], controller.signal), { name: 'AbortError' })
+  }
 })
 
 test('unreadable attachment is reported, not dropped silently', async () => {
@@ -100,6 +112,20 @@ test('backfill restores text and all attachments in order', () => {
   assert.equal(env.created[0].ordinary, true)
   assert.equal(report.restoredAttachmentCount, 2)
   assert.equal(unrestoredAttachmentCount({ attachmentCount: 2, recalledAttachments: recalled }, status, report), 0)
+})
+
+test('backfill releases unclaimed drafts even when the composer throws during intake', () => {
+  const env = fakeEnv()
+  const facade = env.conversation.input.for()
+  facade.addAttachments = () => { throw new Error('detached') }
+  const released = []
+  env.conversation.releaseDraftAttachments = drafts => released.push(...drafts)
+  const report = {}
+  applyComposerBackfill(env.sessions, env.conversation, 's1', 'draft', {
+    recalledAttachments: [{ type: 'file', data: b64('f'), name: 'f.txt' }], report,
+  })
+  assert.equal(report.restoredAttachmentCount, 0)
+  assert.deepEqual(released.map(item => item.id), ['d1-0'])
 })
 
 test('attachment-only message is restored too', () => {

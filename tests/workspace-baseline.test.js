@@ -47,6 +47,28 @@ test('scanManifest reports truncation at maxFiles', async () => {
   }
 })
 
+test('scanManifest bounds concurrent reads and preserves order despite late or missing stats', async () => {
+  const names = Array.from({ length: 40 }, (_, i) => `file-${i}`)
+  let active = 0
+  let peak = 0
+  const manifest = await scanManifest('root', { maxFiles: 32 }, {
+    async readdir() {
+      return names.map(name => ({ name, isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true }))
+    },
+    async stat(path) {
+      peak = Math.max(peak, ++active)
+      if (path.endsWith('-0')) await new Promise(resolve => setImmediate(resolve))
+      active--
+      if (path.endsWith('-4')) throw new Error('unreadable')
+      return { size: 1, mtimeMs: 1 }
+    },
+  })
+  assert.ok(peak > 1 && peak <= 16)
+  assert.equal(manifest.truncated, true)
+  assert.equal(manifest.incomplete, true)
+  assert.deepEqual([...manifest.entries.keys()], names.filter(name => name !== 'file-4').slice(0, 32))
+})
+
 test('diffManifest classifies created, modified, and deleted paths', async () => {
   const dir = await tempDir()
   try {

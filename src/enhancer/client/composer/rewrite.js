@@ -56,17 +56,10 @@ export function createRewriteController(deps) {
     try { facade?.notify?.(level, text) } catch { /* session may be gone */ }
   }
 
-  async function run(sessionId, facade, state, actions, signal) {
-    const parsed = readRewriteInput(state)
-    if (parsed === null) {
-      notify(facade, 'error', deps.t('rewriteUnavailable'))
-      return 'handled'
-    }
-    if (active.has(sessionId)) {
-      notify(facade, 'info', deps.t('rewriteAlreadyRunning'))
-      return 'handled'
-    }
-    const blockReason = enhancementBlockReason(parsed.input, state.removed === true)
+  async function run(sessionId, facade, parsed, actions, signal) {
+    const currentDraft = input => input?.phase === 'plain' && !input.removed && input.claim === undefined
+      && input.draftRev === parsed.draftRev && input.draft === parsed.originalDraft
+    const blockReason = enhancementBlockReason(parsed.input, parsed.input.removed === true)
     if (blockReason !== null) {
       notify(facade, 'error', deps.t(blockReason))
       return 'handled'
@@ -85,18 +78,18 @@ export function createRewriteController(deps) {
         collectDocuments: deps.collectDocuments,
         signal,
       })
+      if (signal?.aborted) return 'handled'
       if (planned.reason !== undefined) {
         notify(facade, 'error', deps.t(planned.reason))
         return 'handled'
       }
-      const beforeRequest = readFacadeInput(facade)
-      if (beforeRequest === null || beforeRequest.phase !== 'plain' || beforeRequest.claim !== undefined
-        || beforeRequest.draftRev !== parsed.draftRev || beforeRequest.draft !== parsed.originalDraft) {
+      if (!currentDraft(readFacadeInput(facade))) {
         notify(facade, 'error', deps.t('conflict'))
         return 'handled'
       }
       notify(facade, 'info', deps.t('rewriteStarted'))
       const result = await deps.enhance({ sessionId, ...planned.request }, signal)
+      if (signal?.aborted) return 'handled'
       if (!result?.ok) {
         const error = result?.error
         notify(facade, 'error', `${deps.t(enhancementErrorKey(error))} (${safeEnhancementCode(error)})`)
@@ -107,8 +100,7 @@ export function createRewriteController(deps) {
         return 'handled'
       }
       const current = readFacadeInput(facade)
-      if (current === null || current.phase !== 'plain' || current.claim !== undefined
-        || current.draftRev !== parsed.draftRev || current.draft !== parsed.originalDraft) {
+      if (!currentDraft(current)) {
         notify(facade, 'error', deps.t('conflict'))
         return 'handled'
       }
@@ -138,7 +130,7 @@ export function createRewriteController(deps) {
       )
       return 'handled'
     } catch (error) {
-      if (error?.name !== 'AbortError') {
+      if (!signal?.aborted && error?.name !== 'AbortError') {
         notify(facade, 'error', `${deps.t('error.failed')} (${safeEnhancementCode(error)})`)
       }
       return 'handled'
@@ -163,14 +155,19 @@ export function createRewriteController(deps) {
         // must not be sent to the model just because its input facade is gone.
         throw new Error(deps.t('rewriteUnavailable'))
       }
-      const state = readFacadeInput(facade)
-      if (state === null) throw new Error(deps.t('rewriteUnavailable'))
-      if (readRewriteInput(state) === null) throw new Error(deps.t('rewriteUnavailable'))
-      const job = run(sessionId, facade, state, facade.actions ?? facade, signal)
+      const parsed = readRewriteInput(readFacadeInput(facade))
+      if (parsed === null) throw new Error(deps.t('rewriteUnavailable'))
+      if (signal?.aborted) return 'handled'
+      if (active.has(sessionId)) {
+        notify(facade, 'info', deps.t('rewriteAlreadyRunning'))
+        return 'handled'
+      }
+      const job = run(sessionId, facade, parsed, facade.actions ?? facade, signal)
       runs.set(sessionId, job)
-      void job.finally(() => {
+      const clear = () => {
         if (runs.get(sessionId) === job) runs.delete(sessionId)
-      })
+      }
+      void job.then(clear, clear)
       return 'handled'
     },
   }

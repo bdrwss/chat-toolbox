@@ -31,6 +31,7 @@ const SB_NAV = `${SB_WIDE} [data-sidebar-scrollport] > nav`
 const SB_LOGO_ROW = `${SB_WIDE} > div:has(> button[data-sidebar-toggle]):has([data-slot='sidebar.brand.name'])`
 const SB_TOGGLE = `${SB_LOGO_ROW} > button[data-sidebar-toggle]`
 const SB_NEW_SESSION = `${SB_WIDE} > div:has(> [data-slot='sidebar.session.action'])`
+const SB_NEW_SESSION_BUTTON = `${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child`
 const SB_SETTINGS = `${SB_WIDE} > div > div:has(> [data-slot='sidebar.settings'])`
 /* The toggle itself, in either sidebar state: it is the same button either way. */
 const SB_TOGGLE_ANY = `[data-slot='sidebar'] [data-sidebar-toggle]`
@@ -110,12 +111,14 @@ const SETTINGS_TRIGGER_BUTTONS = [
   "button[aria-haspopup='dialog']",
   'button.bt-settings-trigger',
 ]
-const ACCOUNT_TRIGGER_ROOTS = [SB_SETTINGS, SB_RAIL_SETTINGS, SB_COMPACT_SETTINGS]
-const ACCOUNT_TRIGGER_ROWS = ACCOUNT_TRIGGER_ROOTS.map(root =>
-  `${root} > [data-slot='sidebar.settings'] > div:first-child`)
-const SB_ACCOUNT_BUTTONS = ACCOUNT_TRIGGER_ROOTS.flatMap(root =>
-  SETTINGS_TRIGGER_BUTTONS.map(button =>
-    `${root} > [data-slot='sidebar.settings'] > div:first-child ${button}`))
+// The compact selector already ends at the slot. The other two select its wrapper.
+const ACCOUNT_TRIGGER_ROWS = [
+  SB_COMPACT_SETTINGS,
+  `${SB_SETTINGS} > [data-slot='sidebar.settings']`,
+  `${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings']`,
+].map(slot => `${slot} > div:first-child`)
+const SB_ACCOUNT_BUTTONS = ACCOUNT_TRIGGER_ROWS.flatMap(row =>
+  SETTINGS_TRIGGER_BUTTONS.map(button => `${row} ${button}`))
 /* The account button lives inside the launcher occupant's own wrapper. Centre
    that wrapper itself instead of relying on the flex row's leftover space,
    which changes when a status occupant is mounted in only one sidebar state. */
@@ -302,11 +305,13 @@ ${SB_NAV} {
   scrollbar-width: none;
 }
 
-${SB_NAV}::-webkit-scrollbar {
+${SB_NAV}::-webkit-scrollbar,
+${SB_RAIL_NAV}::-webkit-scrollbar {
   display: none;
 }
 
-${SB_NAV} > div {
+${SB_NAV} > div,
+${SB_RAIL_NAV} > div {
   position: relative;
   flex: none;
   width: 36px;
@@ -326,7 +331,8 @@ ${SB_NAV} button svg {
   height: 18px;
 }
 
-${SB_NAV} button {
+${SB_NAV} button,
+${SB_RAIL_NAV} button {
   width: 36px;
   height: 36px;
   min-height: 36px;
@@ -342,7 +348,8 @@ ${SB_NAV} button > span:not(:first-child) {
   display: none;
 }
 
-${SB_NAV} > div:has(button[aria-current='page'])::before {
+${SB_NAV} > div:has(button[aria-current='page'])::before,
+${SB_RAIL_NAV} > div:has(button[aria-current='page'])::before {
   content: '';
   position: absolute;
   inset-block: 9px;
@@ -508,7 +515,7 @@ ${SB_NEW_SESSION} > :not([data-slot='sidebar.session.action']) {
   pointer-events: auto;
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child {
+${SB_NEW_SESSION_BUTTON} {
   position: absolute;
   inset-block-start: 48px;
   inset-inline-start: 2px;
@@ -524,16 +531,20 @@ ${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child {
   cursor: pointer;
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child:hover {
+${SB_NEW_SESSION_BUTTON}:hover,
+${SB_RAIL_NEW_SESSION_BUTTON}:hover {
   background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child:focus-visible {
+${SB_NEW_SESSION_BUTTON}:focus-visible,
+${SB_RAIL_NEW_SESSION_BUTTON}:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child > span {
+/* Centre the glyph without reserving space for a hidden label or shortcut. */
+${SB_NEW_SESSION_BUTTON} > span,
+${SB_RAIL_NEW_SESSION_BUTTON} > span {
   display: flex;
   flex: 1;
   align-items: center;
@@ -543,14 +554,17 @@ ${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child > 
   mask-image: none;
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child > span > span {
+${SB_NEW_SESSION_BUTTON} > span > span,
+${SB_RAIL_NEW_SESSION_BUTTON} > span > span {
   width: auto;
   gap: 0;
   justify-content: center;
 }
 
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child > span > span > span,
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child > span + span {
+${SB_NEW_SESSION_BUTTON} > span > span > span,
+${SB_NEW_SESSION_BUTTON} > span + span,
+${SB_RAIL_NEW_SESSION_BUTTON} > span > span > span,
+${SB_RAIL_NEW_SESSION_BUTTON} > span + span {
   display: none;
 }
 
@@ -688,9 +702,7 @@ ${SB_RAIL} {
 /* The expanded activity bar's first control sits at y=48-84 and the panel list
    starts at y=88. Windows instead fixes the same chat/collapse toggle in the
    caption (y=2-38), so collapsing moved the whole navigation up by 46px. Put
-   the toggle back into the rail's first 36px slot in both states. The 20px
-   mask compensates for the chat glyph's narrower drawn bounds, matching the
-   visible size of the 18px panel icons. */
+   the toggle back into the rail's first 36px slot in both states. */
 ${SB_RAIL_LOGO_ROW} {
   flex: none;
   display: flex;
@@ -743,48 +755,12 @@ ${SB_RAIL_NEW_SESSION_BUTTON} {
   cursor: pointer;
 }
 
-/* Match the rail's panel rows (.collapsed .panelRow): hover fill and inset
-   focus ring. */
 /* Keep the New Session glyph at one size in both sidebar states, matching the
    panel icons: the host passes a different size while expanded/collapsed. */
-${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child svg,
+${SB_NEW_SESSION_BUTTON} svg,
 ${SB_RAIL_NEW_SESSION_BUTTON} svg {
   width: 18px;
   height: 18px;
-}
-
-${SB_RAIL_NEW_SESSION_BUTTON}:hover {
-  background-color: var(--dsw-alias-interactive-bg-hover);
-}
-
-${SB_RAIL_NEW_SESSION_BUTTON}:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-/* The host keeps the bar's label layout in the rail: a 100cqw content row with
-   a 6px gap before the zero-width label, plus a shortcut hint that appears on
-   hover. Both push the glyph off-centre. Centre the glyph alone, as
-   .panelGlyph does, and keep the hint and label out of the 36px box. */
-${SB_RAIL_NEW_SESSION_BUTTON} > span {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  overflow: visible;
-  mask-image: none;
-}
-
-${SB_RAIL_NEW_SESSION_BUTTON} > span > span {
-  width: auto;
-  gap: 0;
-  justify-content: center;
-}
-
-${SB_RAIL_NEW_SESSION_BUTTON} > span > span > span,
-${SB_RAIL_NEW_SESSION_BUTTON} > span + span {
-  display: none;
 }
 
 ${SB_RAIL_NEW_SESSION} {
@@ -838,41 +814,6 @@ ${SB_RAIL_NAV} {
   scrollbar-width: none;
 }
 
-${SB_RAIL_NAV}::-webkit-scrollbar {
-  display: none;
-}
-
-${SB_RAIL_NAV} > div {
-  position: relative;
-  flex: none;
-  width: 36px;
-  margin: 0;
-  border-inline: 0;
-}
-
-${SB_RAIL_NAV} button {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  margin: 0;
-  padding: 0;
-  justify-content: center;
-  gap: 0;
-  border-inline: 0;
-  background-clip: border-box;
-}
-
-${SB_RAIL_NAV} > div:has(button[aria-current='page'])::before {
-  content: '';
-  position: absolute;
-  inset-block: 9px;
-  inset-inline-start: -2px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--dsw-alias-state-business-primary);
-  pointer-events: none;
-}
-
 /* Restore the footer that the Windows collapsed host hides, and pin the real
    settings/account launcher (plus any additive footer actions) to the rail. */
 ${SB_RAIL_FOOT} {
@@ -898,27 +839,11 @@ ${SB_RAIL_SETTINGS} {
    on toggle and crowding it against the 52px import action while collapsed.
    Pin both states to 4px 0 so the 36x36 account button stays fixed at
    bottom: 12px with a uniform 4px gap below the import action. */
-${SB_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child,
-${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child,
-${SB_COMPACT_SETTINGS} > [data-slot='sidebar.settings'] > div:first-child {
+${ACCOUNT_TRIGGER_ROWS.join(',\n')} {
   margin: 4px 0;
 }
 
-/* When AccountMenu is unavailable in Classic Agent mode, DS Bot's SettingsShell
-   renders button.bt-settings-trigger inside .bt-settings-row; match the 36x36
-   activity-bar icon square in both wide and rail states. */
-${SB_ACCOUNT_BUTTON} {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  margin-inline: auto;
-  padding: 0;
-  gap: 0;
-}
-
-${SB_ACCOUNT_BUTTON} > .bt-settings-trigger-label {
+${ACCOUNT_TRIGGER_ROWS.map(row => `${row} button.bt-settings-trigger > .bt-settings-trigger-label`).join(',\n')} {
   display: none;
 }
 
@@ -968,7 +893,8 @@ ${SB_WIDE}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action'
   inset-block-end: calc(92px + var(${DOCK_COUNT_VAR}, 0) * 40px);
 }
 
-${SB_FOOT_OCC} {
+${SB_FOOT_OCC},
+${SB_FOOT_RAIL_OCC} {
   display: flex;
   flex-direction: row;
   flex-wrap: nowrap;
@@ -979,11 +905,17 @@ ${SB_FOOT_OCC} {
   margin: 0;
 }
 
-${SB_FOOT_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
+${SB_FOOT_RAIL_OCC} {
+  width: ${RAIL_WIDTH_PX};
+}
+
+${SB_FOOT_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'],
+${SB_FOOT_RAIL_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
   display: none !important;
 }
 
-${SB_FOOT_OCC} > * {
+${SB_FOOT_OCC} > *,
+${SB_FOOT_RAIL_OCC} > * {
   margin: 0;
   max-width: 100%;
 }
@@ -1004,95 +936,7 @@ ${SB_FOOT_RAIL_OCC} > .dshRemoteSidebarEntry {
   margin: 0;
 }
 
-${SB_FOOT_OCC} button {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  min-width: 0;
-  flex: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  border: 0;
-  border-inline: 0;
-  border-radius: var(--dsw-radius-md, 12px);
-  background: transparent;
-  background-clip: border-box;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  line-height: 22px;
-  cursor: pointer;
-  overflow: hidden;
-}
-
-${SB_FOOT_OCC} button:hover:not(:disabled) {
-  background-color: var(--dsw-alias-interactive-bg-hover);
-}
-
-${SB_FOOT_OCC} button:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: -2px;
-}
-
-/* Icon-only: the accessible name and the host tooltip carry the label. Keep
-   the first child (a badge/dot wrapper) and hide label text after it. */
-${SB_FOOT_OCC} button > span:not(:first-child),
-${SB_FOOT_OCC} .dshRemoteSidebarLabel,
-${SB_FOOT_OCC} .dshRemoteExitLink {
-  display: none;
-}
-
-${SB_FOOT_OCC} svg {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-
-/* Collapsed Windows rail: the host hides the whole foot area there. Restore it
-   so the docked icons stack above the avatar inside the same pinned foot. */
-${SB_RAIL_FOOT} {
-  display: flex;
-}
-
-${SB_FOOT_RAIL_LANE} {
-  position: static;
-  box-sizing: border-box;
-  width: ${RAIL_WIDTH_PX};
-  flex-direction: column;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 4px;
-  /* In the rail this lane is in flow inside the pinned foot; reserve the
-     fixed status host's height below it so Remote never overlaps the update
-     icon (the wide lane is absolutely positioned and uses inset-block-end). */
-  margin: 0 0 calc(var(${STATUS_COUNT_VAR}, 0) * 40px);
-  padding: 0;
-}
-
-${SB_FOOT_RAIL_OCC} {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  justify-content: center;
-  align-items: center;
-  width: ${RAIL_WIDTH_PX};
-  min-width: 0;
-  margin: 0;
-}
-
-${SB_FOOT_RAIL_OCC}[${DOCK_STATE_ATTR}='${MENU_VALUE}'] {
-  display: none !important;
-}
-
-${SB_FOOT_RAIL_OCC} > * {
-  margin: 0;
-  max-width: 100%;
-}
-
+${SB_FOOT_OCC} button,
 ${SB_FOOT_RAIL_OCC} button {
   width: 36px;
   height: 36px;
@@ -1118,25 +962,48 @@ ${SB_FOOT_RAIL_OCC} button {
   overflow: hidden;
 }
 
+${SB_FOOT_OCC} button:hover:not(:disabled),
 ${SB_FOOT_RAIL_OCC} button:hover:not(:disabled) {
   background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
+${SB_FOOT_OCC} button:focus-visible,
 ${SB_FOOT_RAIL_OCC} button:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
 
+/* Icon-only: the accessible name and the host tooltip carry the label. Keep
+   the first child (a badge/dot wrapper) and hide label text after it. */
+${SB_FOOT_OCC} button > span:not(:first-child),
+${SB_FOOT_OCC} .dshRemoteSidebarLabel,
+${SB_FOOT_OCC} .dshRemoteExitLink,
 ${SB_FOOT_RAIL_OCC} button > span:not(:first-child),
 ${SB_FOOT_RAIL_OCC} .dshRemoteSidebarLabel,
 ${SB_FOOT_RAIL_OCC} .dshRemoteExitLink {
   display: none;
 }
 
+${SB_FOOT_OCC} svg,
 ${SB_FOOT_RAIL_OCC} svg {
   width: 18px;
   height: 18px;
   flex: none;
+}
+
+${SB_FOOT_RAIL_LANE} {
+  position: static;
+  box-sizing: border-box;
+  width: ${RAIL_WIDTH_PX};
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  /* In the rail this lane is in flow inside the pinned foot; reserve the
+     fixed status host's height below it so Remote never overlaps the update
+     icon (the wide lane is absolutely positioned and uses inset-block-end). */
+  margin: 0 0 calc(var(${STATUS_COUNT_VAR}, 0) * 40px);
+  padding: 0;
 }
 
 /* --- status buttons in the icon lane ----------------------------------------
@@ -1291,17 +1158,12 @@ ${ICON_BUTTON_LIST} {
 }
 
 ${SB_ACCOUNT_BUTTON} {
-  /* Keep the button block-level flex so it fills its fixed 36px launcher
-     wrapper; the wrapper owns the centring in both sidebar states. */
+  /* The Host may mount the button directly in a 40px row or in a 36px wrapper. */
   display: flex !important;
-  margin: 0 !important;
+  margin-inline: auto !important;
 }
 
-${iconButtonsWith(':hover:not(:disabled):not([aria-disabled="true"])')} {
-  background-color: var(--dsw-alias-interactive-bg-hover) !important;
-  color: var(--dsw-alias-label-primary) !important;
-}
-
+${iconButtonsWith(':hover:not(:disabled):not([aria-disabled="true"])')},
 ${iconButtonsWith("[aria-expanded='true']")} {
   background-color: var(--dsw-alias-interactive-bg-hover) !important;
   color: var(--dsw-alias-label-primary) !important;

@@ -248,10 +248,10 @@ function normalizeUiOptions(value) {
  * @param {(payload: object) => void} [report] diagnostic sink
  */
 export function createUiOptionsTracker(remote, applyOptions, report) {
-  let disposed = false
+  const controller = new AbortController()
+  const { signal } = controller
   let currentKey = null
   let lastValue = null
-  let settled = false
   /** Whether an answer that really came from the Host has been applied yet. */
   let authoritativeApplied = false
   let timer = null
@@ -260,17 +260,8 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
     if (typeof report !== 'function') return
     try { report(payload) } catch { /* diagnostics only */ }
   }
-  const apply = (value, authoritative) => {
-    try {
-      applyOptions(value, authoritative)
-    } catch (error) {
-      // Keep polling: the answer was fine, one apply step was not.
-      note({ event: 'apply-failed', error: String(error?.message ?? error) })
-      try { console.warn(`chat-toolbox: applying ui options failed: ${error?.message ?? error}`) } catch { /* no console */ }
-    }
-  }
   const poll = async () => {
-    if (disposed) return
+    if (signal.aborted) return
     // On a transient RPC failure keep the last known good state rather than
     // resetting to the on-by-default guess, which would flip a saved-off tool back on.
     let value = lastValue ?? { ...UI_OPTIONS_DEFAULTS }
@@ -278,14 +269,11 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
       // `uiOptions` declares no business parameter: the Gateway accepts only an
       // optional AbortSignal, so pass the signal alone (a `{}` request would be
       // rejected as "expected 0 business argument(s) ... got 2").
-      const answer = uiOptionsAnswerOf(await remote.uiOptions(undefined))
-      // The RPC may settle after this fiber was disposed. Applying it now would
-      // mount fresh DOM guards/styles whose cleanup effect has already run.
-      if (disposed) return
+      const answer = uiOptionsAnswerOf(await remote.uiOptions(signal))
+      if (signal.aborted) return
       if (answer?.value !== undefined) {
         value = normalizeUiOptions(answer.value)
         lastValue = value
-        settled = true
         if (reportedError !== null) {
           reportedError = null
           note({ event: 'ui-options', ok: true })
@@ -295,6 +283,7 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
         note({ event: 'ui-options', ok: false, error: answer.error })
       }
     } catch (error) {
+      if (signal.aborted) return
       const code = String(error?.code ?? error?.message ?? error)
       if (reportedError !== code) {
         reportedError = code
@@ -306,21 +295,26 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
     // A guess that happens to equal the Host's answer still has to be replaced by
     // it: only the real answer may mark the saved state known.
     if (key !== currentKey || (authoritative && !authoritativeApplied)) {
-      currentKey = key
-      // Size only: the key holds both user dictionaries and must not travel.
+      // Size only. The key contains both user dictionaries.
       note({ event: 'ui-options-apply', bytes: key.length })
-      apply(value, authoritative)
-      if (authoritative) authoritativeApplied = true
+      try {
+        applyOptions(value, authoritative)
+        currentKey = key
+        authoritativeApplied = authoritative
+      } catch (error) {
+        // A partial mount may also need to reapply the previous good value.
+        currentKey = null
+        note({ event: 'apply-failed', error: String(error?.message ?? error) })
+        console.warn(`chat-toolbox: applying ui options failed: ${error?.message ?? error}`)
+      }
     }
-    // Right after a restart the first poll can land in the reconnect / Host-ready
-    // window and fail; retry quickly until the first success so saved overrides are
-    // applied within ~1s instead of waiting a full 15s cycle.
-    if (!disposed) timer = setTimeout(poll, settled ? UI_OPTIONS_POLL_MS : UI_OPTIONS_RETRY_MS)
+    const ready = authoritativeApplied && currentKey !== null
+    if (!signal.aborted) timer = setTimeout(poll, ready ? UI_OPTIONS_POLL_MS : UI_OPTIONS_RETRY_MS)
   }
   void poll()
   return () => {
-    disposed = true
-    if (timer !== null) clearTimeout(timer)
+    controller.abort()
+    clearTimeout(timer)
   }
 }
 
@@ -351,26 +345,29 @@ export async function apply(ctx) {
 
       // Optional VS Code-style sidebar activity bar, driven by the Host's
       // `sidebarActivityBar` config through the uiOptions Remote endpoint.
-      let barDisposers = []
-      let activityBarEnabled = true
-      const applyActivityBar = (enabled) => {
-        activityBarEnabled = enabled !== false
+      const barDisposers = []
+      let activityBarEnabled, dock
+      const unmountBar = () => {
         for (const dispose of barDisposers.splice(0)) {
-          try { dispose() } catch { /* ignore dispose errors */ }
+          try { dispose() } catch { /* Continue releasing the other guards. */ }
         }
-        if (!enabled) return
-        if (typeof document === 'undefined' || !document.head) return
-        barDisposers = [
-          mountSidebarSnapGuard(),
-          mountPinnedNavWheelGuard(),
-          mountActivityBarTitles(),
-          mountFootActionTooltipPlacement(),
-        ]
-        const style = document.createElement('style')
-        style.setAttribute(ACTIVITY_BAR_STYLE_ATTR, '')
-        style.textContent = SIDEBAR_ACTIVITY_BAR_STYLES
-        document.head.appendChild(style)
-        barDisposers.push(() => { style.remove() })
+      }
+      const applyActivityBar = enabled => {
+        if (activityBarEnabled === enabled) return
+        activityBarEnabled = undefined
+        unmountBar()
+        if (enabled && typeof document !== 'undefined' && document.head) {
+          for (const mount of [mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement]) {
+            barDisposers.push(mount())
+          }
+          const style = document.createElement('style')
+          style.setAttribute(ACTIVITY_BAR_STYLE_ATTR, '')
+          style.textContent = SIDEBAR_ACTIVITY_BAR_STYLES
+          document.head.appendChild(style)
+          barDisposers.push(() => style.remove())
+        }
+        activityBarEnabled = enabled
+        dock?.refresh?.()
       }
 
       // Right-click menu on the sidebar's global panel launchers (插件 / Bots / …).
@@ -393,7 +390,7 @@ export async function apply(ctx) {
         )
         // One current Workspace in the sidebar. The controller reads the same
         // public snapshots as the stock browser and only changes view/navigation.
-        child.effect(() => createWorkspaceSwitcher({
+        menuCtx.effect(() => createWorkspaceSwitcher({
           workspaces: child.workspaces,
           sessions: child.sessions,
           uiWorkspace: child.uiWorkspace,
@@ -480,11 +477,7 @@ export async function apply(ctx) {
             .catch?.(() => {})
         },
       ), 'chat-toolbox: ui options tracker')
-      child.effect(() => () => {
-        for (const dispose of barDisposers.splice(0)) {
-          try { dispose() } catch { /* ignore dispose errors */ }
-        }
-      }, 'chat-toolbox: activity bar disposal')
+      child.effect(() => unmountBar, 'chat-toolbox: activity bar disposal')
 
       const controller = createRecallController({
         remote: {
@@ -539,11 +532,11 @@ export async function apply(ctx) {
             // An equal value still counts as the answer that makes the state ready.
             if (live.ready !== false && stored.enabled === live.enabled && stored.mode === live.mode && stored.target === live.target) return
             setChatZhLive({
-            ready: true,
-            enabled: stored.enabled,
-            mode: stored.mode,
-            target: normalizeChatZhTarget(stored.target) ?? 'zh-CN',
-          })
+              ready: true,
+              enabled: stored.enabled,
+              mode: stored.mode,
+              target: normalizeChatZhTarget(stored.target) ?? 'zh-CN',
+            })
           }
           let unsubscribe = () => {}
           try {
@@ -565,14 +558,21 @@ export async function apply(ctx) {
         // be unpinned into the account (avatar) menu. Optional: without the
         // shared context-menu service, right-click unpins directly.
         settingsCtx.inject(['contextMenus'], (menuCtx) => {
-          settingsCtx.effect(() => mountSidebarEntryDock({
-            form,
-            t: child.locale.bind(NS),
-            settingsT: child.locale.bind('settings'),
-            slots: child.slots,
-            active: () => activityBarEnabled,
-            contextMenus: menuCtx.contextMenus,
-          }), 'chat-toolbox: sidebar entry dock')
+          menuCtx.effect(() => {
+            const dispose = mountSidebarEntryDock({
+              form,
+              t: child.locale.bind(NS),
+              settingsT: child.locale.bind('settings'),
+              slots: child.slots,
+              active: () => activityBarEnabled,
+              contextMenus: menuCtx.contextMenus,
+            })
+            dock = dispose
+            return () => {
+              if (dock === dispose) dock = undefined
+              dispose()
+            }
+          }, 'chat-toolbox: sidebar entry dock')
         })
         try {
           registerRetentionSettings(child, form)

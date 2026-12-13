@@ -110,17 +110,26 @@ export function createChatZhRenderer(doc) {
       if (!node || typeof zh !== 'string' || zh === '') return
       const known = originals.get(node)
       const original = typeof source === 'string' ? source : known?.original
-      if (original !== undefined) originals.set(node, { original, applied: zh })
+      if (original !== undefined && (known?.original !== original || known?.applied !== zh)) {
+        originals.set(node, { original, applied: zh })
+      }
       const copy = shimmerCopyOf(node, original)
-      node.nodeValue = zh
-      copy?.setAttribute('data-shimmer-text', zh.trim())
+      if (node.nodeValue !== zh) node.nodeValue = zh
+      if (copy && copy.getAttribute('data-shimmer-text') !== zh.trim()) copy.setAttribute('data-shimmer-text', zh.trim())
     },
-    /**
-     * The host wrote over a translation of ours: nothing of ours is left in the
-     * node, so there is nothing left to restore either.
-     */
     forgetText(node) {
       originals.delete(node)
+    },
+    /** Only edits that still match our last write belong to the renderer. */
+    isApplied(node) {
+      const entry = originals.get(node)
+      return entry !== undefined && entry.applied === node.nodeValue
+    },
+    sourceText(node) {
+      const entry = originals.get(node)
+      if (entry && node.nodeValue === entry.applied) return entry.original
+      if (entry) originals.delete(node)
+      return node.nodeValue ?? ''
     },
     /** Text nodes whose value is currently a translation of ours. */
     rewritten() {
@@ -142,7 +151,7 @@ export function createChatZhRenderer(doc) {
     },
     /** Put every rewritten text node back. */
     restoreAllTexts() {
-      for (const node of [...originals.keys()]) this.restoreText(node)
+      for (const node of originals.keys()) this.restoreText(node)
     },
     lineCount() {
       return rowLines.size

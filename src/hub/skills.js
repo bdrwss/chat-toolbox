@@ -13,8 +13,9 @@
  */
 import { createHash } from 'node:crypto'
 import {
-  mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync,
+  closeSync, mkdirSync, openSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
+import { writeJson } from '../host/json-store.js'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -93,6 +94,23 @@ export function renderSkillMarkdown(skill) {
   return lines.join('\n')
 }
 
+/** Keep even very large previews bounded. Decode only complete UTF-8 characters. */
+function preview(path, limit) {
+  const fd = openSync(path, 'r')
+  try {
+    const bytes = Buffer.alloc(limit + 1)
+    let size = 0
+    while (size < bytes.length) {
+      const count = readSync(fd, bytes, { offset: size, length: bytes.length - size })
+      if (!count) break
+      size += count
+    }
+    const truncated = size > limit
+    const content = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, Math.min(size, limit)), { stream: truncated })
+    return { content, truncated }
+  } finally { closeSync(fd) }
+}
+
 function normalizeList(value) {
   if (Array.isArray(value?.skills)) return value.skills
   return Array.isArray(value) ? value : []
@@ -120,16 +138,17 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     try {
       raw = readFileSync(statePath(), 'utf8')
     } catch (error) {
-      if (error?.code === 'ENOENT') return { skills: {} }
-      if (!strict) return { skills: {}, warning: 'manifest-unreadable' }
+      if (error?.code === 'ENOENT') return { skills: Object.create(null) }
+      if (!strict) return { skills: Object.create(null), warning: 'manifest-unreadable' }
       throw skillError('skill-manifest-unreadable', `Cannot read ${MANIFEST_NAME}: ${message(error)}`)
     }
     try {
       const parsed = JSON.parse(raw)
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object')
-      const skills = {}
+      if (!parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)) throw new Error('missing skills map')
+      const skills = Object.create(null)
       let invalid = 0
-      for (const [name, record] of Object.entries(parsed.skills ?? {})) {
+      for (const [name, record] of Object.entries(parsed.skills)) {
         if (!NAME_PATTERN.test(name) || record === null || typeof record !== 'object'
           || typeof record.path !== 'string' || !isPathInside(rootPath(), record.path)) {
           invalid += 1
@@ -144,17 +163,11 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
       if (strict && invalid > 0) {
         throw skillError('skill-manifest-invalid', `${MANIFEST_NAME} contains ${invalid} invalid record(s)`)
       }
-      return { skills }
+      return invalid ? { skills, warning: 'manifest-invalid' } : { skills }
     } catch (error) {
-      if (!strict) return { skills: {}, warning: 'manifest-invalid' }
+      if (!strict) return { skills: Object.create(null), warning: 'manifest-invalid' }
       throw skillError('skill-manifest-invalid', `${MANIFEST_NAME} is malformed: ${message(error)}`)
     }
-  }
-
-  function writeManifest(skills) {
-    const file = statePath()
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify({ skills }, null, 2)}\n`, 'utf8')
   }
 
   /**
@@ -210,7 +223,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
   /** Read the description of a file this plugin wrote (generated JSON scalar). */
   function ownedDescription(path) {
     try {
-      const match = readFileSync(path, 'utf8').match(/^description:\s*(.+)$/m)
+      const match = preview(path, 8192).content.match(/^description:\s*(.+)$/m)
       if (match === null) return ''
       const raw = match[1].trim()
       if (raw.startsWith('"')) {
@@ -223,11 +236,13 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
   }
 
   async function overview(request = {}, signal) {
+    signal?.throwIfAborted()
     // Best effort: a read-only or uncreatable user root must not hide the
     // project, preset, and bundled skills that discovery can still read.
     try { ensureRoot() } catch { /* the provider reports the root as unreadable */ }
     const manifest = readManifest({ strict: false })
     const discovered = await discover({ ...request, signal })
+    signal?.throwIfAborted()
     const byName = new Map()
     for (const skill of discovered.skills) {
       if (typeof skill?.name !== 'string' || byName.has(skill.name)) continue
@@ -289,6 +304,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     try {
       ({ skill } = await locate(name, request, signal))
     } catch (error) {
+      if (signal?.aborted) throw error
       // A just-created skill may not be in the Host's cached catalog yet; the
       // ownership record still gives us the exact file to preview.
       const record = readManifest({ strict: false }).skills[name]
@@ -304,9 +320,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     if (typeof skill.path !== 'string') return { ...skill, content: undefined, truncated: false }
     const stat = statSync(skill.path)
     if (!stat.isFile()) throw skillError('skill-read-failed', 'The skill path is not a regular file')
-    const truncated = stat.size > LIMITS.readBytes
-    const content = readFileSync(skill.path, 'utf8').slice(0, LIMITS.readBytes)
-    return { ...skill, content, truncated }
+    return { ...skill, ...preview(skill.path, Math.min(LIMITS.readBytes, stat.size)) }
   }
 
   async function save(input) {
@@ -346,7 +360,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
         [skill.name]: { path: file, createdAt: new Date().toISOString(), sha256 },
       }
       try {
-        writeManifest(next)
+        writeJson(statePath(), { skills: next })
       } catch (error) {
         // Roll the new file back when its ownership record cannot be persisted;
         // otherwise the page could never delete what it just created.
@@ -395,7 +409,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     }
     const next = { ...manifest.skills }
     delete next[name]
-    writeManifest(next)
+    writeJson(statePath(), { skills: next })
     return { removed: true, directoryRemoved }
   }
 

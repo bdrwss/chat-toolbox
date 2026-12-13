@@ -1,14 +1,57 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile, unlink, access } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile, unlink, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FileSnapshotStore } from '../src/file-snapshots.js'
 
+async function scratch(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'mr-snap-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
 const exists = p => access(p).then(() => true, () => false)
 
-test('recall restores added, modified, created, and deleted files newest to oldest', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-snap-'))
+test('concurrent tools wait for the same original before either write proceeds', async () => {
+  let release
+  let reads = 0
+  const store = new FileSnapshotStore({ readFile() {
+    reads++
+    return new Promise(resolve => { release = resolve })
+  } })
+  store.setActiveMessage('s', 'm')
+  const first = store.capture('s', 'x')
+  let done = false
+  const second = store.capture('s', 'x').then(result => { done = true; return result })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(done, false)
+  release(Buffer.from('before'))
+  assert.deepEqual(await Promise.all([first, second]), [true, false])
+  assert.equal(reads, 1)
+  assert.equal(store.byMessage.get('m').files.get('x').toString(), 'before')
+})
+
+test('a failed pre-restore read leaves the original available for another recall', async () => {
+  let blocked = true
+  let value = Buffer.from('after')
+  const store = new FileSnapshotStore({
+    async readFile() { if (blocked) throw new Error('busy'); return value },
+    async mkdir() {}, async writeFile(_, content) { value = content },
+  })
+  store.setActiveMessage('s', 'm')
+  store.addOriginal('m', 'file', Buffer.from('before'))
+  const result = await store.restore(['m'], 'child')
+  assert.equal(result.failed.length, 1)
+  assert.equal(store.peekRedo('child'), undefined)
+  assert.equal(store.activeMessage.has('s'), false)
+  blocked = false
+  assert.deepEqual((await store.restore(['m'], 'child-2')).restored, ['file'])
+  assert.equal(value.toString(), 'before')
+})
+
+test('recall restores added, modified, created, and deleted files newest to oldest', async t => {
+  const dir = await scratch(t)
   const edited = join(dir, 'a.js')
   const created = join(dir, 'new', 'b.js')
   const removed = join(dir, 'c.js')
@@ -23,9 +66,9 @@ test('recall restores added, modified, created, and deleted files newest to olde
   // Message u2: modify again + create a file
   store.setActiveMessage('s', 'u2')
   await store.capture('s', edited); await writeFile(edited, 'changed\n')
-  await store.capture('s', created); await writeFile(created, 'new\n').catch(async () => {
-    const { mkdir } = await import('node:fs/promises'); await mkdir(join(dir, 'new')); await writeFile(created, 'new\n')
-  })
+  await store.capture('s', created)
+  await mkdir(join(dir, 'new'))
+  await writeFile(created, 'new\n')
 
   const result = await store.restore(['u1', 'u2'])
   assert.deepEqual(result.failed, [])
@@ -40,8 +83,8 @@ test('recall restores added, modified, created, and deleted files newest to olde
   assert.equal(await readFile(created, 'utf8'), 'new\n')
 })
 
-test('recalling only the later message keeps earlier message changes', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-snap-'))
+test('recalling only the later message keeps earlier message changes', async t => {
+  const dir = await scratch(t)
   const f = join(dir, 'x.txt')
   await writeFile(f, 'v0')
   const store = new FileSnapshotStore()
@@ -51,76 +94,181 @@ test('recalling only the later message keeps earlier message changes', async () 
   assert.equal(await readFile(f, 'utf8'), 'v1')
 })
 
-test('persists snapshots and redo across store instances', async () => {
-  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const assertMod = (await import('node:assert/strict')).default
-  const dir = await mkdtemp(join(tmpdir(), 'mr-persist-'))
-  try {
-    const statePath = join(dir, 'state', 'snap.json')
-    const file = join(dir, 'f.txt')
-    const created = join(dir, 'new.txt')
-    await writeFile(file, 'orig')
-    let store = new FileSnapshotStore(undefined, { statePath })
-    store.setActiveMessage('s1', 'm1')
-    await store.capture('s1', file)
-    await store.capture('s1', created)
-    await writeFile(file, 'changed')
-    await writeFile(created, 'x')
-    // Simulate plugin reload.
-    store = new FileSnapshotStore(undefined, { statePath })
-    const result = await store.restore(['m1'])
-    assertMod.equal(await readFile(file, 'utf8'), 'orig')
-    await assertMod.rejects(readFile(created))
-    await store.setRedo('s2', result.redo)
-    store = new FileSnapshotStore(undefined, { statePath })
-    const redo = await store.takeRedo('s2')
-    assertMod.ok(redo)
-    await store.reapply(redo)
-    assertMod.equal(await readFile(file, 'utf8'), 'changed')
-    assertMod.equal(await readFile(created, 'utf8'), 'x')
-    store = new FileSnapshotStore(undefined, { statePath })
-    assertMod.equal(await store.takeRedo('s2'), undefined)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+test('persists snapshots and redo across store instances', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'state', 'snap.json')
+  const file = join(dir, 'f.txt')
+  const created = join(dir, 'new.txt')
+  await writeFile(file, 'orig')
+  let store = new FileSnapshotStore(undefined, { statePath })
+  store.setActiveMessage('s1', 'm1')
+  await store.capture('s1', file)
+  await store.capture('s1', created)
+  await writeFile(file, 'changed')
+  await writeFile(created, 'x')
+  // Simulate plugin reload.
+  store = new FileSnapshotStore(undefined, { statePath })
+  const result = await store.restore(['m1'])
+  assert.equal(await readFile(file, 'utf8'), 'orig')
+  await assert.rejects(readFile(created))
+  await store.setRedo('s2', result.redo)
+  store = new FileSnapshotStore(undefined, { statePath })
+  const redo = await store.takeRedo('s2')
+  assert.ok(redo)
+  await store.reapply(redo)
+  assert.equal(await readFile(file, 'utf8'), 'changed')
+  assert.equal(await readFile(created, 'utf8'), 'x')
+  store = new FileSnapshotStore(undefined, { statePath })
+  assert.equal(await store.takeRedo('s2'), undefined)
+})
+
+test('a damaged current state stays intact even when a legacy file is present', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'current.json')
+  const legacyStatePath = join(dir, 'legacy.json')
+  await writeFile(legacyStatePath, '{"byMessage":{"old":{"order":1,"files":{}}}}')
+  for (const text of ['{', '{"byMessage":null}']) {
+    await writeFile(statePath, text)
+    const errors = []
+    const store = new FileSnapshotStore(undefined, { statePath, legacyStatePath, onError: error => errors.push(error) })
+    store.setActiveMessage('s', 'new')
+    await store.saving
+    assert.deepEqual([...store.byMessage.keys()], ['new'])
+    assert.equal(errors.length, 1)
+    assert.equal(await readFile(statePath, 'utf8'), text)
   }
 })
 
-test('reads the pre-rename state file once and saves it under the new path', async () => {
-  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const assertMod = (await import('node:assert/strict')).default
-  const dir = await mkdtemp(join(tmpdir(), 'mr-migrate-'))
-  try {
-    const legacyPath = join(dir, 'message-recall-pro', 'file-snapshots.json')
-    const statePath = join(dir, 'chat-toolbox', 'file-snapshots.json')
-    const file = join(dir, 'f.txt')
-    await writeFile(file, 'orig')
-    // Persist state under the legacy path, e.g. what the plugin wrote before the rename.
-    const seed = new FileSnapshotStore(undefined, { statePath: legacyPath })
-    seed.setActiveMessage('s1', 'm1')
-    await seed.capture('s1', file)
-    await writeFile(file, 'changed')
-
-    const migrated = new FileSnapshotStore(undefined, { statePath, legacyStatePath: legacyPath })
-    await migrated.save()
-    assertMod.equal(await exists(statePath), true, 'migrated state should be written under the new path')
-
-    // A store that knows nothing about the legacy file must read the migrated state.
-    const fromNew = new FileSnapshotStore(undefined, { statePath })
-    assertMod.deepEqual([...fromNew.byMessage.keys()], ['m1'])
-    const restored = await fromNew.restore(['m1'])
-    assertMod.deepEqual(restored.failed, [])
-    assertMod.equal(await readFile(file, 'utf8'), 'orig', 'legacy snapshots should still restore files')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+test('damaged file bytes and unknown formats never replace a workspace file or the saved state', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'state.json')
+  const path = join(dir, 'keep.txt')
+  await writeFile(path, 'keep')
+  const broken = { files: { [path]: '!!!' } }
+  for (const data of [
+    { byMessage: { old: broken } },
+    { byMessage: {}, redo: { undo: broken } },
+    { version: 3, byMessage: { old: { files: { [path]: null } } } },
+  ]) {
+    const text = JSON.stringify(data)
+    await writeFile(statePath, text)
+    const store = new FileSnapshotStore(undefined, { statePath, persist: false })
+    store.setActiveMessage('s', 'new')
+    store.configure({ persist: true })
+    await store.restore(['old'])
+    await store.restoreRedo('undo')
+    await store.close()
+    assert.equal(await readFile(path, 'utf8'), 'keep')
+    assert.equal(await readFile(statePath, 'utf8'), text)
+    assert.deepEqual([...store.byMessage.keys()], ['new'])
   }
 })
 
-test('addCreated marks created files for deletion and undo puts them back', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-created-'))
+test('late persistence preserves redo order and refuses to overwrite an unreadable state', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'state.json')
+  await writeFile(statePath, '{')
+  const damaged = new FileSnapshotStore(undefined, { statePath, persist: false })
+  damaged.configure({ persist: true })
+  await damaged.close()
+  assert.equal(await readFile(statePath, 'utf8'), '{')
+
+  await writeFile(statePath, JSON.stringify({ counter: 15, byMessage: { old: { order: 4, files: {} } } }))
+  const store = new FileSnapshotStore(undefined, { statePath, persist: false })
+  const file = join(dir, 'file.txt')
+  store.setActiveMessage('s', 'first')
+  await store.capture('s', file)
+  await writeFile(file, 'new')
+  await store.restore(['first'], 'child')
+  store.setActiveMessage('s', 'last')
+  store.configure({ persist: true })
+  assert.deepEqual(await store.restoreRedo('child'), [])
+  assert.equal(await readFile(file, 'utf8'), 'new')
+  assert.deepEqual(['old', 'first', 'last'].map(id => store.byMessage.get(id).order), [4, 16, 17])
+})
+
+test('recall before enabling persistence releases the earlier disk claim for the same session', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'state.json')
+  await writeFile(statePath, JSON.stringify({ activeMessage: { s: 'old' }, byMessage: { old: {} } }))
+  const store = new FileSnapshotStore(undefined, { statePath, persist: false })
+  store.setActiveMessage('s', 'recent')
+  await store.restore(['recent'], 'child')
+  store.configure({ persist: true })
+  await store.close()
+  const saved = JSON.parse(await readFile(statePath, 'utf8'))
+  assert.deepEqual(saved.activeMessage, {})
+  assert.deepEqual(Object.keys(saved.byMessage), ['old'])
+})
+
+test('a resumed message keeps the earliest file bytes when persistence turns on mid-capture', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'state.json')
+  const files = { finished: 'QQ==', pending: 'Qg==', disk: null }
+  await writeFile(statePath, JSON.stringify({ byMessage: { resumed: { order: 1, files } } }))
+  const io = { ...await import('node:fs/promises'), async readFile() { return Buffer.from('later') } }
+  const store = new FileSnapshotStore(io, { statePath, persist: false })
+  store.setActiveMessage('s', 'resumed')
+  await store.capture('s', 'finished')
+  await store.capture('s', 'recent')
+  const pending = store.capture('s', 'pending')
+  store.configure({ persist: true })
+  await pending
+  await store.close()
+  const saved = JSON.parse(await readFile(statePath, 'utf8')).byMessage.resumed
+  assert.deepEqual(saved.files, { ...files, recent: Buffer.from('later').toString('base64') })
+})
+
+test('closing waits for the original read already promised to a file tool', async () => {
+  let release
+  let last
+  const store = new FileSnapshotStore({
+    readFile: () => new Promise(resolve => { release = resolve }),
+    async mkdir() {}, async rename() {}, async writeFile(_, data) { last = JSON.parse(data) },
+  })
+  store.statePath = 'fixture-only'
+  store.setActiveMessage('s', 'm')
+  const capture = store.capture('s', 'file')
+  const close = store.close()
+  await new Promise(resolve => setImmediate(resolve))
+  release(Buffer.from('original'))
+  await Promise.all([close, capture])
+  assert.equal(last.byMessage.m.files.file, Buffer.from('original').toString('base64'))
+  assert.equal(await store.capture('s', 'late'), false)
+})
+
+test('reads the pre-rename state file once and saves it under the new path', async t => {
+  const dir = await scratch(t)
+  const legacyPath = join(dir, 'message-recall-pro', 'file-snapshots.json')
+  const statePath = join(dir, 'chat-toolbox', 'file-snapshots.json')
+  const file = join(dir, 'f.txt')
+  await writeFile(file, 'orig')
+  // Persist state under the legacy path, e.g. what the plugin wrote before the rename.
+  const seed = new FileSnapshotStore(undefined, { statePath: legacyPath })
+  seed.setActiveMessage('s1', 'm1')
+  await seed.capture('s1', file)
+  await writeFile(file, 'changed')
+
+  const deferred = new FileSnapshotStore(undefined, { statePath: join(dir, 'late.json'), legacyStatePath: legacyPath, persist: false })
+  assert.equal(deferred.byMessage.size, 0)
+  deferred.configure({ persist: true })
+  await deferred.close()
+  assert.equal(deferred.byMessage.get('m1')?.files.get(file)?.toString(), 'orig')
+
+  const migrated = new FileSnapshotStore(undefined, { statePath, legacyStatePath: legacyPath })
+  await migrated.save()
+  assert.equal(await exists(statePath), true, 'migrated state should be written under the new path')
+
+  // A store that knows nothing about the legacy file must read the migrated state.
+  const fromNew = new FileSnapshotStore(undefined, { statePath })
+  assert.deepEqual([...fromNew.byMessage.keys()], ['m1'])
+  const restored = await fromNew.restore(['m1'])
+  assert.deepEqual(restored.failed, [])
+  assert.equal(await readFile(file, 'utf8'), 'orig', 'legacy snapshots should still restore files')
+})
+
+test('addCreated marks created files for deletion and undo puts them back', async t => {
+  const dir = await scratch(t)
   const created = join(dir, 'shot.png')
   await writeFile(created, 'bytes')
   const store = new FileSnapshotStore()
@@ -139,8 +287,8 @@ test('addCreated marks created files for deletion and undo puts them back', asyn
   assert.equal(await readFile(created, 'utf8'), 'bytes')
 })
 
-test('addOriginal writes a pre-image captured outside the file tools', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-original-'))
+test('addOriginal writes a pre-image captured outside the file tools', async t => {
+  const dir = await scratch(t)
   const file = join(dir, 'edited.txt')
   await writeFile(file, 'after')
   const store = new FileSnapshotStore()
@@ -152,8 +300,8 @@ test('addOriginal writes a pre-image captured outside the file tools', async () 
   assert.equal(await readFile(file, 'utf8'), 'before')
 })
 
-test('addOriginal can recreate a file deleted outside the file tools', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'mr-original-del-'))
+test('addOriginal can recreate a file deleted outside the file tools', async t => {
+  const dir = await scratch(t)
   const file = join(dir, 'gone.txt')
   const store = new FileSnapshotStore()
   store.setActiveMessage('s', 'm1')
@@ -162,26 +310,19 @@ test('addOriginal can recreate a file deleted outside the file tools', async () 
   assert.equal(await readFile(file, 'utf8'), 'keep')
 })
 
-test('baseline pre-images added by addOriginal stay memory-only when persisting', async () => {
-  const { mkdtemp, readFile, rm } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const dir = await mkdtemp(join(tmpdir(), 'mr-memoryonly-'))
-  try {
-    const statePath = join(dir, 'snap.json')
-    const store = new FileSnapshotStore(undefined, { statePath })
-    store.setActiveMessage('s1', 'm1')
-    await store.capture('s1', join(dir, 'tool-captured.txt')).catch(() => {})
-    store.addOriginal('m1', join(dir, 'preimage.txt'), Buffer.from('SECRET_PREIMAGE'))
-    await store.save()
-    const onDisk = await readFile(statePath, 'utf8')
-    assert.equal(onDisk.includes('SECRET_PREIMAGE'), false, 'content pre-image bytes must never be persisted')
-    assert.equal(onDisk.includes(Buffer.from('SECRET_PREIMAGE').toString('base64')), false)
-    const memPaths = [...store.byMessage.get('m1').files.keys()]
-    assert.equal(memPaths.filter(p => p.endsWith('preimage.txt')).length, 1, 'the pre-image is still usable in memory')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+test('baseline pre-images added by addOriginal stay memory-only when persisting', async t => {
+  const dir = await scratch(t)
+  const statePath = join(dir, 'snap.json')
+  const store = new FileSnapshotStore(undefined, { statePath })
+  store.setActiveMessage('s1', 'm1')
+  assert.equal(await store.capture('s1', join(dir, 'tool-captured.txt')), true)
+  store.addOriginal('m1', join(dir, 'preimage.txt'), Buffer.from('SECRET_PREIMAGE'))
+  await store.save()
+  const onDisk = await readFile(statePath, 'utf8')
+  assert.equal(onDisk.includes('SECRET_PREIMAGE'), false, 'content pre-image bytes must never be persisted')
+  assert.equal(onDisk.includes(Buffer.from('SECRET_PREIMAGE').toString('base64')), false)
+  const memPaths = [...store.byMessage.get('m1').files.keys()]
+  assert.equal(memPaths.filter(p => p.endsWith('preimage.txt')).length, 1, 'the pre-image is still usable in memory')
 })
 
 test('peekRedo keeps the entry until clearRedo, so a failed reapply can be retried', async () => {
@@ -193,13 +334,13 @@ test('peekRedo keeps the entry until clearRedo, so a failed reapply can be retri
   assert.equal(store.peekRedo('s1'), undefined)
 })
 
-test('prunes oldest message snapshots and redo entries beyond limits', async () => {  const assertMod = (await import('node:assert/strict')).default
+test('prunes oldest message snapshots and redo entries beyond limits', async () => {
   const store = new FileSnapshotStore(undefined, { maxMessages: 2, maxRedo: 1 })
   store.setActiveMessage('s1', 'm1')
   store.setActiveMessage('s1', 'm2')
   store.setActiveMessage('s1', 'm3')
-  assertMod.deepEqual([...store.byMessage.keys()], ['m2', 'm3'])
+  assert.deepEqual([...store.byMessage.keys()], ['m2', 'm3'])
   await store.setRedo('a', new Map([['x', null]]))
   await store.setRedo('b', new Map([['y', null]]))
-  assertMod.deepEqual([...store.redoBySession.keys()], ['b'])
+  assert.deepEqual([...store.redoBySession.keys()], ['b'])
 })

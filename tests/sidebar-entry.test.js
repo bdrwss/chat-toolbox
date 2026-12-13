@@ -568,6 +568,28 @@ test('status buttons dock as icon-only nav buttons and are never pinnable', () =
   }
 })
 
+test('streaming chat leaves the footer alone and a status-only change needs one scan', async () => {
+  const dom = installDocument({ statusLabels: ['新版本'] })
+  const { form } = createForm()
+  const dispose = mountSidebarEntryDock({ form, t: createTranslator() })
+  const original = dom.body.querySelectorAll.bind(dom.body)
+  const scans = []
+  dom.body.querySelectorAll = selector => { scans.push(selector); return original(selector) }
+  try {
+    const target = dom.body.appendChild(new FakeElement('article'))
+    dom.observers[0].callback([{ target, addedNodes: [new FakeElement('span')] }])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.deepEqual(scans, [])
+    const [source] = dom.status
+    source.setAttribute('aria-label', '更新已就绪')
+    dom.observers[0].callback([{ target: source, type: 'attributes', attributeName: 'aria-label' }])
+    await new Promise(resolve => setTimeout(resolve, 180))
+    assert.equal(scans.length, 2, 'one query per slot')
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), true, 'a generic update clone still owns its source')
+    assert.equal(dom.dockHost().querySelector('button').getAttribute('aria-label'), '更新已就绪')
+  } finally { dispose(); dom.restore() }
+})
+
 test('generic status icons follow a changing label and leave with the button', async () => {
   const dom = installDocument({ statusLabels: ['连接异常'] })
   try {
@@ -757,9 +779,8 @@ test('disabling the activity bar suspends every dock marker and restores on re-e
     const [source] = dom.status
     assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), true)
     enabled = false
-    dom.observers[0].callback([])
-    await new Promise(resolve => setTimeout(resolve, 180))
-    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), false, 'the host pill is visible again')
+    dispose.refresh()
+    assert.equal(source.hasAttribute(STATUS_DOCK_ATTR), false, 'the host pill is visible again without waiting for a DOM mutation')
     assert.equal(dom.dockHost()?.querySelectorAll(`button[${STATUS_DOCK_ATTR}]`).length ?? 0, 0)
     assert.equal(dom.html.style.props[DOCK_COUNT_VAR], undefined)
     enabled = true
@@ -866,7 +887,8 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES pins the footer lane above the avatar with ico
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] > \.dshRemoteSidebarEntry,[\s\S]*?\.dshRemoteSidebarEntry\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*margin:\s*0;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] button > span:not\(:first-child\),[\s\S]*?\.dshRemoteSidebarLabel,[\s\S]*?\.dshRemoteExitLink\s*\{\s*display:\s*none;/s)
   assert.match(css, /inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
-  assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*?display:\s*flex;\s*\}/s)
+  assert.match(css, /\[data-sidebar-collapsed='true'\][^{}]* > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
+    'the collapsed settings footer restores a vertical flex stack')
 })
 
 test('SIDEBAR_ACTIVITY_BAR_STYLES hides the status pill and paints an icon-only nav button', () => {

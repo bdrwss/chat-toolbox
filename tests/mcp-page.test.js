@@ -17,7 +17,7 @@ function createTranslator(dict) {
 
 /** Concatenated text of one rendered node, instances included. */
 function textOfNode(node) {
-  if (node === null || node === undefined) return ''
+  if (node === null || node === undefined || node.type === 'style') return ''
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(textOfNode).join(' ')
   if (Array.isArray(node.children)) return textOfNode(node.children)
@@ -199,6 +199,39 @@ test('an inactive embedded page neither reads nor polls until it becomes active'
   } finally {
     await act(async () => { tree.unmount() })
   }
+})
+
+test('a delayed overview cannot replace a newer status or the next tab visit', async t => {
+  let resolveOverview
+  const remote = createRemote({
+    overview: () => new Promise(resolve => { resolveOverview = resolve }),
+    statuses: { servers: [{ name: 'github', status: { state: 'connected', toolCount: 17 } }] },
+  })
+  const tree = await mount(remote)
+  t.after(() => act(async () => { tree.unmount() }))
+  const visit = active => act(async () => {
+    tree.update(h(McpSettingsPage, { remote, active, t: createTranslator(mcpSettingsZh) }))
+  })
+  const stale = resolveOverview
+  await visit(false)
+  await visit(true)
+  await act(async () => { resolveOverview(envelope(serverOverview())) })
+  assert.match(pageText(tree), /已连接 · 17 个工具/)
+  await act(async () => { stale(envelope(serverOverview({ servers: [] }))) })
+  assert.match(pageText(tree), /github/)
+})
+
+test('an older status response cannot override a restart refresh', async t => {
+  let finish
+  const remote = createRemote({ overview: serverOverview() })
+  remote.mcpStatuses = () => new Promise(resolve => { finish = resolve })
+  const tree = await mount(remote)
+  t.after(() => act(async () => { tree.unmount() }))
+  const old = finish
+  await act(async () => { buttonByText(tree, '重启').props.onClick() })
+  await act(async () => { finish(envelope({ servers: [{ name: 'firecrawl', status: { state: 'connected', toolCount: 18 } }] })) })
+  await act(async () => { old(envelope({ servers: [] })) })
+  assert.match(pageText(tree), /已连接 · 18 个工具/)
 })
 
 test('a Gateway-style arity check accepts the no-argument calls', async () => {
@@ -431,6 +464,39 @@ test('the editor switches to HTTP fields and shows a host failure', async () => 
   } finally {
     await act(async () => { tree.unmount() })
   }
+})
+
+test('hidden transport fields cannot block submission and are kept when switching back', async t => {
+  const remote = createRemote({ overview: serverOverview({ servers: [] }) })
+  const tree = await mount(remote)
+  t.after(() => act(async () => { tree.unmount() }))
+  await act(async () => { buttonByText(tree, '添加服务').props.onClick() })
+  const select = transport => act(async () => { inputById(tree, `dsh-mcp-transport-${transport}`).props.onChange() })
+  await act(async () => { textareaById(tree, 'dsh-mcp-env').props.onChange({ target: { value: 'in progress' } }) })
+  await select('http')
+  await act(async () => { inputById(tree, 'dsh-mcp-url').props.onChange({ target: { value: 'https://mcp.example.com/mcp' } }) })
+  await select('stdio')
+  assert.equal(textareaById(tree, 'dsh-mcp-env').props.value, 'in progress')
+  await select('http')
+  await act(async () => { tree.root.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} }) })
+  const draft = remote.calls.find(call => call.op === 'save')?.request.draft
+  assert.equal(draft?.url, 'https://mcp.example.com/mcp')
+  assert.ok(!('env' in draft))
+})
+
+test('server names label their switches and duplicate clicks share one update', async t => {
+  const server = { ...serverOverview().servers[0], name: 'constructor' }
+  const remote = createRemote({ overview: serverOverview({ servers: [server] }) })
+  const tree = await mount(remote)
+  t.after(() => act(async () => { tree.unmount() }))
+  const toggle = inputById(tree, 'dsh-mcp-enabled-constructor')
+  assert.equal(toggle.props.disabled, false)
+  assert.equal(tree.root.find(node => node.props.id === toggle.props['aria-labelledby']).children[0], 'constructor')
+  await act(async () => {
+    toggle.props.onChange({ target: { checked: false } })
+    toggle.props.onChange({ target: { checked: false } })
+  })
+  assert.equal(remote.calls.filter(call => call.op === 'save').length, 1)
 })
 
 test('the enabled switch saves the same entry with the new intent', async () => {

@@ -1,6 +1,7 @@
 import {
   BUILTIN_RULES, DEFAULT_PROFILE_ID, findBuiltinRule, modelRouteValue, parseModelRouteValue,
 } from '../../profiles.js'
+import { profileAllocator } from './profile-allocation.js'
 
 export { modelRouteValue, parseModelRouteValue }
 
@@ -72,23 +73,15 @@ export function routeLabel(route) {
 }
 
 export function nextProfileId(profiles) {
-  let index = 1
-  while (profiles.some(profile => profile.id === `custom-${index}`)) index += 1
-  return `custom-${index}`
+  return profileAllocator(profiles).id()
 }
 
 export function uniqueProfileName(profiles, base) {
-  const name = base.trim()
-  if (!profiles.some(profile => profile.name === name)) return name
-  let index = 2
-  while (profiles.some(profile => profile.name === `${name} ${index}`)) index += 1
-  return `${name} ${index}`
+  return profileAllocator(profiles).name(base.trim())
 }
 
 export function nextProfileName(profiles, t) {
-  let index = 1
-  while (profiles.some(profile => profile.name === `${t('customProfileName')} ${index}`)) index += 1
-  return `${t('customProfileName')} ${index}`
+  return profileAllocator(profiles).name(t('customProfileName'), true)
 }
 
 export function temperatureValue(draft) {

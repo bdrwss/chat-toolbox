@@ -4,6 +4,7 @@ import {
   buildProtocolInstructions, buildSystemPrompt, buildUserInstruction, createCustomProfile, DEFAULT_CUSTOM_TEMPERATURE,
   modelRouteValue, parseModelRouteValue, SYSTEM_PROMPT,
 } from '../../src/enhancer/profiles.js'
+import { mergeImportedProfiles, parseProfilesFile, serializeProfiles } from '../../src/enhancer/client/settings/transfer.js'
 import {
   createSettingsNavigation, openPromptConfiguration, openSettingsSection, SETTINGS_SECTION_ID,
 } from '../../src/enhancer/settings-navigation.js'
@@ -21,6 +22,34 @@ test('new custom profiles start complete and independent of the default profile'
   })
   assert.notEqual(profile.prompt, undefined)
   assert.throws(() => createCustomProfile([], [], 'custom-2', '自定义档 2'), /No enhancement model/)
+})
+
+test('batch imports fill id and name gaps in order, including names allocated earlier in the batch', () => {
+  const existing = [{ id: 'custom-1', name: 'Review' }, { id: 'custom-3', name: 'Review 3' }]
+  const incoming = ['Review', 'Review 2', 'Review', 'Review 5', 'Review'].map(name => ({ name }))
+  const { profiles, added } = mergeImportedProfiles(existing, incoming)
+  assert.deepEqual(added, [
+    { id: 'custom-2', name: 'Review 2' },
+    { id: 'custom-4', name: 'Review 2 2' },
+    { id: 'custom-5', name: 'Review 4' },
+    { id: 'custom-6', name: 'Review 5' },
+    { id: 'custom-7', name: 'Review 6' },
+  ])
+  assert.deepEqual(profiles, [...existing, ...added])
+  assert.deepEqual(incoming[0], { name: 'Review' })
+})
+
+test('maximum-length duplicate profile names can be exported and imported again', () => {
+  const name = '🚀'.repeat(60)
+  const profile = { name, provider: 'p', model: 'm', temperature: 0.7, reasoningEffort: '', prompt: 'Review' }
+  const { added } = mergeImportedProfiles([], Array(12).fill(profile))
+  assert.equal(added[0].name, name)
+  assert.equal(added[1].name, `${'🚀'.repeat(59)} 2`)
+  assert.equal(added[9].name, `${'🚀'.repeat(58)} 10`)
+  assert.equal(new Set(added.map(item => item.name)).size, added.length)
+  const parsed = parseProfilesFile(serializeProfiles(added))
+  assert.equal(parsed.ok, true)
+  assert.deepEqual(parsed.profiles.map(item => item.name), added.map(item => item.name))
 })
 
 test('model route values round-trip arbitrary provider and model names', () => {

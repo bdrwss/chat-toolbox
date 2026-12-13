@@ -1,6 +1,5 @@
 import React from 'react'
 import { ChevronDownIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, PromptLogoIcon, TrashIcon, UploadIcon } from '../icons.js'
-import { Styles } from '../styles.js'
 import {
   ContextToggle, CustomEditor, DefaultEditor, DocumentLimitSelect, Notice,
   ProfilePreviewPanel, ProfileSummaryCard,
@@ -288,7 +287,5 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
         notice !== undefined ? h(Notice, { kind: 'ok' }, notice.text) : null) : null,
       h(ChangelogPanel, { changelog, t }))
 
-  return h('div', { className: 'dsh-pe-settings-page', 'aria-busy': busy },
-    h(Styles),
-    body)
+  return h('div', { className: 'dsh-pe-settings-page', 'aria-busy': busy }, body)
 }

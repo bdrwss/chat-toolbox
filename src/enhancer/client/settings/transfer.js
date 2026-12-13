@@ -10,13 +10,12 @@
  * add profiles and can never overwrite or shadow an existing one.
  */
 
-import { nextProfileId } from './helpers.js'
+import { MAX_NAME_LENGTH, profileAllocator } from './profile-allocation.js'
 
 export const TRANSFER_FORMAT = 'promptcraft-profiles'
 export const TRANSFER_VERSION = 1
 export const MAX_IMPORT_PROFILES = 100
 export const MAX_IMPORT_BYTES = 256 * 1024
-const MAX_NAME_LENGTH = 120
 const MAX_PROMPT_LENGTH = 65536
 
 const IMPORT_ERROR_KEYS = {
@@ -114,26 +113,16 @@ export function parseProfilesFile(text) {
   return { ok: true, profiles }
 }
 
-function uniqueName(profiles, base) {
-  if (!profiles.some(profile => profile.name === base)) return base
-  let index = 2
-  while (profiles.some(profile => profile.name === `${base} ${index}`)) index += 1
-  return `${base} ${index}`
-}
-
 /**
  * Append imported profiles to the existing list with fresh ids and unique names.
  * @returns `{ profiles, added }` where `profiles` is the complete next list.
  */
 export function mergeImportedProfiles(existing, incoming) {
   const profiles = [...existing]
+  const allocator = profileAllocator(profiles)
   const added = []
   for (const profile of incoming) {
-    const created = {
-      ...profile,
-      id: nextProfileId(profiles),
-      name: uniqueName(profiles, profile.name),
-    }
+    const created = { ...profile, id: allocator.id(), name: allocator.name(profile.name) }
     profiles.push(created)
     added.push(created)
   }

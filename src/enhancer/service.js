@@ -68,9 +68,9 @@ export class PromptEnhancerService extends TypertRemoteService {
 
   /** Keep an in-flight request reachable so unloading can abort and drain it. */
   track(work) {
-    const settled = work.then(() => undefined, () => undefined)
-    this.pending.add(settled)
-    void settled.then(() => { this.pending.delete(settled) })
+    this.pending.add(work)
+    const remove = () => { this.pending.delete(work) }
+    void work.then(remove, remove)
     return work
   }
 
@@ -150,8 +150,7 @@ export class PromptEnhancerService extends TypertRemoteService {
     // One immutable profile snapshot owns every control and prompt in this call.
     const selection = readProfileConfig(this.config)
     if (selection.issues.length > 0) this.ctx.logger?.warn?.('prompt-enhancer: %s', selection.issues.join('; '))
-    const snapshot = { ...this.config, activeProfile: selection.activeProfile, profiles: selection.profiles }
-    const profile = resolveEnhancementProfile(snapshot, sessionId, routeForSession)
+    const profile = resolveEnhancementProfile(selection, sessionId, routeForSession)
     if (profile.kind === 'invalid') throw failure('unavailable', 'The selected enhancement profile no longer exists')
     return profile
   }
@@ -200,7 +199,7 @@ export class PromptEnhancerService extends TypertRemoteService {
     }
   }
 
-  async rewrite(payload, profile, sessionId, callerSignal, material) {
+  async rewrite(payload, profile, sessionId, callerSignal = this.lifetime.signal, material) {
     const route = profile.route
     let timedOut = false
     const timeout = new AbortController()
@@ -237,6 +236,7 @@ export class PromptEnhancerService extends TypertRemoteService {
         const reasoningEffort = model.reasoning?.efforts?.[0]?.id
         return reasoningEffort === undefined ? controls : { ...controls, reasoningEffort }
       })
+      signal.throwIfAborted()
       return await collectEnhancedText(call.stream({
         ...call.config,
         messages: [{
@@ -282,24 +282,11 @@ export class PromptEnhancerService extends TypertRemoteService {
       const instruction = buildUserInstruction(profile, modelPayload, {
         hasImages: assembled.images.length > 0,
       })
-      const resultNotes = () => {
-        if (expansions === 0) return assembled.notes
-        return {
-          ...(assembled.notes ?? emptyContextNotes()),
-          expanded: { retries: expansions, maxTokens: outputTokens },
-        }
-      }
+      // Both attempts can return the intent-first sentinel. It carries no markers
+      // and always means the composer should keep the original draft.
+      const validate = text => text.trim() === 'UNCHANGED' ? { ok: true } : validateEnhancedStructure(payload, text)
       let text = await invokeWithExpansion({ instruction, userText: JSON.stringify(modelPayload), images: assembled.images })
-      // The intent-first playbook asks for this sentinel on an already-clear
-      // draft. It is an outcome, not replacement text; never write "UNCHANGED"
-      // into the composer (and do not demand markers from a bare sentinel).
-      if (/^UNCHANGED$/u.test(text.trim())) {
-        return {
-          text: payload.prompt,
-          ...(resultNotes() === undefined ? {} : { notes: resultNotes() }),
-        }
-      }
-      const validation = validateEnhancedStructure(payload, text)
+      const validation = validate(text)
       if (!validation.ok) {
         this.ctx.logger?.warn?.('prompt-enhancer: output failed structure check (%s); attempting one repair pass', validation.reason)
         // A repair fixes the marker protocol, which only the draft describes.
@@ -309,16 +296,19 @@ export class PromptEnhancerService extends TypertRemoteService {
           userText: buildRepairPayload(repairPayload, text, validation),
           images: [],
         })
-        const retryValidation = validateEnhancedStructure(payload, text)
+        const retryValidation = validate(text)
         if (!retryValidation.ok) {
           this.ctx.logger?.warn?.('prompt-enhancer: output failed structure check after retry (%s)', retryValidation.reason)
           throw failure('structure-mismatch', 'The model did not preserve every command or reference')
         }
       }
       signal.throwIfAborted()
-      const notes = resultNotes()
+      const notes = expansions === 0 ? assembled.notes : {
+        ...(assembled.notes ?? emptyContextNotes()),
+        expanded: { retries: expansions, maxTokens: outputTokens },
+      }
       return {
-        text,
+        text: text.trim() === 'UNCHANGED' ? payload.prompt : text,
         ...(notes === undefined ? {} : { notes }),
       }
     } catch (error) {

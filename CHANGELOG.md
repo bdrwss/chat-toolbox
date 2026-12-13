@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Sidebar search indexes workspace labels and session titles once per refresh. PromptCraft reads recent history from the end and allocates names in one pass when importing profiles.
+- Snapshot and workspace stores combine pending saves, finish writes on unload, and preserve unreadable state files. Both services share the same Remote definitions for validation and documentation.
+- Contributors can run `npm run benchmark -- --browser` against the pinned original revision, `npm run test:e2e:workspace` in a temporary browser profile and `npm run test:e2e -- --timings` against a disposable DSH Web instance.
+
 ### Added
 
 - **Rule-button visibility switch.** PromptCraft can hide the rule-switch badge beside the composer enhance button and show it again. Hiding leaves the active rule, rule-picker shortcut, and enhance-button context menu unchanged; restoring the badge keeps its existing click-to-switch behavior.
@@ -9,6 +15,17 @@
 
 ### Fixed
 
+- Completed turns release their snapshot retention exemption. Concurrent running turns remain protected. Enabling persistence after starting in memory-only mode loads earlier records, including legacy snapshots, without reviving finished turns.
+- Resumed turns keep their first file originals and manifests. Unloading waits for pending file captures. Damaged snapshot encodings no longer restore partial bytes. A store with unreadable or unsupported state keeps the original document on disk. Host tests use a temporary home directory.
+- The connector editor validates the selected transport and preserves unfinished fields when switching back. A late refresh cannot replace a newer connection status or a later visit to the tab.
+- Recall waits for replacement creation before touching files. Repeated recall after Undo counts generated files correctly. An older original takes priority over later cleanup candidates, even if restoration fails. Retrying a partial Undo preserves later edits to files that already succeeded.
+- Pending recall follows the exact message if it enters the conversation during recall. Failed navigation leaves the visible session unarchived, and the composer preserves new input and reports missing attachments.
+- Workspace switching follows navigation again after landing in Ungrouped. Search results refresh after renames, row reuse and sidebar replacement. Opening the menu rotates its arrow again. The compact rail hides the account label and centres the avatar with or without a wrapper.
+- A late translation can no longer replace text after a language change. Slash-menu descriptions now track recycled rows, removed translations and edits to the original text.
+- PromptCraft shares one stylesheet across composers and settings. The rule badge and picker share the same profile list and subscription. Consecutive right-click rule changes work again, and an earlier change cannot close a reopened picker. Removing the form releases the `/rewrite` trigger.
+- Settings links handle immediate registration, failed actions and late timeouts. A failed settings poll after unload cannot remount UI. Status icons refresh on label changes without rescanning the footer for chat output.
+- PromptCraft respects UTF-8 context limits across session references and leaves a draft unchanged when a repair returns `UNCHANGED`. Duplicate names at the import length limit now leave room for the numeric suffix, so the exported profiles can be imported again.
+- Concurrent changes in the expert and connector editors no longer resurrect a removed entry.
 - The account launcher no longer leaks the wide-mode account label (`A.`) out of the 36px icon button. Multi-selector account rules now decorate every variant, so `aria-haspopup="menu"` actually gets the label-hiding rule; the launcher wrapper is pinned to a centred 36px box in both sidebar states. The avatar, menu click and portalled Settings popup stay intact.
 - Sidebar icon buttons now keep one 36px box, 18px glyph, primary ink and interaction treatment in expanded, collapsed and transition frames. The activity-bar rules override the host's wide 28px/secondary-ink and rail 36px/primary-ink split, freeze parent fades/slides during a discrete toggle, and preserve account centring, the default dialog settings trigger, open-menu and disabled states. Remote's secondary exit button stays hidden rather than being revived by the primary-button rule. Regression coverage includes a real-browser computed-style matrix and the existing footer-spacing test.
 - Update status changes now create or reveal the dock icon in the same synchronous notification that hides the native pill. Returning to idle restores the native update presentation and releases its reserved footer slot instead of leaving the source hidden.

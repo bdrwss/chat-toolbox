@@ -78,20 +78,28 @@ export function mergeChatZhDict(overrides) {
  * @returns {string | null}
  */
 export function lookupChatZh(text, dict) {
-  if (typeof text !== 'string') return null
-  const key = text.trim()
-  if (key === '') return null
+  return createChatZhLookup(dict)(text)
+}
+
+/** Build the case-insensitive fallback at most once per render pass. */
+export function createChatZhLookup(dict) {
   const entries = dict ?? CHAT_ZH_DEFAULTS
-  const direct = entries[key]
-  if (typeof direct === 'string' && direct !== '') return direct
-  const lower = key.toLowerCase()
-  if (lower !== key) {
-    const folded = entries[lower]
-    if (typeof folded === 'string' && folded !== '') return folded
+  let folded
+  return text => {
+    const key = typeof text === 'string' ? text.trim() : ''
+    if (!key) return null
+    const direct = entries[key]
+    if (typeof direct === 'string' && direct) return direct
+    const lower = key.toLowerCase()
+    const exactLower = entries[lower]
+    if (typeof exactLower === 'string' && exactLower) return exactLower
+    if (!folded) {
+      folded = new Map()
+      for (const [candidate, value] of Object.entries(entries)) {
+        const name = candidate.toLowerCase()
+        if (typeof value === 'string' && value && !folded.has(name)) folded.set(name, value)
+      }
+    }
+    return folded.get(lower) ?? null
   }
-  for (const [candidate, value] of Object.entries(entries)) {
-    if (typeof value !== 'string' || value === '') continue
-    if (candidate.toLowerCase() === lower) return value
-  }
-  return null
 }

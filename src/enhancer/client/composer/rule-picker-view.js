@@ -1,30 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { currentRuleSelection, pickerPosition, useRulePicker } from './rule-picker.js'
+import React, { useEffect, useRef, useState } from 'react'
+import { pickerPosition } from './rule-picker.js'
 
 const h = React.createElement
 
-/**
- * Keyboard-navigable rule menu. It is rendered by the composer surface even
- * when the draft is empty, so Ctrl+J keeps working independently of the ✦ button.
- */
-export function RulePicker({ controller, form, sessionId, t }) {
-  const state = useRulePicker(controller)
-  const value = form.getSnapshot?.().value
-  const { active, options } = useMemo(() => currentRuleSelection(value, t), [value, t])
-  const [highlight, setHighlight] = useState(0)
+/** The shortcut can open this menu even when the composer has no draft. */
+export function RulePicker({ controller, form, state, selection, t }) {
+  const { active, options } = selection
+  const selected = Math.max(0, options.indexOf(selection.current))
+  const [highlight, setHighlight] = useState(selected)
   const listRef = useRef(null)
   const rootRef = useRef(null)
-  const open = state.open && state.owner === sessionId
   const position = pickerPosition(state.anchor, globalThis.innerWidth ?? 1024)
 
-  useEffect(() => {
-    if (!open) return
-    const index = Math.max(0, options.findIndex(option => option.id === active))
-    setHighlight(index)
-  }, [open, active]) // options is derived from the live snapshot; reset only on open/selection.
+  useEffect(() => { setHighlight(selected) }, [active, selected, options.length])
 
   useEffect(() => {
-    if (!open) return undefined
     const onKeyDown = event => {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -69,15 +59,13 @@ export function RulePicker({ controller, form, sessionId, t }) {
       window.removeEventListener('resize', controller.close)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [open, options, highlight, state.busy, form, controller])
+  }, [options, highlight, state.busy, form, controller])
 
   useEffect(() => {
-    if (!open) return
     const node = listRef.current?.querySelectorAll?.('[role="option"]')?.[highlight]
     node?.scrollIntoView?.({ block: 'nearest' })
-  }, [highlight, open])
+  }, [highlight])
 
-  if (!open) return null
   const style = {
     position: 'fixed',
     zIndex: 10002,

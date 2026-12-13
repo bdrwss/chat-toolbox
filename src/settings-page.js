@@ -17,6 +17,7 @@ import {
   BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, readLive, RETENTION_DEFAULTS, RETENTION_LIMITS,
 } from './retention-settings.js'
 import { getSlashLive, setSlashLive } from './client/slash/live.js'
+import { findOpenSection } from './enhancer/settings-navigation.js'
 import {
   ChevronIcon, Notice, SETTINGS_STYLES, SettingsCard, SettingsRow, Switch, ToggleCell,
 } from './client/settings-ui.js'
@@ -63,7 +64,7 @@ export const settingsZh = {
   maxAgeDays: '最长保留天数',
   maxAgeDaysHint: '超过这个天数的快照和撤销数据会被清理（{min}–{max}，0 表示不按时间清理）。',
   pruneOnLimit: '超出上限时自动清理',
-  pruneOnLimitHint: '每开始一条新消息、每次撤回时检查并清理。',
+  pruneOnLimitHint: '在处理新消息、每轮结束和撤回时检查并清理，保留仍在处理的消息快照。',
   pruneOnStartup: '启动时清理',
   pruneOnStartupHint: '插件加载（含 DSH 启动、插件重载）时清理一次。',
   pruneIntervalMinutes: '定期清理间隔（分钟）',
@@ -113,7 +114,7 @@ export const settingsEn = {
   maxAgeDays: 'Maximum age (days)',
   maxAgeDaysHint: 'Snapshots and undo data older than this are removed ({min}–{max}; 0 disables age-based cleanup).',
   pruneOnLimit: 'Clean up when limits are exceeded',
-  pruneOnLimitHint: 'Checked whenever a new message starts and on every recall.',
+  pruneOnLimitHint: 'Check when a message starts, a turn ends or a recall saves undo data. Keep snapshots for active turns.',
   pruneOnStartup: 'Clean up on startup',
   pruneOnStartupHint: 'Runs once when the plugin loads, including DSH start and plugin reloads.',
   pruneIntervalMinutes: 'Periodic cleanup interval (minutes)',
@@ -445,18 +446,10 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
 
 /** Open a settings section through the shell's store action on the sidebar slot. */
 export function openSettingsSection(ctx, sectionId = SETTINGS_SECTION_ID) {
-  for (const entry of ctx.slots.entries?.('sidebar.settings') ?? []) {
-    for (const store of [entry?.store, entry?.options?.store]) {
-      if (!store) continue
-      const candidates = [store]
-      try { if (typeof store.create === 'function') candidates.unshift(store.create()) } catch {}
-      for (const instance of candidates) {
-        const action = instance?.actions?.openSection
-        if (typeof action === 'function') { action(sectionId); return true }
-      }
-    }
-  }
-  throw new Error('Settings navigation is unavailable')
+  const action = findOpenSection(ctx.slots.entries?.('sidebar.settings') ?? [])
+  if (!action) throw new Error('Settings navigation is unavailable')
+  action(sectionId)
+  return true
 }
 
 /** Register the General-settings row, the settings section, and its icon. */

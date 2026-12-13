@@ -84,12 +84,12 @@ export function skipReason(text) {
  */
 export function classifyChatText(text, dict) {
   if (lookupChatZh(text, dict) !== null) return 'dict'
-  if (skipReason(text) !== null) return 'skip'
-  const value = text.trim()
-  // Bare identifiers are never machine-translated: an unknown tool or context id
-  // stays verbatim instead of becoming a guessed Chinese phrase.
-  if (BARE_TOKEN.test(value)) return 'skip'
-  return 'translate'
+  return isChatProse(text) ? 'translate' : 'skip'
+}
+
+/** Apply the prose rules after a dictionary miss, without looking it up again. */
+export function isChatProse(text) {
+  return skipReason(text) === null && !BARE_TOKEN.test(text.trim())
 }
 
 /**

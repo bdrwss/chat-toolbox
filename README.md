@@ -55,7 +55,7 @@ Annotated layout sketch (not a live capture; source: [docs/usage.svg](docs/usage
 - **Enhance a prompt**: with text in the composer, click the sparkle button at its right. The rewritten draft replaces what you typed, the button turns into an undo icon, and right-clicking it opens **Configure prompt**.
 - **Undo** a recall from the overlay toast, until you send a new message. A prompt enhancement has its own inline undo on the sparkle button.
 - **Settings and workspace hub**: **Settings → Chat toolbox** owns the toolbox tools and retention limits (`maxMessages`, `maxRedo`, `maxAgeDays`, `pruneOnLimit`, `pruneOnStartup`, `pruneIntervalMinutes`, `persist`), and **Settings → PromptCraft** owns enhancement profiles and context controls. The left-navigation **Experts · Skills · Connectors** page manages agent presets, user skills, and MCP servers; its **Connectors** tab edits the profile's `mcp-manager` row. The two settings sections share the same plugin configuration.
-- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json` (snapshots + undo) and `workspace-baselines.json` (turn-start workspace manifests so created-file cleanup survives a restart; it stores paths and sizes, never file bytes — content pre-images for in-place restore stay in memory only); the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the state file. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
+- **Data location**: snapshots and undo state live outside the repository, at `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json` (snapshots + undo) and `workspace-baselines.json` (turn-start workspace manifests so created-file cleanup survives a restart; it stores paths and sizes, never file bytes — content pre-images for in-place restore stay in memory only); the optional dictionaries (`slash-zh.json`, `chat-zh.json`) sit beside it. Turning `persist` off deletes the snapshot and baseline state files. The conversation layer's diagnostics log, `translate-chat.log`, is written to the same folder only while the DSH process runs with the environment variable `DSH_CHAT_TOOLBOX_TRANSLATE_LOG=1`; it records metadata only (event names, counts, target language) — never conversation text or the user dictionary — and by default the file is not created.
 - **Upgrade**: from npm, click **Update** on the plugin's page (DSH says when a restart is needed); from Git or a tarball, install the newer revision or tarball the same way you installed the first one. The package name and loader id do not change, so it replaces the previous copy in place — never enable two copies at once.
 - **Uninstall**: remove the plugin from the plugin list. The data file stays behind until you delete it manually.
 - **Check the installed version**: the plugin's row in **Plugins** shows it, and `package.json` in the installed package directory is authoritative. What each version changed is in [CHANGELOG.md](CHANGELOG.md); when each release shipped, and the artifact it carried, is in [docs/RELEASES.md](docs/RELEASES.md).
@@ -81,7 +81,8 @@ The activity bar, the slash-menu descriptions, and the conversation layer each h
 - **Session header quick action**: Adds a **Recall last message** button to the right-aligned session header utilities.
 - **Seamless replacement**: Recalling a sent message cancels any active turn, truncates the session right before the target message (or creates a clean blank session when recalling the first message), preserves sidebar order, pin state, and model selection, switches seamlessly, and archives the original session.
 - **Safe composer backfill**: Automatically places the recalled message text back into the composer for quick editing. If the composer already contains an unsent draft, the draft is preserved and the toast offers a **Replace draft** button.
-- **File restore on recall**: Before an agent's file tool writes, edits, or deletes a file, the plugin snapshots the file's original content and attributes it to the running user message. Recalling restores every file changed by it and all later recalled messages; Undo puts the files back to their pre-recall state. Files **created** during a recalled message — including by shell commands, the design workbench (`use_icons` / `preview_page`), or scripts — are detected from a workspace baseline taken at turn start and removed on recall, together with any directories the message created. An in-place edit made *outside* the file tools has no original bytes to restore and is only logged as a warning. The recall toast reports how many newly created files were cleaned up, lists any change it could not roll back, and offers a one-click **Clean up leftovers** action for created files left behind. Small text files edited or deleted in place are also restored byte-for-byte from a turn-start content pre-image kept in memory (size-bounded; lost on restart), so the leftover list only covers binary or oversized files.
+- **File restore on recall** uses the original bytes captured before a file tool writes, edits or deletes a file. Recall covers the selected message and later messages. Undo reapplies the pre-recall contents. When a write fails, retrying Undo touches only the failed paths.
+- **Changes outside file tools** are detected by comparing a turn-start workspace manifest with the current tree. Complete scans can identify new files created by scripts, shell commands or the design workbench and prune newly empty directories. For small text files, a bounded in-memory copy can also restore edits and deletions until it expires or the process restarts. Incomplete scans disable automatic cleanup for that workspace. The toast reports the cleanup count and known unresolved changes, and offers **Clean up leftovers** for remaining new files.
 - **One-click undo**: A cross-session toast in `shell.overlay` lets you restore the archived original session until you send a new message. The toast ships with a tone icon, an auto-dismiss progress strip that pauses on hover, and smooth enter transitions.
 
 ## Sidebar activity bar
@@ -169,12 +170,12 @@ The Chat toolbox and PromptCraft values are stored in the DSH profile through th
 | `maxMessages` | 100 | 1–10000 | Number of most recent messages that keep file snapshots. |
 | `maxRedo` | 20 | 1–1000 | Number of most recent recalls that keep undo data. |
 | `maxAgeDays` | 0 | 0–3650 | Remove snapshots and undo data older than this many days; `0` disables age-based cleanup. The running message is never removed. |
-| `pruneOnLimit` | on | — | Clean up whenever a new message starts and on every recall. When off, cleanup waits for startup or periodic passes. |
+| `pruneOnLimit` | on | — | Check snapshot limits when a new message starts, a turn ends or a recall saves undo data. When off, cleanup waits for startup or periodic passes. |
 | `pruneOnStartup` | on | — | Clean up once when the plugin loads (DSH start or plugin reload). |
 | `pruneIntervalMinutes` | 0 | 0–10080 | Periodic cleanup interval; `0` disables. |
-| `persist` | on | — | Save restore data to disk. Turning it off deletes the state file and keeps data in memory only. |
+| `persist` | on | — | Save restore data to disk. Turning it off deletes both state files and keeps data in memory. If the plugin starts with persistence off, enabling it first loads any existing state and merges the newer in-memory turns. |
 
-Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`.
+Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapshots.json`. A running turn is exempt from snapshot cleanup until the Host records its end. If a state document is unreadable, contains invalid snapshot bytes, or uses an unsupported format, the affected store warns in the Host log and suspends writes to that document. Back up the state before repairing it and reload the plugin afterward. Changes held only in memory will be lost on reload.
 
 ### PromptCraft settings
 
@@ -191,7 +192,7 @@ Snapshots and undo data persist to `%USERPROFILE%\.dsh\chat-toolbox\file-snapsho
 | `ruleBadgeVisible` | on | on/off | Show the rule-switch badge beside the composer enhance button. Hiding it removes only that button; the rule-picker shortcut, enhance-button context menu and active rule are unchanged. Show it again to restore click-to-switch behavior. |
 | `rulePickerShortcutEnabled` | on | on/off | Enable the separate rule-picker command binding. When off, the visible rule badge and the enhance-button context menu remain available. Desktop default: Ctrl+J; Web starts unbound because Ctrl+J is not an allowed Web default, and can be rebound directly in PromptCraft or DSH shortcut settings. |
 | `historyMaxMessages` | 24 | ≥ 1 | Most recent readable turns to include. Config-only: the page has no field for it. |
-| `historyMaxBytes` | 48000 | ≥ 1 | Character budget for the conversation. Config-only. |
+| `historyMaxBytes` | 48000 | ≥ 1 | UTF-8 byte budget for the conversation. Config-only. |
 | `contextMaxBytes` | 786432 | ≥ 1 | Total byte budget for one assembly, also bounded by 25% of the model window. Config-only. |
 | `fileMaxBytes` | 262144 | ≥ 1 | Per-file read cap. A larger file is cut to its head and reported as truncated. Config-only. |
 | `fileMaxCount` | 8 | ≥ 1 | Most referenced files to read in one run. Config-only. |
@@ -244,12 +245,16 @@ src/
   client.js                 Client entry: slot registration & apply(); mounts both halves
   host/
     manifest.js             One Host manifest declaring chatToolbox and promptEnhancer
+    json-store.js           Ordered snapshot writes and atomic JSON document replacement
+    workspace-restore.js    Bounded turn-start file capture, rollback, and residue reports
   client/
     strings.js              zh/en UI dictionaries
     icons.js                Inline SVG icon components
     tooltip.js              Portaled tooltip + icon-button wrapper
     utils.js                Clock, content extraction, DOM helpers
     guards.js               DOM guards for the activity bar
+    workspace-model.js      Session membership, search ownership, and view selection
+    workspace-switcher.js   Sidebar navigation, event subscriptions, and row visibility
     panel-menu.js           Right-click unpin menu on the sidebar's panel launchers
     panel-pins.js           Records unpinned launchers and replays them on the next start
     slash-zh.js             Slash-menu Chinese descriptions facade (re-exports slash/)
@@ -279,17 +284,18 @@ src/
     client/                 Composer button, /rewrite trigger, shared request runner, tooltip,
                             toast, image/document collection, notes, and the settings UI
                             (index.js mounts them); settings/ holds profile editing, shortcut
-                            recording, and the lazy changelog panel
+                            recording, profile-allocation.js for names and IDs, and release notes
   vendor/                   Vendored Typert Remote info helper
 scripts/
   build.mjs                 esbuild bundle build (npm run build:watch adds --watch)
+  benchmark.mjs             Compare a fixed Git revision and the current checkout
   check.mjs                 node --check over every .js/.mjs in the repo
   coverage.mjs              The test suite plus Node coverage, with the line/branch floors
   release.mjs               One-command release: build, verify, test, bump, tag, push
   graphify-literal-edges.mjs  Local knowledge-graph edge helper (not shipped)
 tests/                      Toolbox node:test suites (artifact, host service, client UI, workflow, snapshots)
 tests/enhancer/             The former prompt-enhancer suites, with their import paths rewritten
-e2e/                        Advisory browser smoke test (smoke.mjs + a dependency-free CDP helper)
+e2e/                        Three isolated Chromium checks and an optional DSH Web smoke test
 .github/workflows/          ci.yml (checks, lint, coverage, bundle drift), release.yml (pack + GitHub Release),
                             e2e.yml (advisory smoke test)
 docs/                       DETAIL.md / DETAIL.zh.md / DETAIL.ja.md / DETAIL.ko.md, GUIDE.md / GUIDE.en.md,
@@ -356,9 +362,15 @@ npm.cmd run check        # node --check over every .js/.mjs in the repo
 npm.cmd run lint         # oxlint, zero-warning gate
 npm.cmd test             # tests/*.test.js + tests/enhancer/*.test.js
 npm.cmd run coverage     # the same suite with Node coverage, line/branch floors
+npm.cmd run benchmark    # after building, compare against the pinned original commit
+npm.cmd run benchmark -- --browser  # also time search from input through layout in Chromium
 ```
 
 On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`.
+
+The [performance report in the source repository](docs/PERFORMANCE.md) describes the fixtures, timing method, code size accounting, and limits of the comparison. The [three isolated sidebar checks](e2e/README.md#侧栏布局回归) run in a temporary browser profile without connecting to DSH Web.
+
+Host tests import [the temporary home setup](tests/isolated-home.js) before importing the Host entry point. Keep that order when adding a test so that module-level state paths resolve inside the temporary profile.
 
 `npm run coverage` enforces line ≥ 90% and branch ≥ 77%. The floors are the merged tree's measured baseline, not the former enhancement-only 96/90: the toolbox half is DOM-heavy UI code that never had a coverage gate, and the floor exists to stop the merged suite from regressing.
 

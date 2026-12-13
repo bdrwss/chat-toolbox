@@ -7,6 +7,8 @@ import {
   WORKSPACE_MENU_KIND,
   WorkspaceSwitcherIcon,
   createWorkspaceSwitcher,
+  createSearchResolver,
+  recentUngroupedSession,
   hasUngroupedSessions,
   navigationTarget,
   nextWorkspaceId,
@@ -146,6 +148,14 @@ test('view follows the main Session and falls back safely when its Workspace is 
   assert.equal(navigatedAway.view, 'a')
 })
 
+test('removing multiple workspaces keeps the nearest survivor, preferring the next on a tie', () => {
+  const state = { initialized: true, view: 'gone', order: ['a', 'b', 'gone', 'c', 'd'] }
+  const fallback = (...ids) => reconcileWorkspaceView(state, ids.map(id => workspace(id, [])), sessions([])).view
+  assert.equal(fallback('a', 'd'), 'd')
+  assert.equal(fallback('a', 'b', 'd'), 'b')
+  assert.equal(fallback('x'), 'x')
+})
+
 test('a pending fast switch is not pulled back by a late previous main Session', () => {
   const a = workspace('a', ['s-a'])
   const b = workspace('b', ['s-b'])
@@ -160,6 +170,19 @@ test('a pending fast switch is not pulled back by a late previous main Session',
   assert.equal(landedC.view, 'c')
   assert.equal(landedC.pendingView, undefined)
   assert.equal(landedC.lastMainId, 's-c')
+})
+
+test('landing in Ungrouped releases pending navigation before the next external switch', () => {
+  const items = [workspace('a', ['s-a'])]
+  const rows = [session('s-a', 'a'), session('loose')]
+  const initial = reconcileWorkspaceView(undefined, items, sessions(rows, 's-a'))
+  const pending = { ...initial, pendingView: UNGROUPED_VIEW, view: UNGROUPED_VIEW, pendingSince: 100 }
+  const clearing = reconcileWorkspaceView(pending, items, sessions(rows), 101)
+  assert.equal(clearing.pendingView, UNGROUPED_VIEW)
+  const landed = reconcileWorkspaceView(clearing, items, sessions(rows, 'loose'), 102)
+  assert.equal(landed.pendingView, undefined)
+  assert.equal(landed.lastMainId, 'loose')
+  assert.equal(reconcileWorkspaceView(landed, items, sessions(rows, 's-a'), 103).view, 'a')
 })
 
 test('workspace rows and Session rows filter by Host membership without deleting them', () => {
@@ -185,6 +208,29 @@ test('search ownership uses exact workspace and title text and fails closed when
   assert.equal(searchResultOwner(['Beta-specific'], { workspaces: [a, b], sessions: list, t }), 'b')
   assert.equal(searchResultOwner(['Shared title'], { workspaces: [a, b], sessions: list, t }), undefined)
   assert.equal(searchResultOwner(['Unknown workspace'], { workspaces: [a, b], sessions: list, t }), undefined)
+})
+
+test('one search pass shares the index without narrowing later rows or reusing stale titles', () => {
+  const list = sessions([session('x', 'a'), session('y', 'b'), session('loose', undefined, { cwd: '/tmp/other' })])
+  let reads = 0
+  const a = workspace('a', [], { title: 'Same' })
+  Object.defineProperty(a, 'sessionIds', { get() { reads++; return ['x'] } })
+  const catalog = { sessions: list, workspaces: [a, workspace('b', ['x', 'y'], { title: 'Same' })], t }
+  const resolve = createSearchResolver(catalog)
+  assert.equal(resolve(['Same', 'title-x']), 'a')
+  assert.equal(resolve(['Same', 'title-y']), 'b')
+  assert.equal(resolve(['Same']), undefined)
+  assert.equal(resolve(['other', 'title-x']), UNGROUPED_VIEW)
+  assert.equal(reads, 1)
+  list.byId.x.title = 'Renamed'
+  assert.equal(createSearchResolver(catalog)(['title-x']), undefined)
+  assert.equal(createSearchResolver(catalog)(['Renamed']), 'a')
+})
+
+test('most recent picks the lexically first tie in either view', () => {
+  const list = sessions([session('b'), session('a'), session('z', undefined, { updatedAt: 500 })])
+  assert.equal(recentSessionForWorkspace(workspace('ws', ['b', 'a']), list), 'a')
+  assert.equal(recentUngroupedSession([workspace('ws', ['z'])], list), 'a')
 })
 
 function createSource(initial) {
@@ -292,6 +338,27 @@ test('menu-driven A→B navigation only opens B and never controls or releases A
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, [['openSession', 's-b']])
   dispose()
+})
+
+test('a failed async session navigation can be retried without changing the source session', async tcase => {
+  let menu
+  const calls = []
+  const errors = []
+  const items = [workspace('a', ['one']), workspace('b', ['two'])]
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: createSource({ items }) },
+    sessions: { list: createSource(sessions([session('one', 'a'), session('two', 'b')], 'one')) },
+    uiWorkspace: { async openSession(id) { calls.push(id); if (calls.length === 1) throw new Error('busy') } },
+    contextMenus: { active: createSource(null), register(def) { menu = def.resolve } },
+    onError: (message, error) => errors.push(error.message), t, document: fakeDocument(), window: {},
+  })
+  tcase.after(dispose)
+  const chooseB = () => menu().find(item => item.id === 'workspace:b').run()
+  chooseB()
+  await new Promise(resolve => setImmediate(resolve))
+  chooseB()
+  assert.deepEqual(calls, ['two', 'two'])
+  assert.deepEqual(errors, ['busy'])
 })
 
 test('switching away leaves the running source Session snapshot and reference untouched', () => {

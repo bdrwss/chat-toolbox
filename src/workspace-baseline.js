@@ -1,20 +1,9 @@
 /**
  * Workspace baseline manifests for message recall.
  *
- * The file-tool hooks in `file-snapshots.js` only see writes made through DeepSeek
- * Harness file tools. Files created by shell commands, the design workbench
- * (`use_icons`, `preview_page`, `save_frame`, …) or arbitrary scripts never fire
- * those events, so their bytes are never captured and recall cannot undo them.
- *
- * This module closes the "created file" half of that gap without hooking each
- * producer: at the start of a turn we scan the workspace into a lightweight
- * manifest (`path -> { mtimeMs, size }`), and at recall we diff it against the
- * current tree. Anything that appeared during the message and was not already
- * tracked is treated as "absent before the message", so recall unlinks it. Empty
- * directories the message introduced are pruned afterwards.
- *
- * Only `created` files are handled here; an in-place edit made outside the file
- * tools has no pre-image to restore, so the caller only warns about those.
+ * Record paths, sizes and modification times for changes outside the file tools.
+ * The Host compares complete scans, restores small edits and deletions from
+ * in-memory pre-images when available, and prunes newly empty directories.
  */
 import { promises as nodeFs } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -44,7 +33,7 @@ export function isIgnored(rel, name, ignore) {
  * @param {string} root Absolute workspace root.
  * @param {{ ignore?: readonly string[], maxFiles?: number }} [options]
  * @param {Pick<typeof nodeFs, 'readdir' | 'stat'>} [io] Injectable for tests.
- * @returns {Promise<{ entries: Map<string, { mtimeMs: number, size: number }>, dirs: Set<string>, truncated: boolean }>}
+ * @returns {Promise<{ entries: Map<string, { mtimeMs: number, size: number }>, dirs: Set<string>, truncated: boolean, incomplete?: boolean }>}
  */
 export async function scanManifest(root, options = {}, io = nodeFs) {
   const ignore = Array.isArray(options.ignore) ? options.ignore : []
@@ -53,36 +42,47 @@ export async function scanManifest(root, options = {}, io = nodeFs) {
   const dirs = new Set()
   let truncated = false
 
-  const walk = async (dir) => {
+  // Issue bounded groups of stats, but insert in traversal order. That order
+  // also decides which files fit the in-memory content budget.
+  const batch = []
+  let incomplete = false
+  async function flush() {
+    const stats = await Promise.all(batch.map(async rel => {
+      try { return await io.stat(join(root, rel)) } catch { incomplete = true }
+    }))
+    for (const [i, stat] of stats.entries()) {
+      if (stat) entries.set(batch[i], { mtimeMs: stat.mtimeMs, size: stat.size })
+    }
+    batch.length = 0
+  }
+  async function walk(prefix) {
     let list
     try {
-      list = await io.readdir(dir, { withFileTypes: true })
+      list = await io.readdir(prefix ? join(root, prefix) : root, { withFileTypes: true })
     } catch {
-      return // unreadable directory: skip, never fail the whole scan
+      incomplete = true
+      return
     }
     for (const dirent of list) {
       if (truncated) return
       if (dirent.isSymbolicLink()) continue
-      const full = join(dir, dirent.name)
-      const rel = relative(root, full)
+      const rel = prefix ? join(prefix, dirent.name) : dirent.name
       if (isIgnored(rel, dirent.name, ignore)) continue
       if (dirent.isDirectory()) {
         dirs.add(rel)
-        await walk(full)
+        await walk(rel)
       } else if (dirent.isFile()) {
         if (entries.size >= maxFiles) { truncated = true; return }
-        try {
-          const stat = await io.stat(full)
-          entries.set(rel, { mtimeMs: stat.mtimeMs, size: stat.size })
-        } catch {
-          // file vanished between readdir and stat: ignore
-        }
+        batch.push(rel)
+        if (batch.length === 16 || entries.size + batch.length === maxFiles) await flush()
       }
     }
   }
 
-  await walk(root)
-  return { entries, dirs, truncated }
+  await walk('')
+  if (batch.length) await flush()
+  // Missing metadata cannot prove that a file did not exist at turn start.
+  return { entries, dirs, truncated, ...(incomplete && { incomplete }) }
 }
 
 /**
@@ -122,9 +122,9 @@ export function existingDirs(root, baseline) {
 }
 
 /** True when `child` is strictly inside directory `parent`. */
-function isStrictlyInside(parent, child) {
+export function isStrictlyInside(parent, child) {
   const rel = relative(parent, child)
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /**

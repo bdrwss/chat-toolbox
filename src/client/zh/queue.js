@@ -77,18 +77,20 @@ export function createChatZhQueue(options = {}) {
     translate,
     onResult = () => {},
     debounceMs = 350,
-    batchSize = 20,
-    concurrency = 2,
-    maxPerMinute = 8,
-    cacheLimit = 2000,
-    retryDelays = CHAT_ZH_RETRY_DELAYS,
-    maxAttempts = CHAT_ZH_MAX_ATTEMPTS,
     breakerMs = CHAT_ZH_BREAKER_MS,
     now = () => Date.now(),
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
   } = options
 
+  const positive = (n, fallback) => Number.isSafeInteger(n) && n > 0 ? n : fallback
+  const batchSize = positive(options.batchSize, 20)
+  const concurrency = positive(options.concurrency, 2)
+  const maxPerMinute = positive(options.maxPerMinute, 8)
+  const maxAttempts = positive(options.maxAttempts, CHAT_ZH_MAX_ATTEMPTS)
+  const cacheLimit = options.cacheLimit === 0 ? 0 : positive(options.cacheLimit, 2000)
+  const retryDelays = Array.isArray(options.retryDelays) && options.retryDelays.length
+    && options.retryDelays.every(delay => Number.isFinite(delay) && delay >= 0) ? options.retryDelays : CHAT_ZH_RETRY_DELAYS
   const cache = new Map()
   const pending = new Set()
   const inflight = new Set()
@@ -98,7 +100,7 @@ export function createChatZhQueue(options = {}) {
   const parked = new Map()
   const controllers = new Set()
   const requestTimes = []
-  /** Bumped by `clear()`: a batch started under an older generation is discarded. */
+  /** Bumped by cancellation or `clear()`: a batch started under an older generation is discarded. */
   let generation = 0
   /** No request leaves before this time (a batch the Host rejected outright). */
   let breakerUntil = 0
@@ -109,8 +111,11 @@ export function createChatZhQueue(options = {}) {
   let active = 0
   let requests = 0
   let disposed = false
-  let aborting = false
 
+  function report(text, zh, error) {
+    // A detached view must not turn a successful batch into a transport error.
+    try { onResult(text, zh, error) } catch { /* Continue with the next fragment. */ }
+  }
   const cacheGet = text => cache.get(text)
   const cacheSet = (text, zh) => {
     attempts.delete(text)
@@ -131,7 +136,7 @@ export function createChatZhQueue(options = {}) {
   }
 
   const schedule = (delay) => {
-    if (disposed || timer !== null) return
+    if (disposed || !pending.size || timer !== null) return
     timer = setTimer(() => {
       timer = null
       pump()
@@ -143,7 +148,7 @@ export function createChatZhQueue(options = {}) {
     const count = (attempts.get(text) ?? 0) + 1
     attempts.set(text, count)
     parked.set(text, count >= maxAttempts ? Infinity : now() + retryDelays[Math.min(count, retryDelays.length) - 1])
-    scheduleWake()
+    // run() arms one wake timer after parking the entire batch.
   }
 
   const clearWake = () => {
@@ -156,8 +161,10 @@ export function createChatZhQueue(options = {}) {
     if (disposed) return
     const time = now()
     let earliest = breakerUntil > time ? breakerUntil : Infinity
-    for (const notBefore of parked.values()) {
-      if (notBefore > time && notBefore < earliest) earliest = notBefore
+    if (earliest === Infinity) {
+      for (const notBefore of parked.values()) {
+        if (notBefore < earliest) earliest = notBefore
+      }
     }
     if (earliest === Infinity) { clearWake(); return }
     if (wakeTimer !== null && wakeAt <= earliest) return
@@ -176,7 +183,7 @@ export function createChatZhQueue(options = {}) {
     const time = now()
     if (breakerUntil > time) { scheduleWake(); return }
     breakerUntil = 0
-    for (const [text, notBefore] of [...parked]) {
+    for (const [text, notBefore] of parked) {
       if (notBefore > time) continue
       parked.delete(text)
       if (!cache.has(text) && !inflight.has(text)) pending.add(text)
@@ -193,41 +200,46 @@ export function createChatZhQueue(options = {}) {
       // The target language changed while this batch was in flight: what came back
       // is for the old target, so it must not be cached or shown.
       if (startedAt !== generation) return
-      rejectedBatches = 0
       const byText = new Map()
       for (const item of translationsOf(response)) {
         if (!item || typeof item.text !== 'string') continue
         byText.set(item.text, item)
       }
+      rejectedBatches = 0
       for (const text of batch) {
-        if (disposed) return
+        if (startedAt !== generation) return
         const item = byText.get(text)
         const zh = item && typeof item.zh === 'string' ? item.zh.trim() : ''
         if (zh !== '') {
           cacheSet(text, zh)
-          onResult(text, zh, null)
+          report(text, zh, null)
         } else {
           park(text)
-          onResult(text, null, item?.error ?? 'failed')
+          report(text, null, item?.error ?? 'failed')
         }
       }
     } catch (error) {
       // An aborted request is the user switching the feature off, not a failure.
-      if (!disposed && !aborting) {
+      if (startedAt === generation) {
         const code = translationErrorCode(error)
         if (code === 'unavailable') breakerUntil = now() + breakerMs
         else if (++rejectedBatches >= REJECTED_BATCHES_BEFORE_PAUSE) breakerUntil = now() + breakerMs
         for (const text of batch) {
+          if (startedAt !== generation) return
           park(text)
-          onResult(text, null, code)
+          report(text, null, code)
         }
       }
     } finally {
-      if (controller) controllers.delete(controller)
-      for (const text of batch) inflight.delete(text)
-      active = Math.max(0, active - 1)
-      if (active === 0) aborting = false
-      if (!disposed) { scheduleWake(); pump() }
+      // An old completion cannot free a slot or remove a duplicate belonging
+      // to the next target. Some transports ignore the abort signal entirely.
+      if (startedAt === generation) {
+        if (controller) controllers.delete(controller)
+        for (const text of batch) inflight.delete(text)
+        active--
+        scheduleWake()
+        pump()
+      }
     }
   }
 
@@ -237,16 +249,33 @@ export function createChatZhQueue(options = {}) {
     while (active < concurrency && pending.size > 0) {
       const delay = rateDelay()
       if (delay > 0) { schedule(delay); return }
-      const batch = [...pending].slice(0, batchSize)
-      for (const text of batch) {
+      const batch = []
+      for (const text of pending) {
+        batch.push(text)
         pending.delete(text)
         inflight.add(text)
+        if (batch.length >= batchSize) break
       }
       requestTimes.push(now())
       requests += 1
       active += 1
       void run(batch, generation)
     }
+  }
+
+  function cancel() {
+    generation++
+    if (timer !== null) { clearTimer(timer); timer = null }
+    clearWake()
+    pending.clear()
+    inflight.clear()
+    attempts.clear()
+    parked.clear()
+    breakerUntil = rejectedBatches = active = 0
+    // Keep the rolling rate limit across switches, including aborted calls.
+    const interrupted = [...controllers]
+    controllers.clear()
+    for (const controller of interrupted) controller.abort()
   }
 
   return {
@@ -285,28 +314,11 @@ export function createChatZhQueue(options = {}) {
       }
     },
     /** The feature was switched off: drop queued work and abort the request in flight. */
-    cancel() {
-      if (timer !== null) { clearTimer(timer); timer = null }
-      pending.clear()
-      // Nothing may wake up while the layer is off: a parked fragment keeps its
-      // waiting time only for this layer being active, and its failure count goes.
-      attempts.clear()
-      parked.clear()
-      clearWake()
-      aborting = controllers.size > 0
-      for (const controller of controllers) {
-        try { controller.abort() } catch { /* ignore */ }
-      }
-    },
-    /** A new target language: every translation learned so far is void. */
+    cancel,
+    /** A new target language invalidates all cached and outstanding translations. */
     clear() {
-      generation += 1
       cache.clear()
-      attempts.clear()
-      parked.clear()
-      breakerUntil = 0
-      rejectedBatches = 0
-      clearWake()
+      cancel()
     },
     /** The translator came back: every parked fragment starts over. */
     reset() {
@@ -322,15 +334,7 @@ export function createChatZhQueue(options = {}) {
     },
     dispose() {
       disposed = true
-      if (timer !== null) { clearTimer(timer); timer = null }
-      clearWake()
-      pending.clear()
-      attempts.clear()
-      parked.clear()
-      for (const controller of controllers) {
-        try { controller.abort() } catch { /* ignore */ }
-      }
-      controllers.clear()
+      cancel()
     },
   }
 }

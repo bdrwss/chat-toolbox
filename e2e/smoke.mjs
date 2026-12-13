@@ -17,6 +17,7 @@
  *   --headed            show the browser window instead of running headless
  *   --url <url>         the authenticated URL (same as the positional argument)
  *   --keep-screenshot   keep the pass screenshot under e2e/artifacts/
+ *   --timings           measure draft, settings and editor actions after the checks
  *
  * Environment:
  *   E2E_DSH_URL         authenticated URL printed by `dsh web`
@@ -48,6 +49,7 @@ function parseArguments(argv) {
     const argument = argv[index]
     if (argument === '--headed') options.headed = true
     else if (argument === '--keep-screenshot') options.keepScreenshot = true
+    else if (argument === '--timings') options.timings = true
     else if (argument === '--url') { index += 1; options.url = argv[index] }
     else if (argument.startsWith('-')) throw new Error(`Unknown option ${argument}`)
     else options.url = argument
@@ -129,6 +131,84 @@ async function composerText(cdp) {
   return evaluate(cdp, sel => document.querySelector(sel)?.textContent ?? '', COMPOSER)
 }
 
+async function openPromptMenu(cdp) {
+  await openContextMenu(cdp, SPARKLE)
+  return waitFor(cdp, () => [...document.querySelectorAll('[role="menuitem"]')]
+    .find(node => /配置提示词|Configure prompt/.test(node.textContent))?.textContent.trim(), { label: 'context menu item' })
+}
+
+function configurePrompt(cdp) {
+  return evaluate(cdp, () => [...document.querySelectorAll('[role="menuitem"]')]
+    .find(node => /配置提示词|Configure prompt/.test(node.textContent)).click())
+}
+
+const toggleEditor = cdp => evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile').click())
+
+async function closeAndClear(cdp, report) {
+  await pressKey(cdp, 'Escape')
+  await waitFor(cdp, () => !document.querySelector('.dsh-pe-settings-page'), { label: 'settings panel to close' })
+  report?.('Escape closes the settings dialog')
+  await evaluate(cdp, sel => document.querySelector(sel)?.focus(), COMPOSER)
+  await pressKey(cdp, 'ControlA')
+  await pressKey(cdp, 'Backspace')
+  await waitFor(cdp, sel => !document.querySelector(sel), { label: 'enhancement button to disappear', args: [SPARKLE] })
+  assert.equal(await composerText(cdp), '')
+  report?.('draft cleared and enhancement button hidden again')
+}
+
+// Start and stop on the page clock. Protocol calls and driver waits between
+// actions stay outside the interval. A layout read confirms the new view exists.
+async function measureInteractions(cdp) {
+  const samples = { draft: [], settings: [], editor: [] }
+  for (let round = -2; round < 9; round++) {
+    const time = async (name, selector, act) => {
+      await evaluate(cdp, (event, target) => {
+        if (document.querySelector(target)) throw new Error(`Already mounted: ${target}`)
+        window.toolboxTiming = new Promise(resolve => {
+          const observer = new MutationObserver(() => {
+            if (document.querySelector(target)?.getBoundingClientRect().height > 0) finish(performance.now() - start)
+          })
+          let start
+          const begin = () => {
+            start = performance.now()
+            observer.observe(document.body, { subtree: true, childList: true, attributes: true })
+          }
+          const finish = ms => {
+            clearTimeout(timer)
+            document.removeEventListener(event, begin, true)
+            observer.disconnect()
+            resolve(ms)
+          }
+          const timer = setTimeout(() => finish(null), 5000)
+          document.addEventListener(event, begin, { capture: true, once: true })
+        })
+      }, name === 'draft' ? 'beforeinput' : 'click', selector)
+      await act()
+      const ms = await evaluate(cdp, () => window.toolboxTiming)
+      assert.ok(Number.isFinite(ms), `No layout for ${name}`)
+      if (round >= 0) samples[name].push(ms)
+    }
+    // A selection reset during dialog teardown can drop the first insert. Wait
+    // for the caret before timing and fail if this single insert is lost. The
+    // ordinary smoke helper can fall back to a second insert after 120 ms.
+    const ready = await evaluate(cdp, async sel => {
+      const editor = document.querySelector(sel)
+      editor.focus()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return !editor.textContent && document.activeElement === editor && editor.contains(window.getSelection()?.anchorNode)
+    }, COMPOSER)
+    assert.ok(ready, 'expected a focused, empty composer with a caret')
+    await time('draft', SPARKLE, () => cdp.send('Input.insertText', { text: DRAFT }))
+    assert.equal(await composerText(cdp), DRAFT)
+    await openPromptMenu(cdp)
+    await time('settings', '#dsh-pe-edit-profile', () => configurePrompt(cdp))
+    await time('editor', '.dsh-pe-editor', () => toggleEditor(cdp))
+    await toggleEditor(cdp)
+    await closeAndClear(cdp)
+  }
+  console.log('PromptCraft samples in ms', JSON.stringify(samples))
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2))
   if (options.url === undefined || options.url === '') {
@@ -190,20 +270,11 @@ async function main() {
     assert.match(tooltip, TOOLTIP_LABEL)
     check(`tooltip after hover: ${tooltip}`)
 
-    await openContextMenu(cdp, SPARKLE)
-    const menuItemText = await waitFor(cdp, () => {
-      const items = [...document.querySelectorAll('[role="menuitem"]')]
-      const match = items.find(item => /配置提示词|Configure prompt/.test(item.textContent))
-      return match?.textContent.trim() ?? false
-    }, { label: 'context menu item' })
+    const menuItemText = await openPromptMenu(cdp)
     assert.match(menuItemText, MENU_ITEM)
     check(`context menu offers "${menuItemText}"`)
 
-    await evaluate(cdp, () => {
-      const item = [...document.querySelectorAll('[role="menuitem"]')]
-        .find(node => /配置提示词|Configure prompt/.test(node.textContent))
-      item.click()
-    })
+    await configurePrompt(cdp)
     await waitFor(cdp, () => document.querySelector('.dsh-pe-settings-page') !== null, { label: 'PromptCraft settings page' })
     // The page may render inside the settings panel; a narrow viewport can also
     // expose the sidebar as its own dialog, so anchor on the page, not the first dialog.
@@ -234,26 +305,18 @@ async function main() {
     )
     check('summary card, selector and collapsed editor render')
 
-    await evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile').click())
+    await toggleEditor(cdp)
     await waitFor(cdp, () => document.querySelector('.dsh-pe-editor') !== null, { label: 'editor to expand' })
     assert.equal(
       await evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile')?.getAttribute('aria-expanded')),
       'true',
     )
-    await evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile').click())
+    await toggleEditor(cdp)
     await waitFor(cdp, () => document.querySelector('.dsh-pe-editor') === null, { label: 'editor to collapse' })
     check('pencil icon expands and collapses the editor')
 
-    await pressKey(cdp, 'Escape')
-    await waitFor(cdp, () => document.querySelector('.dsh-pe-settings-page') === null, { label: 'settings panel to close' })
-    check('Escape closes the settings dialog')
-
-    await evaluate(cdp, sel => document.querySelector(sel)?.focus(), COMPOSER)
-    await pressKey(cdp, 'ControlA')
-    await pressKey(cdp, 'Backspace')
-    await waitFor(cdp, sel => document.querySelector(sel) === null, { label: 'enhancement button to disappear', args: [SPARKLE] })
-    assert.equal(await composerText(cdp), '')
-    check('draft cleared and enhancement button hidden again')
+    await closeAndClear(cdp, check)
+    if (options.timings) await measureInteractions(cdp)
 
     if (options.keepScreenshot) {
       await mkdir(ARTIFACTS, { recursive: true })
@@ -270,7 +333,7 @@ async function main() {
         const diagnostics = await evaluate(cdp, () => {
           const composer = document.querySelector('[data-composer-input]')
           return {
-            url: location.href,
+            url: location.origin + location.pathname,
             hasFocus: document.hasFocus(),
             dialogs: [...document.querySelectorAll('[role="dialog"]')].map(dialog => ({
               aria: dialog.getAttribute('aria-label'),

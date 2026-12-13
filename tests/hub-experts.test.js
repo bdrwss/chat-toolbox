@@ -224,6 +224,18 @@ test('a preset the registry reports as broken is shown as broken', async () => {
   })
 })
 
+test('a malformed expert file stays intact across save and delete attempts', async () => {
+  await withStore({}, async (store, file) => {
+    for (const raw of ['{', '{"other":true}', JSON.stringify({ experts: [VALID, {}] })]) {
+      await writeFile(file, raw)
+      await store.overview()
+      await assert.rejects(store.save({ expert: VALID }), { code: 'expert-failed' })
+      await assert.rejects(store.remove(VALID.id), { code: 'expert-failed' })
+      assert.equal(await readFile(file, 'utf8'), raw)
+    }
+  })
+})
+
 test('saving persists the expert and withdraws the previous registration', async () => {
   const presets = createPresets()
   await withStore({ presets, editor: createEditor([baseRow(STANDARD_PLUGINS())]) }, async (store, file) => {
@@ -235,6 +247,24 @@ test('saving persists the expert and withdraws the previous registration', async
     assert.equal(updated.expert.name, '合同审阅')
     assert.deepEqual(presets.disposed, [`${EXPERT_ID_PREFIX}legal-reviewer`])
     assert.equal(presets.definitions.get(`${EXPERT_ID_PREFIX}legal-reviewer`).plugins[0].config.prefix, '你是合同审阅专家。')
+  })
+})
+
+test('remove during a slow background registration withdraws the late preset', async () => {
+  const presets = createPresets()
+  const original = presets.register
+  let notify, release
+  const started = new Promise(resolve => { notify = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  presets.register = async definition => { notify(); await gate; return original(definition) }
+  await withStore({ presets, editor: createEditor([baseRow(STANDARD_PLUGINS())]), stored: { experts: [VALID] } }, async store => {
+    const overview = store.overview()
+    await started
+    const removal = store.remove(VALID.id)
+    release()
+    await Promise.all([overview, removal])
+    assert.equal(presets.definitions.size, 0)
+    assert.equal((await store.overview()).experts.length, 0)
   })
 })
 

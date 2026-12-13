@@ -291,6 +291,62 @@ test('the shared live toggle flips a mounted guard immediately (off restores, on
   }
 })
 
+test('slash observer ignores streaming text but finds a menu mounted in a new subtree', async () => {
+  const desc = fakeSpan('Description')
+  const menus = []
+  const dom = installDom(menus)
+  const dispose = mountSlashZhGuard(() => ({ enabled: true, dict: { skill: '译文' } }))
+  try {
+    const chat = { nodeType: 1, querySelector: () => assert.fail('unexpected descendant search') }
+    dom.fire([{ target: { nodeType: 3, parentElement: chat } }])
+    menus.push(fakeMenu([fakeRow('dsh-slash-option-skill-0', [fakeSpan('skill'), desc])]))
+    const wrapper = { nodeType: 1, querySelector: () => menus[0] }
+    dom.fire([{ target: chat, addedNodes: [wrapper] }])
+    await tick()
+    assert.equal(desc.textContent, '译文')
+    menus.length = 0
+    dom.fire([{ target: chat, removedNodes: [{ nodeType: 1, matches: () => true }] }])
+    await tick()
+    assert.equal(desc.textContent, 'Description')
+  } finally { dispose(); dom.restore() }
+})
+
+test('slash updates follow recycled rows, removed entries and newer Host text', () => {
+  const name = fakeSpan('first'), desc = fakeSpan('Original')
+  const dom = installDom([fakeMenu([fakeRow('dsh-slash-option-skill-0', [name, desc])])])
+  const dict = { first: '第一项', second: '第二项' }
+  setSlashLive(true, dict)
+  const dispose = mountSlashZhGuard()
+  try {
+    assert.equal(desc.textContent, '第一项')
+    name.textContent = 'second'
+    desc.textContent = 'New description'
+    setSlashLive(true, dict)
+    assert.equal(desc.textContent, '第二项')
+    setSlashLive(true, {})
+    assert.equal(desc.textContent, 'New description')
+    setSlashLive(true, dict)
+    desc.textContent = 'Host just changed this'
+    setSlashLive(false)
+    assert.equal(desc.textContent, 'Host just changed this')
+    setSlashLive(true)
+    dispose()
+    assert.equal(desc.textContent, 'Host just changed this')
+  } finally { dispose(); dom.restore(); setSlashLive(true, mergeSlashDict({})) }
+})
+
+test('a middle dot inside a slash translation stays intact across refreshes', () => {
+  const desc = fakeSpan('Original')
+  const dom = installDom([fakeMenu([fakeRow('dsh-slash-option-skill-0', [fakeSpan('custom'), desc])])])
+  setSlashLive(true, { custom: '工作 · 总结' })
+  const dispose = mountSlashZhGuard()
+  try {
+    setSlashLive(true)
+    assert.equal(desc.textContent, '工作 · 总结')
+    assert.equal(desc.writes, 1)
+  } finally { dispose(); dom.restore(); setSlashLive(true, mergeSlashDict({})) }
+})
+
 test('built-in command rows keep their host-localized copy and are flagged as built-in', () => {
   assert.equal(isBuiltinCommand('compact'), true)
   assert.equal(isBuiltinCommand('bots'), false)

@@ -8,93 +8,59 @@ const SESSION_REFRESH_NUDGE_MS = 250
 const WORKSPACE_UNARCHIVE_WAIT_MS = 3000
 const TOAST_DURATION_MS = 2000
 
-/**
- * Wait until `sessionId` appears in the client Session catalog so `uiWorkspace.openSession`
- * never throws `sessions.retain: unknown session`.
- */
-export function waitForSessionInList(sessions, sessionId, options = {}) {
-  const timeoutMs = options.timeoutMs ?? SESSION_WAIT_TIMEOUT_MS
-  const nudgeMs = options.nudgeMs ?? SESSION_REFRESH_NUDGE_MS
-  const hasSession = () => Boolean(sessions?.list?.getSnapshot?.()?.byId?.[sessionId])
-  if (hasSession()) return Promise.resolve(true)
-  if (typeof sessions?.list?.subscribe !== 'function') return Promise.resolve(false)
-
-  return new Promise((resolve) => {
+/** A catalog may deliver a snapshot synchronously while subscribing. */
+function waitForSnapshot(source, ready, { timeoutMs, nudgeMs, refresh, signal }) {
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
     let settled = false
-    let unsubscribe = () => {}
-    let timeoutTimer = null
-    let nudgeTimer = null
-
-    const finish = (found) => {
+    let unsubscribe, timeout, nudge
+    const finish = found => {
       if (settled) return
       settled = true
-      if (timeoutTimer !== null) clearTimeout(timeoutTimer)
-      if (nudgeTimer !== null) clearTimeout(nudgeTimer)
-      unsubscribe()
+      clearTimeout(timeout)
+      clearTimeout(nudge)
+      signal?.removeEventListener('abort', cancel)
+      try { unsubscribe?.() } catch { /* The source may already be disposed. */ }
       resolve(found)
     }
-
-    unsubscribe = sessions.list.subscribe(() => {
-      if (hasSession()) finish(true)
-    })
-
-    if (hasSession()) {
-      finish(true)
-      return
+    const cancel = () => finish(false)
+    const check = () => {
+      if (settled) return
+      try { if (ready()) finish(true) } catch { cancel() }
     }
-
-    if (typeof sessions.refresh === 'function') {
-      nudgeTimer = setTimeout(() => {
-        if (settled || hasSession()) return
-        void Promise.resolve(sessions.refresh()).then(() => {
-          if (hasSession()) finish(true)
-        }, () => {})
-      }, nudgeMs)
-    }
-
-    timeoutTimer = setTimeout(() => {
-      finish(hasSession())
-    }, timeoutMs)
+    check()
+    if (settled) return
+    if (typeof source?.subscribe !== 'function' || signal?.aborted) return cancel()
+    signal?.addEventListener('abort', cancel, { once: true })
+    try { unsubscribe = source.subscribe(check) } catch { return cancel() }
+    if (settled) return unsubscribe?.()
+    check()
+    if (settled) return
+    timeout = setTimeout(() => { check(); cancel() }, timeoutMs)
+    if (refresh) nudge = setTimeout(() => {
+      if (!settled) void Promise.resolve().then(refresh).then(check, () => {})
+    }, nudgeMs)
   })
 }
 
-/**
- * Wait briefly until `sessionId` is no longer listed in `workspaces.list.archivedSessionIds`,
- * so `openSession` is not immediately cleared by `clearArchivedCurrent`.
- */
-export function waitForSessionUnarchived(workspaces, sessionId, timeoutMs = WORKSPACE_UNARCHIVE_WAIT_MS) {
-  const isUnarchived = () => {
-    const archived = workspaces?.list?.getSnapshot?.()?.archivedSessionIds
-    return !Array.isArray(archived) || !archived.includes(sessionId)
-  }
-  if (isUnarchived()) return Promise.resolve(true)
-  if (typeof workspaces?.list?.subscribe !== 'function') return Promise.resolve(true)
-
-  return new Promise((resolve) => {
-    let settled = false
-    let unsubscribe = () => {}
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      unsubscribe()
-      resolve(isUnarchived())
-    }, timeoutMs)
-
-    unsubscribe = workspaces.list.subscribe(() => {
-      if (isUnarchived() && !settled) {
-        settled = true
-        clearTimeout(timer)
-        unsubscribe()
-        resolve(true)
-      }
-    })
-    if (isUnarchived() && !settled) {
-      settled = true
-      clearTimeout(timer)
-      unsubscribe()
-      resolve(true)
-    }
+/** Wait for a known session before attempting to retain it. */
+export function waitForSessionInList(sessions, sessionId, options = {}) {
+  return waitForSnapshot(sessions?.list, () => Boolean(sessions?.list?.getSnapshot?.()?.byId?.[sessionId]), {
+    timeoutMs: options.timeoutMs ?? SESSION_WAIT_TIMEOUT_MS,
+    nudgeMs: options.nudgeMs ?? SESSION_REFRESH_NUDGE_MS,
+    refresh: typeof sessions?.refresh === 'function' ? () => sessions.refresh() : undefined,
+    signal: options.signal,
   })
+}
+
+/** A stale archive flag can immediately clear a newly opened selection. */
+export function waitForSessionUnarchived(workspaces, sessionId, timeoutMs = WORKSPACE_UNARCHIVE_WAIT_MS, signal) {
+  const list = workspaces?.list
+  if (typeof list?.subscribe !== 'function') return Promise.resolve(true)
+  return waitForSnapshot(list, () => {
+    const archived = list.getSnapshot?.()?.archivedSessionIds
+    return !Array.isArray(archived) || !archived.includes(sessionId)
+  }, { timeoutMs, signal })
 }
 
 function scheduleComposerFocus(facade) {
@@ -116,26 +82,22 @@ function scheduleComposerFocus(facade) {
 /**
  * Read the current composer draft snapshot of a retained session without mutating it.
  */
-export function readSessionDraft(sessions, conversation, sessionId) {
+export function readSessionDraft(sessions, conversation, sessionId, fallback = { text: '', attachmentCount: 0, hasContent: false }) {
   try {
     const actx = sessions?.scope?.(sessionId)
-    if (!actx || !conversation?.input?.for) return { text: '', attachmentCount: 0, hasContent: false }
+    if (!actx || !conversation?.input?.for) return fallback
     const facade = conversation.input.for(actx)
     const state = facade?.state?.getSnapshot?.()
-    if (!state) return { text: '', attachmentCount: 0, hasContent: false }
+    if (!state) return fallback
     const text = typeof state.draft === 'string' ? state.draft : ''
     const attachmentCount = Array.isArray(state.attachmentIds) ? state.attachmentIds.length : 0
     const hasContent = text.trim() !== '' || attachmentCount > 0
     return { text, attachmentCount, hasContent }
   } catch {
-    return { text: '', attachmentCount: 0, hasContent: false }
+    return fallback
   }
 }
 
-/**
- * Write or preserve composer draft text on `targetSessionId`.
- * Returns `'filled'`, `'preserved'`, `'empty'`, or `'unavailable'`.
- */
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 function base64ToBytes(data) {
@@ -187,18 +149,20 @@ export function restoreDraftAttachments(sessions, conversation, targetSessionId,
   const files = recalledAttachmentsToFiles(recalledAttachments)
   if (files.length === 0) return 0
   if (!facade || typeof facade.addAttachments !== 'function' || typeof conversation?.createDrafts !== 'function') return 0
+  let drafts
   try {
     const ordinary = sessions?.binding?.(targetSessionId)?.session?.getSnapshot?.()?.subagent === null
-    const drafts = conversation.createDrafts(targetSessionId, files, ordinary)
+    drafts = conversation.createDrafts(targetSessionId, files, ordinary)
     const ids = drafts.map(draft => draft.id)
     if (facade.addAttachments(ids)) return ids.length
-    conversation.releaseDraftAttachments?.(drafts)
-  } catch {
-    // Fall through: attachments not restored.
+  } catch { /* The composer may have been detached. */ }
+  if (drafts) {
+    try { conversation.releaseDraftAttachments?.(drafts) } catch { /* Best effort. */ }
   }
   return 0
 }
 
+/** Return 'filled', 'preserved', 'empty' or 'unavailable' for the target composer. */
 export function applyComposerBackfill(sessions, conversation, targetSessionId, recalledText, options = {}) {
   const { force = false, preservedOriginalDraft = '', preservedAttachmentCount = 0, recalledAttachments = [] } = options
   const hasRecalledAttachments = countRestorableAttachments(recalledAttachments) > 0
@@ -242,7 +206,7 @@ export function applyComposerBackfill(sessions, conversation, targetSessionId, r
       }
       if (force && Array.isArray(current?.attachmentIds) && typeof facade.removeAttachment === 'function') {
         // Replace means replace everything: drop current draft attachments before restoring the recalled ones.
-        for (const id of current.attachmentIds) {
+        for (const id of [...current.attachmentIds]) {
           if (facade.removeAttachment(id)) conversation?.releaseDraftAttachment?.(id)
         }
       }
@@ -299,6 +263,8 @@ export function mapRecallErrorKey(error) {
  * cross-session Undo Toast, draft replacement, and new-message undo expiry.
  */
 export function createRecallController({ remote, sessions, workspaces, uiWorkspace, conversation }) {
+  const lifetime = new AbortController()
+  const { signal } = lifetime
   let toastSeq = 0
   let undoWatcherCleanup = null
   const listeners = new Set()
@@ -319,6 +285,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
   }
 
   const setState = (patch) => {
+    if (signal.aborted) return
     state = { ...state, ...patch }
     notify()
   }
@@ -350,39 +317,31 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
    */
   const watchReplacementForNewInput = (newSessionId, boundarySeq = null) => {
     clearUndoWatcher()
-    const cleanups = []
     const binding = sessions?.binding?.(newSessionId)
-    const minNewSeq = typeof boundarySeq === 'number' && Number.isSafeInteger(boundarySeq) ? boundarySeq : -1
-    if (binding?.session?.subscribe) {
-      const initialRunning = Boolean(binding.session.getSnapshot?.()?.running)
-      const initialPendingCount = binding.session.getSnapshot?.()?.pendingSubmissions?.length ?? 0
-      cleanups.push(binding.session.subscribe(() => {
-        const snap = binding.session.getSnapshot?.()
-        if (!snap) return
-        if ((!initialRunning && snap.running) || (snap.pendingSubmissions?.length ?? 0) > initialPendingCount) {
-          clearUndoOffer()
-        }
-      }))
-    }
-    if (binding?.eventSource?.subscribe) {
-      cleanups.push(binding.eventSource.subscribe(() => {
-        const change = binding.eventSource.getSnapshot?.()?.change
-        if (change?.kind !== 'append') return
-        const hasNewUserMsg = change.entries?.some((entry) => {
-          const event = entry?.event
-          if (!event || event.type !== 'user/message' || event.surfaceOp === 'replace') return false
-          if (event.data?.source?.kind !== 'user') return false
-          if (typeof event.seq === 'number' && event.seq <= minNewSeq) return false
-          return true
-        })
-        if (hasNewUserMsg) clearUndoOffer()
-      }))
-    }
-    if (cleanups.length > 0) {
-      undoWatcherCleanup = () => {
-        for (const fn of cleanups) fn()
+    const minNewSeq = Number.isSafeInteger(boundarySeq) ? boundarySeq : -1
+    const cleanups = []
+    const cleanup = () => {
+      for (const fn of cleanups) {
+        try { fn() } catch { /* Continue unsubscribing the other source. */ }
       }
     }
+    undoWatcherCleanup = cleanup
+    function watch(source, hasInput) {
+      if (!source?.subscribe || undoWatcherCleanup !== cleanup) return
+      const check = () => {
+        if (undoWatcherCleanup === cleanup && hasInput(source.getSnapshot?.())) clearUndoOffer()
+      }
+      // A new message can already be in the snapshot by the time openSession resolves.
+      check()
+      if (undoWatcherCleanup !== cleanup) return
+      const stop = source.subscribe(check)
+      if (undoWatcherCleanup === cleanup) cleanups.push(stop)
+      else stop?.()
+    }
+    watch(binding?.session, snap => snap?.running || snap?.pendingSubmissions?.length)
+    watch(binding?.eventSource, snap => snap?.change?.kind === 'append' && snap.change.entries?.some(({ event }) =>
+      event?.type === 'user/message' && event.surfaceOp !== 'replace' && event.data?.source?.kind === 'user'
+      && !(typeof event.seq === 'number' && event.seq <= minNewSeq)))
   }
 
   const showToast = (payload) => {
@@ -395,8 +354,13 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     })
   }
 
+  function showFailure(errorKey, canUndo = false) {
+    showToast({ tone: 'error', kind: 'error', errorKey, canUndo, durationMs: TOAST_DURATION_MS })
+    return false
+  }
+
   const dismissToast = () => {
-    if (state.undoing) return
+    if (state.undoing || state.purging) return
     clearUndoWatcher()
     setState({
       toast: null,
@@ -404,45 +368,38 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     })
   }
 
-  const replaceDraftFromToast = () => {
+  const replaceDraftFromToast = async () => {
+    if (signal.aborted || state.busySessionId !== null || state.undoing || state.purging) return
     const toast = state.toast
     const pendingAttachments = Array.isArray(toast?.pendingAttachments) ? toast.pendingAttachments : []
     if (!toast || (!toast.pendingDraftText && pendingAttachments.length === 0) || !toast.targetSessionId) return
     if (!sessions?.scope?.(toast.targetSessionId) && sessions?.list?.getSnapshot?.()?.byId?.[toast.targetSessionId]) {
-      try { uiWorkspace.openSession(toast.targetSessionId) } catch { /* fall through to unavailable */ }
+      try { if (await uiWorkspace.openSession(toast.targetSessionId) === false) return } catch { return }
+      if (signal.aborted || state.toast !== toast || state.busySessionId !== null || state.undoing || state.purging) return
+      // A newly attached composer can already contain input typed during navigation.
+      if (readSessionDraft(sessions, conversation, toast.targetSessionId).hasContent) return
     }
+    const report = {}
     const result = applyComposerBackfill(
       sessions,
       conversation,
       toast.targetSessionId,
       toast.pendingDraftText,
-      { force: true, recalledAttachments: pendingAttachments },
+      { force: true, recalledAttachments: pendingAttachments, report },
     )
-    if (result === 'filled') {
-      setState({
-        toast: {
-          ...toast,
-          draftStatus: 'filled',
-          pendingDraftText: '',
-          pendingAttachments: [],
-        },
-      })
-    } else {
-      setState({
-        toast: {
-          ...toast,
-          pendingDraftText: '',
-          pendingAttachments: [],
-        },
-      })
+    if (result === 'filled' && state.toast?.id === toast.id) {
+      const lost = countRestorableAttachments(pendingAttachments) - (report.restoredAttachmentCount ?? 0)
+      setState({ toast: { ...state.toast, draftStatus: 'filled', pendingDraftText: '', pendingAttachments: [],
+        attachmentCount: (toast.attachmentCount ?? 0) + Math.max(0, lost) } })
     }
   }
 
   const executeRecall = async (sessionId, request, targetKey) => {
-    if (!sessionId || state.busySessionId !== null || state.undoing) return false
+    if (signal.aborted || !sessionId || state.busySessionId !== null || state.undoing || state.purging) return false
+    clearUndoOffer()
 
     // Capture any existing unsent draft BEFORE calling Host / switching sessions.
-    const existingDraft = readSessionDraft(sessions, conversation, sessionId)
+    const initialDraft = readSessionDraft(sessions, conversation, sessionId)
 
     setState({
       busySessionId: sessionId,
@@ -451,17 +408,8 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
 
     try {
       const response = await remote.recall({ sessionId, ...request })
-      if (!response?.ok) {
-        showToast({
-          tone: 'error',
-          kind: 'error',
-          errorKey: mapRecallErrorKey(response?.error),
-          canUndo: false,
-          durationMs: TOAST_DURATION_MS,
-        })
-        return false
-      }
-
+      if (signal.aborted) return false
+      if (!response?.ok) return showFailure(mapRecallErrorKey(response?.error))
       const value = response.value
 
       // Case 1: In-place pending inbox removal.
@@ -496,32 +444,25 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
 
       // Case 2: Seamless session replacement.
       const newSessionId = value.newSessionId
-      if (!newSessionId) {
-        showToast({
-          tone: 'error',
-          kind: 'error',
-          errorKey: 'error.failed',
-          canUndo: false,
-          durationMs: TOAST_DURATION_MS,
-        })
-        return false
+      if (!newSessionId) return showFailure('error.failed')
+      const ready = await waitForSessionInList(sessions, newSessionId, { signal })
+      if (signal.aborted) return false
+      // The Host may have restored files already. Keep undo available when
+      // navigation fails, without archiving the visible original.
+      const existingDraft = readSessionDraft(sessions, conversation, sessionId, initialDraft)
+      let opened = false
+      if (ready) {
+        try { opened = await uiWorkspace.openSession(newSessionId) !== false } catch { /* Offer undo below. */ }
       }
-
-      // Wait for the new session to appear in the client Session catalog before calling openSession.
-      const catalogReady = await waitForSessionInList(sessions, newSessionId)
-      if (!catalogReady) {
-        showToast({
-          tone: 'error',
-          kind: 'error',
-          errorKey: 'error.sessionUnavailable',
-          canUndo: false,
-          durationMs: TOAST_DURATION_MS,
-        })
-        return false
+      if (signal.aborted) return false
+      const undoRecord = {
+        originalSessionId: value.originalSessionId,
+        newSessionId,
+        restorePinned: Boolean(value.wasPinned),
       }
-
-      // Switch main view FIRST so archiving the original session never flashes an empty screen.
-      uiWorkspace.openSession(newSessionId)
+      setState({ pendingUndo: undoRecord, toast: null })
+      watchReplacementForNewInput(newSessionId, value.boundarySeq ?? null)
+      if (!opened) return showFailure('error.sessionUnavailable', state.pendingUndo === undoRecord)
 
       const replaceReport = {}
       const draftStatus = applyComposerBackfill(
@@ -538,22 +479,12 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
         },
       )
 
-      // Now archive the original session cleanly on Host.
       let archiveWarning = false
       try {
         const archiveRes = await remote.finalizeArchive({ sessionId: value.originalSessionId })
-        if (!archiveRes?.ok) archiveWarning = true
-      } catch {
-        archiveWarning = true
-      }
-
-      const undoRecord = {
-        originalSessionId: value.originalSessionId,
-        newSessionId,
-        restorePinned: Boolean(value.wasPinned),
-      }
-      setState({ pendingUndo: undoRecord })
-      watchReplacementForNewInput(newSessionId, value.boundarySeq ?? null)
+        archiveWarning = !archiveRes?.ok
+      } catch { archiveWarning = true }
+      if (signal.aborted) return false
 
       const hadToolCalls = Boolean(value.hadToolCalls)
       const lostDraftAttachmentCount = existingDraft.attachmentCount ?? 0
@@ -572,93 +503,43 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
         cleanedCount: value.cleanedCount ?? 0,
         untracked: value.untracked ?? null,
         archiveWarning,
-        canUndo: true,
+        canUndo: state.pendingUndo === undoRecord,
         durationMs: TOAST_DURATION_MS,
       })
       return true
     } catch (error) {
-      showToast({
-        tone: 'error',
-        kind: 'error',
-        errorKey: mapRecallErrorKey(error),
-        canUndo: false,
-        durationMs: TOAST_DURATION_MS,
-      })
-      return false
+      return showFailure(mapRecallErrorKey(error), state.pendingUndo !== null)
     } finally {
-      setState({
-        busySessionId: null,
-        busyTargetKey: null,
-      })
+      setState({ busySessionId: null, busyTargetKey: null })
     }
   }
 
   const undoRecall = async () => {
     const pendingUndo = state.pendingUndo
-    if (!pendingUndo || state.undoing || state.busySessionId !== null) return false
-
-    clearUndoWatcher()
+    if (signal.aborted || !pendingUndo || state.undoing || state.purging || state.busySessionId !== null) return false
+    const current = () => !signal.aborted && state.pendingUndo === pendingUndo
     setState({ undoing: true })
     try {
-      const response = await remote.undoRecall({
-        originalSessionId: pendingUndo.originalSessionId,
-        newSessionId: pendingUndo.newSessionId,
-        restorePinned: pendingUndo.restorePinned,
-      })
-      if (!response?.ok) {
-        showToast({
-          tone: 'error',
-          kind: 'error',
-          errorKey: mapRecallErrorKey(response?.error),
-          canUndo: false,
-          durationMs: TOAST_DURATION_MS,
-        })
-        setState({ pendingUndo: null })
-        return false
-      }
-
-      const [listed] = await Promise.all([
-        waitForSessionInList(sessions, pendingUndo.originalSessionId),
-        waitForSessionUnarchived(workspaces, pendingUndo.originalSessionId),
+      const response = await remote.undoRecall({ ...pendingUndo })
+      if (!current()) return false
+      if (!response?.ok) return showFailure(mapRecallErrorKey(response?.error), true)
+      const id = pendingUndo.originalSessionId
+      const [listed, visible] = await Promise.all([
+        waitForSessionInList(sessions, id, { signal }),
+        waitForSessionUnarchived(workspaces, id, undefined, signal),
       ])
-      if (!listed) {
-        showToast({
-          tone: 'error',
-          kind: 'error',
-          errorKey: 'error.undoFailed',
-          canUndo: false,
-          durationMs: TOAST_DURATION_MS,
-        })
-        setState({ pendingUndo: null })
-        return false
-      }
-
-      uiWorkspace.openSession(pendingUndo.originalSessionId)
-
+      if (!current()) return false
+      if (!listed || !visible || await uiWorkspace.openSession(id) === false) return showFailure('error.undoFailed', current())
+      if (!current()) return false
+      clearUndoWatcher()
+      setState({ pendingUndo: null })
       try {
         await remote.archiveChild({ sessionId: pendingUndo.newSessionId })
-      } catch {
-        // Best-effort cleanup of the temporary replacement session.
-      }
-
-      setState({ pendingUndo: null })
-      showToast({
-        tone: 'success',
-        kind: 'restored',
-        canUndo: false,
-        durationMs: TOAST_DURATION_MS,
-      })
+      } catch { /* Best-effort cleanup of the temporary replacement session. */ }
+      showToast({ tone: 'success', kind: 'restored', canUndo: false, durationMs: TOAST_DURATION_MS })
       return true
-    } catch (error) {
-      showToast({
-        tone: 'error',
-        kind: 'error',
-        errorKey: mapRecallErrorKey(error),
-        canUndo: false,
-        durationMs: TOAST_DURATION_MS,
-      })
-      setState({ pendingUndo: null })
-      return false
+    } catch {
+      return showFailure('error.undoFailed', current())
     } finally {
       setState({ undoing: false })
     }
@@ -675,34 +556,29 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     const paths = Array.isArray(toast?.untracked?.created)
       ? toast.untracked.created.filter(path => typeof path === 'string' && path !== '')
       : []
-    if (paths.length === 0 || state.purging || state.undoing || !sessionId) return false
+    if (signal.aborted || !paths.length || state.busySessionId !== null || state.purging || state.undoing || !sessionId) return false
     setState({ purging: true })
     try {
       const response = await remote.purgeResidues({ sessionId, paths })
-      const removed = Array.isArray(response?.value?.removed) ? response.value.removed : []
-      const removedSet = new Set(removed)
+      if (!response?.ok || state.toast?.id !== toast.id || signal.aborted) return false
+      const removed = new Set(response.value?.removed ?? [])
+      const created = paths.filter(path => !removed.has(path))
       const current = state.toast
-      setState({
-        purging: false,
-        toast: current
-          ? {
-            ...current,
-            purgedCount: (current.purgedCount ?? 0) + removedSet.size,
-            untracked: {
-              ...(current.untracked ?? { created: [], modified: [], deleted: [] }),
-              created: (current.untracked?.created ?? []).filter(path => !removedSet.has(path)),
-            },
-          }
-          : null,
-      })
-      return removedSet.size > 0
+      setState({ toast: {
+        ...current,
+        purgedCount: (current.purgedCount ?? 0) + paths.length - created.length,
+        untracked: { ...current.untracked, created },
+      } })
+      return created.length < paths.length
     } catch {
-      setState({ purging: false })
       return false
+    } finally {
+      setState({ purging: false })
     }
   }
 
   const dispose = () => {
+    lifetime.abort()
     clearUndoWatcher()
     listeners.clear()
   }

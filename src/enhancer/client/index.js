@@ -99,7 +99,7 @@ export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
       collectDocuments: actions.collectDocuments,
       inputFor,
     })
-    ctx.effect(() => registerRewriteTrigger(ctx, rewrite, t), 'prompt-enhancer: /rewrite trigger')
+    formCtx.effect(() => registerRewriteTrigger(ctx, rewrite, t), 'prompt-enhancer: /rewrite trigger')
     registerPromptSettings(formCtx, {
       form,
       navigation,

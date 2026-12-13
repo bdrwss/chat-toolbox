@@ -1,5 +1,7 @@
+import './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ChatToolboxService from '../index.js'
 import { PromptEnhancerService } from '../src/enhancer/service.js'
@@ -38,6 +40,11 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
 
     assert.ok(root.chatToolbox instanceof ChatToolboxService, 'chatToolbox service is provided')
     assert.ok(root.promptEnhancer instanceof PromptEnhancerService, 'promptEnhancer service is provided')
+    const sandbox = join(process.env.DSH_HOME, 'chat-toolbox')
+    assert.equal(root.chatToolbox.snapshots.statePath, join(sandbox, 'file-snapshots.json'))
+    assert.equal(root.chatToolbox.baselines.statePath, join(sandbox, 'workspace-baselines.json'))
+    assert.equal(root.chatToolbox.chatZhDictPath, join(sandbox, 'chat-zh.json'))
+    assert.equal(root.chatToolbox.snapshots.legacyStatePath, join(process.env.DSH_HOME, 'message-recall-pro', 'file-snapshots.json'))
     assert.equal(
       root.promptEnhancer.ctx,
       root.chatToolbox.ctx,

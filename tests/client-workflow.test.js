@@ -81,6 +81,7 @@ function createHarness(options = {}) {
     openSession(sessionId) {
       log.push({ op: 'openSession', sessionId })
       ensureSessionSurface(sessionId, '')
+      return options.openSession?.(sessionId)
     },
   }
 
@@ -216,6 +217,124 @@ test('durable recall opens replacement session BEFORE archiving original and bac
   harness.controller.dispose()
 })
 
+function readyHarness(t, options) {
+  const harness = createHarness(options)
+  t.after(() => harness.controller.dispose())
+  harness.sessionsList.set({ ids: ['s-1', 's-2'], byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } } })
+  return harness
+}
+
+test('navigation refusal, rejection or disposal leaves the original session unarchived', async t => {
+  for (const outcome of ['refuse', 'reject', 'dispose']) {
+    const h = readyHarness(t, { async openSession() {
+      await Promise.resolve()
+      if (outcome === 'reject') throw new Error('unavailable')
+      if (outcome === 'dispose') h.controller.dispose()
+      else return false
+    } })
+    assert.equal(await h.controller.recallLatest('s-1'), false)
+    assert.ok(!h.log.some(entry => entry.op === 'finalizeArchive' || entry.op === 'setDraft'))
+  }
+})
+
+test('a detached catalog cannot lose the undo record after the Host restores files', async t => {
+  for (const method of ['getSnapshot', 'subscribe']) {
+    const h = createHarness()
+    t.after(() => h.controller.dispose())
+    h.sessionsList[method] = () => { throw new Error('detached') }
+    assert.equal(await h.controller.recallLatest('s-1'), false)
+    assert.equal(h.controller.store.getSnapshot().toast.canUndo, true)
+    assert.equal(h.controller.store.getSnapshot().pendingUndo.newSessionId, 's-2')
+    assert.deepEqual(h.log, [])
+  }
+})
+
+test('failed navigation leaves a usable undo for files the Host already restored', async t => {
+  const h = readyHarness(t, { openSession: id => id !== 's-2' })
+  assert.equal(await h.controller.recallLatest('s-1'), false)
+  assert.equal(h.controller.store.getSnapshot().toast.canUndo, true)
+  assert.equal(await h.controller.undoRecall(), true)
+  assert.deepEqual(h.log.map(item => item.op), ['openSession', 'undoRecall', 'openSession', 'archiveChild'])
+})
+
+test('draft edits made while waiting for the Host follow the user into the replacement', async t => {
+  const h = readyHarness(t, { initialDraft: 'first version' })
+  const recall = h.controller.recallLatest('s-1')
+  h.facades.get('s-1').setDraft('last version')
+  assert.ok(await recall)
+  assert.equal(h.facades.get('s-2').state.getSnapshot().draft, 'last version')
+  assert.equal(h.controller.store.getSnapshot().toast.draftStatus, 'preserved')
+})
+
+test('failed undo can be retried unless the child has received new input', async t => {
+  let attempts = 0
+  const h = readyHarness(t, {
+    finalizeArchive: async () => ({ ok: true }),
+    undoRecall: async () => ++attempts === 1 ? { ok: false, error: { code: 'chatToolbox/undo-failed' } } : { ok: true },
+  })
+  assert.ok(await h.controller.recallLatest('s-1'))
+  assert.equal(await h.controller.undoRecall(), false)
+  assert.equal(h.controller.store.getSnapshot().toast.canUndo, true)
+  assert.equal(h.controller.store.getSnapshot().toast.errorKey, 'error.undoFailed')
+  assert.equal(await h.controller.undoRecall(), true)
+  assert.equal(h.log.filter(item => item.op === 'archiveChild').length, 1)
+})
+
+test('new input committed before navigation resolves also expires undo', async t => {
+  const h = readyHarness(t, { async openSession(id) {
+    h.bindings.get(id).eventSource.set({ change: { kind: 'append', entries: [
+      { event: { type: 'user/message', seq: 10, data: { source: { kind: 'user' } } } },
+    ] } })
+  } })
+  assert.ok(await h.controller.recallLatest('s-1'))
+  assert.equal(h.controller.store.getSnapshot().toast.canUndo, false)
+  assert.equal(await h.controller.undoRecall(), false)
+  assert.ok(!h.log.some(entry => entry.op === 'archiveChild'))
+})
+
+test('synchronous input delivery unsubscribes both watchers exactly once', async t => {
+  const stops = []
+  const h = readyHarness(t, { openSession(id) {
+    const { session, eventSource } = h.bindings.get(id)
+    session.subscribe = () => () => stops.push('session')
+    eventSource.subscribe = check => {
+      eventSource.set({ change: { kind: 'append', entries: [
+        { event: { type: 'user/message', seq: 1, data: { source: { kind: 'user' } } } },
+      ] } })
+      check()
+      return () => stops.push('event')
+    }
+  } })
+  assert.ok(await h.controller.recallLatest('s-1'))
+  assert.equal(h.controller.store.getSnapshot().toast.canUndo, false)
+  h.controller.dismissToast()
+  assert.deepEqual(stops, ['session', 'event'])
+})
+
+test('new input during finalization or undo never gets archived as a temporary child', async t => {
+  for (const stage of ['finalizeArchive', 'undoRecall']) {
+    const h = readyHarness(t, { [stage]: async () => {
+      h.bindings.get('s-2').session.set({ running: true })
+      return { ok: true }
+    } })
+    assert.ok(await h.controller.recallLatest('s-1'))
+    assert.equal(await h.controller.undoRecall(), false)
+    assert.equal(h.controller.store.getSnapshot().toast.canUndo, false)
+    assert.ok(!h.log.some(entry => entry.op === 'archiveChild'))
+  }
+})
+
+test('disposing while waiting for catalog arrival releases the subscription immediately', async () => {
+  const h = createHarness()
+  let unsubscribeCount = 0
+  h.sessionsList.subscribe = () => () => { unsubscribeCount++ }
+  const work = h.controller.recallLatest('s-1')
+  await Promise.resolve()
+  h.controller.dispose()
+  assert.equal(await work, false)
+  assert.equal(unsubscribeCount, 1)
+})
+
 test('preserves non-empty existing draft and lets user replace it explicitly from toast', async () => {
   const harness = createHarness({
     initialDraft: 'My unfinished notes',
@@ -253,6 +372,29 @@ test('preserves non-empty existing draft and lets user replace it explicitly fro
   assert.equal(harness.controller.store.getSnapshot().toast.draftStatus, 'filled')
 
   harness.controller.dispose()
+})
+
+test('replace keeps new input during navigation and reports attachments refused by the composer', async t => {
+  const h = createHarness({
+    initialDraft: 'notes',
+    openSession(id) { h.facades.get(id).setDraft('new input') },
+    recall: async () => ({ ok: true, value: {
+      mode: 'pending', recalledText: 'old prompt', attachmentCount: 2,
+      recalledAttachments: [{ type: 'file', data: 'YQ==' }, { error: 'missing' }],
+    } }),
+  })
+  t.after(() => h.controller.dispose())
+  await h.controller.recallPending('s-1', 'item')
+  const toast = () => h.controller.store.getSnapshot().toast
+  assert.equal(toast().attachmentCount, 1)
+  const scope = h.sessions.scope
+  h.sessions.scope = () => { h.sessions.scope = scope }
+  await h.controller.replaceDraftFromToast()
+  assert.equal(h.facades.get('s-1').state.getSnapshot().draft, 'new input')
+  assert.equal(toast().draftStatus, 'preserved')
+  await h.controller.replaceDraftFromToast()
+  assert.equal(h.facades.get('s-1').state.getSnapshot().draft, 'old prompt')
+  assert.equal(toast().attachmentCount, 2)
 })
 
 test('sending a new message in replacement session expires the undo offer automatically', async () => {

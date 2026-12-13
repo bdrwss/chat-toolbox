@@ -1,5 +1,8 @@
 import { Service } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { normalizeChatZhTarget } from './src/client/zh/target.js'
+import TYPERT_REMOTE from './remote.js'
+import { readJson, writeJson } from './src/host/json-store.js'
 import { createHostManifest } from './src/host/manifest.js'
 import { PromptEnhancerService } from './src/enhancer/service.js'
 import { configFields as ENHANCER_CONFIG_FIELDS } from './src/enhancer/host/schema.js'
@@ -11,28 +14,28 @@ import {
   findLatestRecallTarget,
   findLatestTitleEvent,
   findUserMessageById,
-  isRecallableUserMessage,
 } from './src/recall-plan.js'
 import { FileSnapshotStore } from './src/file-snapshots.js'
-import { scanManifest, diffManifest, existingDirs, pruneEmptyDirsUpTo } from './src/workspace-baseline.js'
+import { isStrictlyInside } from './src/workspace-baseline.js'
+import { captureBaseline, restoreWorkspace } from './src/host/workspace-restore.js'
 import { WorkspaceBaselineStore } from './src/workspace-baseline-store.js'
 import { createMcpConsole } from './src/mcp/console.js'
 import { readHubStatus } from './src/hub/status.js'
 import { createExpertStore } from './src/hub/experts.js'
 import { createSkillStore } from './src/hub/skills.js'
-import { normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
+import { readLive as readConfigValue, normalizeRetention, RETENTION_DEFAULTS as D, RETENTION_LIMITS as L } from './src/retention-settings.js'
 import z from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
-import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdirSync, readFileSync, statSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
-import { stat as statAsync, unlink as unlinkAsync, readFile as readFileAsync } from 'node:fs/promises'
+import { mkdirSync, readFileSync, appendFileSync } from 'node:fs'
+import { lstat, realpath, unlink } from 'node:fs/promises'
 
 /**
  * Retention settings edited on the plugin's settings page, plus the optional
  * sidebar activity bar and slash-menu Chinese-description toggles. Fields are
  * volatile so the page can change them without reloading the plugin; the host
- * re-reads them before every snapshot, recall, cleanup pass, and `uiOptions` query.
+ * refreshes retention on snapshots, restores and cleanup. UI queries only read display options.
  *
  * The prompt-enhancement half (`maxInputBytes` to `profiles`) is spread in from
  * `src/enhancer/host/schema.js`: the merged plugin owns one Loader row, so one
@@ -77,8 +80,6 @@ const CHAT_ZH_DICT_PATH = join(SNAPSHOT_STATE_DIR, 'chat-zh.json')
 const CHAT_ZH_MAX_BATCH = 20
 /** Per-fragment cap; longer values are reported as skipped instead of truncated mid-word. */
 const CHAT_ZH_MAX_CHARS = 1200
-/** Longest target language tag handed to the translator; see `normalizeChatZhTarget`. */
-const CHAT_ZH_TARGET_MAX_LENGTH = 35
 /**
  * A fragment that starts with this marker is a client diagnostics frame, not text to
  * translate: it is dropped from the batch and never reaches the translator.
@@ -93,25 +94,6 @@ const CHAT_ZH_PROBE_PREFIX = '\u0001probe:'
 const CHAT_ZH_LOG_PATH = join(SNAPSHOT_STATE_DIR, 'translate-chat.log')
 /** State written before the plugin was renamed, read once so existing restore data survives. */
 const LEGACY_SNAPSHOT_STATE_PATH = join(homedir(), '.dsh', 'message-recall-pro', 'file-snapshots.json')
-/**
- * Directory names the workspace baseline never walks. They are large, generated, or
- * version-control internals, and none of them is a place a recalled message should
- * clean up. Matching is by basename or relative-path prefix (see workspace-baseline.js).
- *
- * `__pycache__` is deliberately NOT ignored: Python writes it as a side effect of the
- * turn (e.g. a `pip --target .pdflibs` + import), so ignoring it would leave the
- * bytecode behind and keep the created directory non-empty (and therefore unpruned).
- */
-const WORKSPACE_SCAN_IGNORES = Object.freeze([
-  'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', '.next', '.turbo',
-  '.cache', '.tmp', '.venv', 'venv', '.dsh',
-])
-/**
- * Upper bound on files per baseline scan. A workspace that exceeds it is skipped
- * for that turn (the baseline is treated as unavailable) rather than risking a slow
- * scan; recall then falls back to file-tool snapshots only, exactly like today.
- */
-const WORKSPACE_SCAN_MAX_FILES = 20000
 /** Persisted workspace baselines so created-file cleanup survives a DSH restart. */
 const BASELINES_STATE_PATH = join(SNAPSHOT_STATE_DIR, 'workspace-baselines.json')
 /** Changelog shown inside PromptCraft; the package ships this exact file. */
@@ -121,38 +103,29 @@ const CHANGELOG_MAX_CHARS = 20000
 const BASELINE_MAX_MESSAGES = 40
 /** How many of the newest baselines keep their memory-only content pre-images. */
 const BASELINE_CONTENT_MAX_MESSAGES = 6
-/** Largest single file whose original bytes are kept for content-level restore. */
-const BASELINE_CONTENT_MAX_FILE_BYTES = 128 * 1024
-/** Per-message ceiling on the bytes kept for content-level restore. */
-const BASELINE_CONTENT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
-/** Binary/media extensions whose bytes are never kept for content-level restore. */
-const BASELINE_CONTENT_SKIP_EXT = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.pdf', '.zip', '.gz', '.tgz',
-  '.tar', '.7z', '.rar', '.mp3', '.mp4', '.mov', '.wav', '.woff', '.woff2', '.ttf', '.otf',
-  '.eot', '.wasm', '.exe', '.dll', '.so', '.dylib', '.node', '.bin', '.class', '.jar',
-  '.pyc', '.pyo',
-])
-
 function failure(code, message, details = {}) {
   return new RemoteError(`chatToolbox/${code}`, message, details)
 }
 
-/**
- * Turn one MCP console failure into the wire error. The console throws coded
- * plain errors so it stays testable without the Remote protocol; a failure
- * from ConfigEditor or the manager that carries no `mcp-*` code is reported as
- * `mcp-failed` with its own message rather than guessed into a narrower code.
- * @param {unknown} error Failure thrown by the MCP console.
- * @returns {RemoteError}
- */
-function mcpFailure(error) {
-  if (error instanceof RemoteError) return error
-  const code = typeof error?.code === 'string' && error.code.startsWith('mcp-') ? error.code : 'mcp-failed'
-  return failure(
-    code,
-    error instanceof Error ? error.message : 'The MCP operation failed',
-    error && typeof error.details === 'object' && error.details !== null ? error.details : {},
-  )
+/** Translate store errors at one RPC boundary. Keep cancellation and coded errors intact. */
+async function callStore(scope, signal, run) {
+  signal?.throwIfAborted()
+  try {
+    return await run()
+  } catch (error) {
+    if (signal?.aborted || error instanceof RemoteError) throw error
+    const code = typeof error?.code === 'string' && error.code.startsWith(`${scope}-`) ? error.code : `${scope}-failed`
+    const name = scope === 'mcp' ? 'MCP' : scope
+    throw failure(code, error instanceof Error ? error.message : `The ${name} operation failed`,
+      error?.details && typeof error.details === 'object' ? error.details : {})
+  }
+}
+
+function skillScope(request) {
+  return {
+    sessionId: typeof request?.sessionId === 'string' ? request.sessionId : undefined,
+    cwd: typeof request?.cwd === 'string' ? request.cwd : undefined,
+  }
 }
 
 /** Apply the standard @Remote decorator from plain JavaScript at service construction. */
@@ -165,42 +138,7 @@ export function markRemote(instance, name) {
   })
 }
 
-export { createHostManifest }
-
-/**
- * Turn one expert-store failure into the wire error. The store throws coded
- * plain errors so it stays testable without the Remote protocol; a failure from
- * the preset registry that carries no `expert-` code is reported as
- * `expert-failed` with its own message rather than guessed into a narrower code.
- * @param {unknown} error Failure thrown by the expert store.
- * @returns {RemoteError}
- */
-function expertFailure(error) {
-  if (error instanceof RemoteError) return error
-  const code = typeof error?.code === 'string' && error.code.startsWith('expert-') ? error.code : 'expert-failed'
-  return failure(
-    code,
-    error instanceof Error ? error.message : 'The expert operation failed',
-    error && typeof error.details === 'object' && error.details !== null ? error.details : {},
-  )
-}
-
-/**
- * Turn a skill-store failure into the wire error. Validation details and the
- * stable `skill-*` code reach the form; unrelated I/O errors get the generic
- * `skill-failed` code.
- * @param {unknown} error Failure thrown by the skill store.
- * @returns {RemoteError}
- */
-function skillFailure(error) {
-  if (error instanceof RemoteError) return error
-  const code = typeof error?.code === 'string' && error.code.startsWith('skill-') ? error.code : 'skill-failed'
-  return failure(
-    code,
-    error instanceof Error ? error.message : 'The skill operation failed',
-    error && typeof error.details === 'object' && error.details !== null ? error.details : {},
-  )
-}
+export { createHostManifest, normalizeChatZhTarget }
 
 function modelSelectionsEqual(left, right) {
   if (!left && !right) return true
@@ -266,6 +204,7 @@ export async function loadRecalledAttachments(store, content, signal) {
       if (!store || !ref) throw new Error('attachment store unavailable')
       if (block.type === 'image') {
         const stored = await store.readImage(ref, signal)
+        signal?.throwIfAborted()
         if (stored?.data && stored.data.byteLength > RECALL_ATTACHMENT_MAX_BYTES) {
           out.push({ type: 'image', ...(name === undefined ? {} : { name }), error: true })
           continue
@@ -281,11 +220,13 @@ export async function loadRecalledAttachments(store, content, signal) {
         let bytes = 0
         let tooLarge = false
         for await (const chunk of store.readFileStream(ref, signal)) {
+          signal?.throwIfAborted()
           const buf = Buffer.from(chunk)
           bytes += buf.byteLength
           if (bytes > RECALL_ATTACHMENT_MAX_BYTES) { tooLarge = true; break }
           chunks.push(buf)
         }
+        signal?.throwIfAborted()
         if (tooLarge) {
           out.push({ type: 'file', ...(name === undefined ? {} : { name }), error: true })
           continue
@@ -318,36 +259,21 @@ export function translationFailureCode(error) {
   return 'failed'
 }
 
-/**
- * Validate a target language tag before it reaches the translator or the client.
- * Only a plain tag of ASCII letters and digits (`zh-CN`, `ja`) of at most
- * `CHAT_ZH_TARGET_MAX_LENGTH` characters is accepted; anything else, including a
- * non-string, yields `null` so callers fall back to their default instead of
- * forwarding an arbitrary string.
- * @param {unknown} value
- * @returns {string | null} The trimmed tag, or `null` when the value is not a valid tag.
- */
-export function normalizeChatZhTarget(value) {
-  if (typeof value !== 'string') return null
-  const tag = value.trim()
-  if (tag === '' || tag.length > CHAT_ZH_TARGET_MAX_LENGTH) return null
-  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(tag) ? tag : null
-}
-
-/** Unwrap a schemastery ref (`.get()`) to its plain value; anything else passes through. */
-function readConfigValue(raw) {
-  let value = raw
-  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
-    try { value = value.get() } catch { return undefined }
-  }
-  return value
-}
-
-/** Read one boolean config field as on/off, tolerating schemastery refs and plain values. */
 function readToggle(raw) {
-  return typeof raw === 'object' && raw !== null && typeof raw.get === 'function'
-    ? raw.get() !== false
-    : raw !== false
+  return readConfigValue(raw) !== false
+}
+
+function dictionaryEntries(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).filter(([key, value]) => key && typeof value === 'string' && value))
+}
+
+/** A missing, replaced or malformed dictionary must not keep the old cache alive. */
+function readDictionary(path, cache) {
+  return readJson(path, cache, raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Expected a dictionary')
+    return dictionaryEntries(raw)
+  }, {})
 }
 
 /** The configured conversation translation target when it is a valid tag, else `zh-CN`. */
@@ -423,7 +349,9 @@ export default class ChatToolboxService extends TypertRemoteService {
     const { settings, issues } = normalizeRetention(this.config)
     for (const issue of issues) ctx.logger?.warn?.('chat-toolbox: setting %s', issue)
     this.appliedSettings = JSON.stringify(settings)
+    const onError = error => ctx.logger?.warn?.('chat-toolbox: state persistence failed: %s', error?.message ?? error)
     this.snapshots = new FileSnapshotStore(undefined, {
+      onError,
       statePath: SNAPSHOT_STATE_PATH,
       legacyStatePath: LEGACY_SNAPSHOT_STATE_PATH,
       ...settings,
@@ -438,6 +366,7 @@ export default class ChatToolboxService extends TypertRemoteService {
      * memory-only `content` pre-images. The manifest persists across restarts.
      */
     this.baselines = new WorkspaceBaselineStore(undefined, {
+      onError,
       statePath: BASELINES_STATE_PATH,
       persist: settings.persist,
       now: () => this.snapshots.now(),
@@ -483,32 +412,9 @@ export default class ChatToolboxService extends TypertRemoteService {
       sessionCatalog: () => this.ctx.get('sessionSkillCatalog'),
       registry: () => this.ctx.get('skills'),
     })
-    markRemote(this, 'recall')
-    markRemote(this, 'finalizeArchive')
-    markRemote(this, 'undoRecall')
-    markRemote(this, 'purgeResidues')
-    markRemote(this, 'archiveChild')
-    markRemote(this, 'uiOptions')
-    markRemote(this, 'changelog')
-    markRemote(this, 'scanSlash')
-    markRemote(this, 'translateSlash')
-    markRemote(this, 'translateChat')
-    markRemote(this, 'saveSlashOverrides')
-    markRemote(this, 'mcpOverview')
-    markRemote(this, 'mcpStatuses')
-    markRemote(this, 'mcpSaveServer')
-    markRemote(this, 'mcpRemoveServer')
-    markRemote(this, 'mcpProbeServer')
-    markRemote(this, 'mcpRestartServer')
-    markRemote(this, 'hubStatus')
-    markRemote(this, 'expertsOverview')
-    markRemote(this, 'expertsRead')
-    markRemote(this, 'expertsSave')
-    markRemote(this, 'expertsRemove')
-    markRemote(this, 'skillsOverview')
-    markRemote(this, 'skillsRead')
-    markRemote(this, 'skillsSave')
-    markRemote(this, 'skillsRemove')
+    for (const { namespace, method } of TYPERT_REMOTE.descriptors) {
+      if (namespace === 'chatToolbox') markRemote(this, method)
+    }
   }
 
   [Service.init]() {
@@ -526,7 +432,10 @@ export default class ChatToolboxService extends TypertRemoteService {
     this.ctx.effect(() => this.experts.start(), 'chat-toolbox: expert presets')
 
     this.scheduleCleanup()
-    this.ctx.effect(() => () => { this.stopCleanupTimer() }, 'chat-toolbox: periodic cleanup timer')
+    this.ctx.effect(() => async () => {
+      this.stopCleanupTimer()
+      await Promise.all([this.snapshots.close(), this.baselines.close()])
+    }, 'chat-toolbox: stop cleanup and drain state writes')
 
     // Attribute file changes to the user message whose turn is running, and record
     // the workspace baseline used to detect files created outside the file tools.
@@ -538,6 +447,10 @@ export default class ChatToolboxService extends TypertRemoteService {
       const messageId = String(message.id ?? '')
       this.snapshots.setActiveMessage(sessionId, messageId)
       void this.recordBaseline(sessionId, messageId)
+    })
+
+    this.ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/end') this.snapshots.finishTurn(session.id)
     })
 
     // Snapshot a file's original content right before a tool writes, edits, or deletes it.
@@ -558,11 +471,17 @@ export default class ChatToolboxService extends TypertRemoteService {
     for (const issue of issues) this.ctx.logger?.warn?.('chat-toolbox: setting %s', issue)
     this.appliedSettings = serialized
     this.snapshots.configure(settings)
-    this.baselines.persistEnabled = settings.persist
-    this.baselines.maxMessages = Math.min(settings.maxMessages, BASELINE_MAX_MESSAGES)
-    if (this.baselines.persisting) void this.baselines.save()
+    this.baselines.configure({ persist: settings.persist, maxMessages: Math.min(settings.maxMessages, BASELINE_MAX_MESSAGES) })
+    this.trimBaselineUndo()
     this.scheduleCleanup()
     return settings
+  }
+
+  trimBaselineUndo() {
+    const limit = this.snapshots.maxRedo
+    while (this.baselineRedoBySession.size > limit) {
+      this.baselineRedoBySession.delete(this.baselineRedoBySession.keys().next().value)
+    }
   }
 
   stopCleanupTimer() {
@@ -576,7 +495,7 @@ export default class ChatToolboxService extends TypertRemoteService {
     const minutes = this.snapshots.settings.pruneIntervalMinutes
     if (minutes === this.cleanupInterval && (minutes === 0) === (this.cleanupTimer === undefined)) return
     this.stopCleanupTimer()
-    if (minutes <= 0) return
+    if (minutes <= 0 || this.snapshots.closed) return
     this.cleanupInterval = minutes
     this.cleanupTimer = setInterval(() => {
       this.refreshSettings()
@@ -599,6 +518,7 @@ export default class ChatToolboxService extends TypertRemoteService {
       const fs = this.ctx.get('fs')
       const path = fs?.processPath ? fs.processPath(target) : target?.displayPath
       if (sessionId === undefined) return
+      this.refreshSettings()
       await this.snapshots.capture(sessionId, path)
     } catch (error) {
       this.ctx.logger?.warn?.('chat-toolbox: snapshot before change failed: %s', error?.message ?? error)
@@ -620,177 +540,29 @@ export default class ChatToolboxService extends TypertRemoteService {
   async recordBaseline(sessionId, messageId) {
     try {
       const root = this.workspaceRootFor(sessionId)
-      if (root === undefined) return
-      const baseline = await scanManifest(root, { ignore: WORKSPACE_SCAN_IGNORES, maxFiles: WORKSPACE_SCAN_MAX_FILES })
-      if (baseline.truncated) {
-        this.ctx.logger?.warn?.('chat-toolbox: workspace baseline skipped for %s (more than %d files)', root, WORKSPACE_SCAN_MAX_FILES)
-        return
-      }
-      const content = await this.captureBaselineContent(root, baseline.entries)
-      this.baselines.set(messageId, {
-        root,
-        startedAt: this.snapshots.now(),
-        entries: baseline.entries,
-        dirs: baseline.dirs,
-        content,
-      })
+      const record = this.snapshots.byMessage.get(messageId)
+      if (!root || !record || this.baselines.closed || this.baselines.get(messageId)) return
+      const baseline = await captureBaseline(root, this.snapshots.now())
+      // A late scan must not resurrect a recalled or evicted message.
+      if (this.baselines.closed || this.baselines.get(messageId)) return
+      if (!baseline) this.ctx.logger?.warn?.('chat-toolbox: workspace scan incomplete for %s', root)
+      else if (record === this.snapshots.byMessage.get(messageId)) this.baselines.set(messageId, baseline)
     } catch (error) {
-      this.ctx.logger?.warn?.('chat-toolbox: workspace baseline failed for %s: %s', sessionId, error?.message ?? error)
+      this.ctx.logger?.warn?.('chat-toolbox: workspace baseline failed: %s', error?.message ?? error)
     }
   }
 
-  /**
-   * Read the original bytes of small text-like files so an in-place edit or delete
-   * made outside the file tools can be restored. Bounded per file and per message;
-   * binary/media files are skipped. Kept in memory only (never persisted).
-   */
-  async captureBaselineContent(root, entries) {
-    const content = new Map()
-    let total = 0
-    for (const [rel, meta] of entries) {
-      if (meta.size > BASELINE_CONTENT_MAX_FILE_BYTES) continue
-      const dot = rel.lastIndexOf('.')
-      const ext = dot >= 0 ? rel.slice(dot).toLowerCase() : ''
-      if (BASELINE_CONTENT_SKIP_EXT.has(ext)) continue
-      if (total + meta.size > BASELINE_CONTENT_MAX_MESSAGE_BYTES) break
-      try {
-        const bytes = await readFileAsync(join(root, rel))
-        content.set(rel, bytes)
-        total += bytes.length
-      } catch { /* file vanished or is unreadable: skip its pre-image */ }
-    }
-    return content
-  }
-
-  /**
-   * Diff each recalled message's baseline against the current workspace, register
-   * files it created as "absent" in the snapshot store, and collect the in-place
-   * edits/deletes made outside the file tools (which cannot be content-restored).
-   * Returns the created files (for directory pruning) plus the absolute paths of the
-   * un-restorable modified/deleted files so the recall toast can report them.
-   */
-  async collectCreatedFiles(ids) {
-    const createdInfo = []
-    const untrackedModified = []
-    const untrackedDeleted = []
-    const byRoot = new Map()
-    for (const id of ids) {
-      const baseline = this.baselines.get(id)
-      if (!baseline) continue
-      if (!byRoot.has(baseline.root)) byRoot.set(baseline.root, [])
-      byRoot.get(baseline.root).push({ id, baseline })
-    }
-    for (const [root, group] of byRoot) {
-      let after
-      try {
-        after = await scanManifest(root, { ignore: WORKSPACE_SCAN_IGNORES, maxFiles: WORKSPACE_SCAN_MAX_FILES })
-      } catch (error) {
-        this.ctx.logger?.warn?.('chat-toolbox: workspace rescan failed for %s: %s', root, error?.message ?? error)
-        continue
-      }
-      if (after.truncated) continue
-      for (const { id, baseline } of group) {
-        const { created, modified, deleted } = diffManifest(baseline.entries, after.entries)
-        const record = this.snapshots.byMessage.get(id)
-        const tracked = new Set(record ? [...record.files.keys()].map(abs => relative(root, abs)) : [])
-        // Treat a path as "created" only when it is both absent from the baseline and
-        // freshly written after the turn started. The mtime guard prevents an old file
-        // that the baseline happened to miss (e.g. an unreadable directory) from being
-        // deleted: a genuinely created file always carries an mtime at/after turn start.
-        const freshAfter = baseline.startedAt - 2000 // 2s clock-skew tolerance
-        const createdNew = created.filter(rel => {
-          if (tracked.has(rel)) return false
-          const entry = after.entries.get(rel)
-          return entry !== undefined && entry.mtimeMs >= freshAfter
-        })
-        let untrackedModifiedRel = modified.filter(rel => !tracked.has(rel))
-        let untrackedDeletedRel = deleted.filter(rel => !tracked.has(rel))
-
-        // Content-level restore: if the turn start kept the file's original bytes, seed
-        // them into the snapshot store so an in-place edit or deletion outside the file
-        // tools is restored too, not merely reported.
-        const contentPreImages = baseline.content instanceof Map ? baseline.content : null
-        if (contentPreImages && contentPreImages.size > 0) {
-          const restoredSet = new Set()
-          for (const rel of [...untrackedModifiedRel, ...untrackedDeletedRel]) {
-            const preImage = contentPreImages.get(rel)
-            if (preImage === undefined) continue
-            if (this.snapshots.addOriginal(id, join(root, rel), preImage)) restoredSet.add(rel)
-          }
-          if (restoredSet.size > 0) {
-            untrackedModifiedRel = untrackedModifiedRel.filter(rel => !restoredSet.has(rel))
-            untrackedDeletedRel = untrackedDeletedRel.filter(rel => !restoredSet.has(rel))
-          }
-        }
-
-        if (untrackedModifiedRel.length > 0 || untrackedDeletedRel.length > 0) {
-          this.ctx.logger?.warn?.(
-            'chat-toolbox: %d file(s) changed by shell/design tools in %s cannot be content-restored: %s',
-            untrackedModifiedRel.length + untrackedDeletedRel.length, root,
-            [...untrackedModifiedRel, ...untrackedDeletedRel].join(', '),
-          )
-        }
-        for (const rel of untrackedModifiedRel) untrackedModified.push(join(root, rel))
-        for (const rel of untrackedDeletedRel) untrackedDeleted.push(join(root, rel))
-        if (createdNew.length === 0) continue
-        const absList = createdNew.map(rel => join(root, rel))
-        if (this.snapshots.addCreated(id, absList) > 0) {
-          const existed = existingDirs(root, baseline)
-          for (const abs of absList) createdInfo.push({ abs, root, existed })
-        }
-      }
-    }
-    return { createdInfo, untrackedModified, untrackedDeleted }
-  }
-
-  /** Remove empty directories a recalled message created, after its files are gone. */
-  async pruneCreatedDirs(createdInfo) {
-    for (const { abs, root, existed } of createdInfo) {
-      if (existsSync(abs)) continue // restore failed to delete it: leave the tree alone
-      try {
-        await pruneEmptyDirsUpTo(dirname(abs), root, existed)
-      } catch (error) {
-        this.ctx.logger?.warn?.('chat-toolbox: pruning empty directories under %s failed: %s', root, error?.message ?? error)
-      }
-    }
-  }
-
-  /** Restore files changed by the recalled message and every later recalled message. */
-  async restoreFilesForRecall(events, targetSeq) {
+  restoreFilesForRecall(events, targetSeq, undoSessionId) {
     this.refreshSettings()
-    const ids = []
-    for (let i = targetSeq; i < events.length; i += 1) {
-      const event = events[i]
-      if (isRecallableUserMessage(event) && event.data?.id !== undefined) ids.push(String(event.data.id))
-    }
-    // Register files created outside the file tools as "absent before" so restore unlinks them.
-    const { createdInfo, untrackedModified, untrackedDeleted } = await this.collectCreatedFiles(ids)
-    const result = await this.snapshots.restore(ids)
-    await this.pruneCreatedDirs(createdInfo)
-    const removedBaselines = []
-    for (const id of ids) {
-      const record = this.baselines.get(id)
-      if (record !== undefined) removedBaselines.push({ id, record })
-      this.baselines.delete(id)
-    }
-    for (const failed of result.failed) {
-      this.ctx.logger?.warn?.('chat-toolbox: restoring %s failed: %s', failed.path, failed.message)
-    }
-    // Created files that restore could not remove stay on disk; report them (plus the
-    // modified/deleted files that had no pre-image) so the toast can list and clean up.
-    const remainingCreated = createdInfo.filter(info => existsSync(info.abs)).map(info => info.abs)
-    return {
-      ...result,
-      cleanedCount: createdInfo.length - remainingCreated.length,
-      untracked: { created: remainingCreated, modified: untrackedModified, deleted: untrackedDeleted },
-      baselines: removedBaselines,
-    }
+    return restoreWorkspace(this, events, targetSeq, undoSessionId, (operation, error) => {
+      this.ctx.logger?.warn?.('chat-toolbox: workspace %s failed: %s', operation, error?.message ?? error)
+    })
   }
 
   /**
    * Delete files the recall toast lists as untracked residues (created files the
    * automatic rollback could not remove). Every path is confined to the session's
-   * workspace root; an empty directory left behind is pruned. Returns the removed
+   * workspace root. Returns the removed
    * and failed paths.
    */
   async purgeResidues(request, signal) {
@@ -803,27 +575,27 @@ export default class ChatToolboxService extends TypertRemoteService {
     if (paths.length === 0) return { removed: [], failed: [] }
     const removed = []
     const failed = []
+    let resolvedRoot
     for (const raw of paths) {
       if (typeof raw !== 'string' || raw === '') continue
       const abs = resolve(raw)
-      const rel = relative(root, abs)
-      // Only a leading parent segment (`..` or `../…`) leaves the workspace.
-      // A first segment that merely starts with two dots (`..cache/x`) is a
-      // perfectly valid in-workspace path, so the bare startsWith check was
-      // both too strict and a false "outside" report to the user.
-      if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      if (!isStrictlyInside(root, abs)) {
         failed.push({ path: raw, message: 'path is outside the workspace' })
         continue
       }
       try {
-        let info = null
-        try { info = await statAsync(abs) } catch { info = null }
-        if (info === null) { removed.push(abs); continue } // already gone
+        const info = await lstat(abs)
         if (!info.isFile()) { failed.push({ path: raw, message: 'not a regular file' }); continue }
-        await unlinkAsync(abs)
+        resolvedRoot ??= await realpath(root)
+        if (!isStrictlyInside(resolvedRoot, await realpath(abs))) {
+          failed.push({ path: raw, message: 'path is outside the workspace' })
+          continue
+        }
+        await unlink(abs)
         removed.push(abs)
       } catch (error) {
-        failed.push({ path: raw, message: error?.message ?? String(error) })
+        if (error?.code === 'ENOENT') removed.push(abs)
+        else failed.push({ path: raw, message: error?.message ?? String(error) })
       }
     }
     return { removed, failed }
@@ -898,56 +670,35 @@ export default class ChatToolboxService extends TypertRemoteService {
         throw failure('subagent-unsupported', 'Subagent sessions do not support message recall', { sessionId })
       }
 
-      // Path 1: Pending inbox recall (in-place removal without leaving the session).
-      const wantsPending = itemId !== undefined || (latest === true && targetSeq === undefined)
-      if (wantsPending) {
-        const liveAgent = this.ctx.agents.get(sessionId)
-        const pending = findPendingUserMessage(liveAgent, itemId)
-        if (pending !== null) {
-          const summary = extractMessageContentSummary(pending.message.content)
+      // Load attachments before removing the queued item. If the agent claims
+      // it during that read, follow its ID even when the user clicked “latest”.
+      let resolvedTargetSeq = targetSeq
+      if (itemId !== undefined || (latest === true && targetSeq === undefined)) {
+        const pending = findPendingUserMessage(this.ctx.agents.get(sessionId), itemId)?.message
+        if (pending) {
+          const summary = extractMessageContentSummary(pending.content)
+          const recalledAttachments = await loadRecalledAttachments(this.attachmentStore(), pending.content, signal)
+          signal?.throwIfAborted()
           try {
-            await this.ctx.sessionController.updateQueue({
-              sessionId,
-              itemId: pending.message.id,
-              action: { kind: 'remove' },
-            })
+            await this.ctx.sessionController.updateQueue({ sessionId, itemId: pending.id, action: { kind: 'remove' } })
             return {
-              mode: 'pending',
-              originalSessionId: sessionId,
-              strategy: 'pending',
-              recalledText: summary.text,
-              attachmentCount: summary.attachmentCount,
-              recalledAttachments: await loadRecalledAttachments(this.attachmentStore(), pending.message.content, signal),
-              hadToolCalls: false,
-              removedMessageCount: 1,
+              mode: 'pending', originalSessionId: sessionId, strategy: 'pending',
+              recalledText: summary.text, attachmentCount: summary.attachmentCount,
+              recalledAttachments, hadToolCalls: false, removedMessageCount: 1,
             }
           } catch (error) {
             if (!isQueueItemNotFoundError(error)) throw error
-            // Item was claimed between click and RPC; fall through to durable recall below.
+            signal?.throwIfAborted()
+            const previous = observation
+            observation = await this.ctx.sessionQuery.observeSession(sessionId)
+            previous[Symbol.dispose]?.()
           }
-        } else if (itemId !== undefined) {
-          // Live agent absent or item already claimed: check durable log for the claimed message id.
-          const claimed = findUserMessageById(observation.events, itemId)
-          if (claimed === null) {
-            throw failure('target-not-found', 'The pending message is no longer available to recall', { sessionId, itemId })
-          }
-          return await this.runDurableRecall(sessionId, observation, claimed.seq, signal)
         }
-      }
-
-      // Path 2: Durable committed user/steering message recall.
-      let resolvedTargetSeq = targetSeq
-      if (resolvedTargetSeq === undefined && itemId !== undefined) {
-        // Re-observe fresh events in case the pending item was just claimed.
-        const fresh = await this.ctx.sessionQuery.observeSession(sessionId)
-        try {
-          const claimed = findUserMessageById(fresh.events, itemId)
-          if (claimed === null) {
-            throw failure('target-not-found', 'The pending message is no longer available to recall', { sessionId, itemId })
-          }
-          return await this.runDurableRecall(sessionId, fresh, claimed.seq, signal)
-        } finally {
-          fresh[Symbol.dispose]?.()
+        const id = pending?.id ?? itemId
+        if (id !== undefined) {
+          const claimed = findUserMessageById(observation.events, id)
+          if (!claimed) throw failure('target-not-found', 'The pending message is no longer available to recall', { sessionId, itemId: id })
+          resolvedTargetSeq = claimed.seq
         }
       }
       if (resolvedTargetSeq === undefined && latest === true) {
@@ -980,12 +731,7 @@ export default class ChatToolboxService extends TypertRemoteService {
     const wasPinned = this.ctx.workspaceRegistry.pinnedSessionIds.includes(sessionId)
     const titleService = this.ctx.get('sessionTitle')
     const liveTitle = liveSession && titleService ? titleService.get(liveSession) : undefined
-    const eventTitle = findLatestTitleEvent(observation.events)
-    const originalTitle = liveTitle
-      ? { title: liveTitle.title, source: liveTitle.source ?? null }
-      : eventTitle
-        ? { title: eventTitle.title, source: eventTitle.source ?? null }
-        : null
+    const originalTitle = liveTitle ?? findLatestTitleEvent(observation.events)
 
     const presetService = this.ctx.get('agentPresets')
     const agentPreset = (liveSession && presetService?.presetForSession?.(liveSession))
@@ -1009,8 +755,8 @@ export default class ChatToolboxService extends TypertRemoteService {
 
     signal?.throwIfAborted()
 
-    // Roll back file changes made by the recalled message and every later recalled message.
-    const fileRestore = await this.restoreFilesForRecall(observation.events, targetSeq)
+    const recalledAttachments = await loadRecalledAttachments(this.attachmentStore(), plan.content, signal)
+    signal?.throwIfAborted()
 
     let newSessionId
     if (plan.strategy === 'fresh-blank') {
@@ -1090,9 +836,12 @@ export default class ChatToolboxService extends TypertRemoteService {
       }
     }
 
-    await this.snapshots.setRedo(newSessionId, fileRestore.redo)
-    if (Array.isArray(fileRestore.baselines) && fileRestore.baselines.length > 0) {
+    // A failed fork or create must leave the user's files and snapshots intact.
+    signal?.throwIfAborted()
+    const fileRestore = await this.restoreFilesForRecall(observation.events, targetSeq, newSessionId)
+    if (fileRestore.baselines.length) {
       this.baselineRedoBySession.set(newSessionId, fileRestore.baselines)
+      this.trimBaselineUndo()
     }
 
     // Do NOT archive sessionId here: the client switches to newSessionId first and then calls finalizeArchive(),
@@ -1105,7 +854,7 @@ export default class ChatToolboxService extends TypertRemoteService {
       boundarySeq: plan.boundarySeq,
       recalledText: plan.text,
       attachmentCount: plan.attachmentCount,
-      recalledAttachments: await loadRecalledAttachments(this.attachmentStore(), plan.content, signal),
+      recalledAttachments,
       hadToolCalls: plan.hadToolCalls,
       removedMessageCount: plan.removedMessageCount,
       untracked: fileRestore.untracked,
@@ -1134,26 +883,18 @@ export default class ChatToolboxService extends TypertRemoteService {
     signal?.throwIfAborted()
     this.assertSessionAccess(request.originalSessionId)
     this.assertSessionAccess(request.newSessionId)
+    const ids = [request.originalSessionId, request.newSessionId]
+    if (ids.some(id => this.inFlight.has(id))) throw failure('busy', 'Recall or undo is already in progress')
+    for (const id of ids) this.inFlight.add(id)
     try {
       await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
-      const redo = this.snapshots.peekRedo(request.newSessionId)
+      const failed = await this.snapshots.restoreRedo(request.newSessionId)
+      if (failed.length) {
+        for (const item of failed) this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
+        throw failure('undo-failed', 'Some files could not be restored', { sessionId: request.originalSessionId })
+      }
       const baselines = this.baselineRedoBySession.get(request.newSessionId)
-      if (redo) {
-        const failed = await this.snapshots.reapply(redo)
-        if (failed.length === 0) {
-          // Only drop the redo once every file was restored; a partial failure
-          // keeps the entry so a later undo can retry the remaining paths.
-          await this.snapshots.clearRedo(request.newSessionId)
-          if (baselines) {
-            for (const { id, record } of baselines) this.baselines.set(id, record)
-            this.baselineRedoBySession.delete(request.newSessionId)
-          }
-        } else {
-          for (const item of failed) {
-            this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
-          }
-        }
-      } else if (baselines) {
+      if (baselines) {
         for (const { id, record } of baselines) this.baselines.set(id, record)
         this.baselineRedoBySession.delete(request.newSessionId)
       }
@@ -1171,6 +912,8 @@ export default class ChatToolboxService extends TypertRemoteService {
       throw failure('undo-failed', error instanceof Error ? error.message : 'Failed to restore original session', {
         sessionId: request.originalSessionId,
       })
+    } finally {
+      for (const id of ids) this.inFlight.delete(id)
     }
   }
 
@@ -1189,58 +932,14 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
   }
 
-  /**
-   * Read the user's slash-menu description overrides, cached by file mtime. A
-   * missing, unreadable, or malformed file yields `{}` so the client falls back to
-   * the built-in dictionary; this never throws into the `uiOptions` query.
-   * @returns {Record<string, string>}
-   */
   readSlashZhOverrides() {
-    try {
-      const stat = statSync(this.slashZhOverridesPath)
-      if (!stat.isFile()) return {}
-      if (this.slashZhCache && this.slashZhCache.mtimeMs === stat.mtimeMs) return this.slashZhCache.value
-      const parsed = JSON.parse(readFileSync(this.slashZhOverridesPath, 'utf8'))
-      const value = {}
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const [key, val] of Object.entries(parsed)) {
-          if (typeof key === 'string' && key !== '' && typeof val === 'string' && val !== '') value[key] = val
-        }
-      }
-      this.slashZhCache = { mtimeMs: stat.mtimeMs, value }
-      return value
-    } catch {
-      return {}
-    }
+    this.slashZhCache = readDictionary(this.slashZhOverridesPath, this.slashZhCache)
+    return this.slashZhCache.value
   }
 
-  /**
-   * Read the user's conversation dictionary, cached by file mtime and size. The size
-   * is part of the key so a rewrite that keeps the timestamp still refreshes the cache.
-   * Same contract as `readSlashZhOverrides`: a missing, unreadable, or malformed file
-   * yields `{}` so the client falls back to its built-in entries, and nothing throws
-   * into `uiOptions`.
-   * @returns {Record<string, string>}
-   */
   readChatZhDict() {
-    try {
-      const stat = statSync(this.chatZhDictPath)
-      if (!stat.isFile()) return {}
-      if (this.chatZhCache
-        && this.chatZhCache.mtimeMs === stat.mtimeMs
-        && this.chatZhCache.size === stat.size) return this.chatZhCache.value
-      const parsed = JSON.parse(readFileSync(this.chatZhDictPath, 'utf8'))
-      const value = {}
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const [key, val] of Object.entries(parsed)) {
-          if (typeof key === 'string' && key !== '' && typeof val === 'string' && val !== '') value[key] = val
-        }
-      }
-      this.chatZhCache = { mtimeMs: stat.mtimeMs, size: stat.size, value }
-      return value
-    } catch {
-      return {}
-    }
+    this.chatZhCache = readDictionary(this.chatZhDictPath, this.chatZhCache)
+    return this.chatZhCache.value
   }
 
   /** Read one string config field, tolerating schemastery refs and plain values. */
@@ -1459,16 +1158,11 @@ export default class ChatToolboxService extends TypertRemoteService {
   /** Merge overrides into the user slash-zh.json dictionary, persist, and return the merged map. */
   async saveSlashOverrides(request, signal) {
     signal?.throwIfAborted()
-    const merged = { ...this.readSlashZhOverrides() }
-    const entries = request?.entries
-    if (entries && typeof entries === 'object' && !Array.isArray(entries)) {
-      for (const [key, value] of Object.entries(entries)) {
-        if (typeof key === 'string' && key !== '' && typeof value === 'string' && value !== '') merged[key] = value
-      }
-    }
     try {
-      mkdirSync(dirname(this.slashZhOverridesPath), { recursive: true })
-      writeFileSync(this.slashZhOverridesPath, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
+      const current = readDictionary(this.slashZhOverridesPath)
+      if (current.error) throw current.error
+      const merged = { ...current.value, ...dictionaryEntries(request?.entries) }
+      writeJson(this.slashZhOverridesPath, merged)
       this.slashZhCache = null
       return { overrides: merged }
     } catch (error) {
@@ -1476,96 +1170,30 @@ export default class ChatToolboxService extends TypertRemoteService {
     }
   }
 
-  /**
-   * Read the managed MCP servers: configured entries with their drafts and
-   * origins, plus plugin-registered and retained servers the manager reports.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} The settings page overview payload.
-   */
-  async mcpOverview(signal) {
-    signal?.throwIfAborted()
-    try {
-      return this.mcp.overview()
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  // Keep concrete methods for Typert introspection. The wire signatures and
+  // descriptions are owned by the merged protocol and Host manifest.
+  mcpOverview(signal) {
+    return callStore('mcp', signal, () => this.mcp.overview())
   }
 
-  /**
-   * Read runtime statuses only, so the page can poll without re-reading the
-   * profile document on every tick.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ servers: Array<{ name: string, configured: boolean, status: object }> }>}
-   */
-  async mcpStatuses(signal) {
-    signal?.throwIfAborted()
-    try {
-      return this.mcp.statuses()
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  mcpStatuses(signal) {
+    return callStore('mcp', signal, () => this.mcp.statuses())
   }
 
-  /**
-   * Add, edit, rename, enable, or disable one configured MCP server. Only the
-   * manager row's `servers` map is rewritten.
-   * @param {{ name: string, originalName?: string, draft: object }} request Entry to write.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ name: string, entryId: string }>} The stored name and owning row id.
-   */
-  async mcpSaveServer(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.mcp.save(request)
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  mcpSaveServer(request, signal) {
+    return callStore('mcp', signal, () => this.mcp.save(request))
   }
 
-  /**
-   * Delete a user-added MCP server, or restore an inherited one to its base
-   * entry when `restore` is true.
-   * @param {{ name: string, restore?: boolean }} request Removal intent.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ removed: true }>}
-   */
-  async mcpRemoveServer(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.mcp.remove(request)
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  mcpRemoveServer(request, signal) {
+    return callStore('mcp', signal, () => this.mcp.remove(request))
   }
 
-  /**
-   * Probe one saved MCP server without touching its live instance.
-   * @param {{ name: string }} request Server to probe.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} Normalized probe result.
-   */
-  async mcpProbeServer(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.mcp.probe(request, signal)
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  mcpProbeServer(request, signal) {
+    return callStore('mcp', signal, () => this.mcp.probe(request, signal))
   }
 
-  /**
-   * Rebuild one MCP server with a fresh reconnect budget.
-   * @param {{ name: string }} request Server to restart.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ restarted: true }>}
-   */
-  async mcpRestartServer(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.mcp.restart(request)
-    } catch (error) {
-      throw mcpFailure(error)
-    }
+  mcpRestartServer(request, signal) {
+    return callStore('mcp', signal, () => this.mcp.restart(request))
   }
 
   /**
@@ -1585,131 +1213,35 @@ export default class ChatToolboxService extends TypertRemoteService {
     }, signal)
   }
 
-  /**
-   * Read the expert tab's two lists: the Host's presets and the plugin's own
-   * experts, each with its current registration state.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} The overview payload.
-   */
-  async expertsOverview(signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.experts.overview()
-    } catch (error) {
-      throw expertFailure(error)
-    }
+  expertsOverview(signal) {
+    return callStore('expert', signal, () => this.experts.overview())
   }
 
-  /**
-   * Read one preset's YAML composition, or one stored expert with its prompt.
-   * @param {{ id: string }} request Preset id or expert id.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} The detail payload.
-   */
-  async expertsRead(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.experts.read(request?.id)
-    } catch (error) {
-      throw expertFailure(error)
-    }
+  expertsRead(request, signal) {
+    return callStore('expert', signal, () => this.experts.read(request?.id))
   }
 
-  /**
-   * Create or replace one expert, persist it, and register it as a preset.
-   * @param {{ expert: object }} request The expert to store.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ expert: object }>} The stored expert with its state.
-   */
-  async expertsSave(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.experts.save(request)
-    } catch (error) {
-      throw expertFailure(error)
-    }
+  expertsSave(request, signal) {
+    return callStore('expert', signal, () => this.experts.save(request))
   }
 
-  /**
-   * Delete one expert and withdraw its preset registration.
-   * @param {{ id: string }} request Expert id.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ removed: true }>}
-   */
-  async expertsRemove(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.experts.remove(request?.id)
-    } catch (error) {
-      throw expertFailure(error)
-    }
+  expertsRemove(request, signal) {
+    return callStore('expert', signal, () => this.experts.remove(request?.id))
   }
 
-  /**
-   * List the skills visible to one Session (or the Host registry without one),
-   * with a `managed` flag for skills this plugin created.
-   * @param {{ sessionId?: string, cwd?: string }} [request] Optional scope.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} The catalog payload.
-   */
-  async skillsOverview(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.skillHub.overview({
-        sessionId: typeof request?.sessionId === 'string' ? request.sessionId : undefined,
-        cwd: typeof request?.cwd === 'string' ? request.cwd : undefined,
-      }, signal)
-    } catch (error) {
-      throw skillFailure(error)
-    }
+  skillsOverview(request, signal) {
+    return callStore('skill', signal, () => this.skillHub.overview(skillScope(request), signal))
   }
 
-  /**
-   * Read one visible skill's instruction file, capped for preview.
-   * @param {{ name: string, sessionId?: string, cwd?: string }} request Skill and scope.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<object>} Skill metadata plus optional content.
-   */
-  async skillsRead(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.skillHub.read({
-        name: request?.name,
-        sessionId: typeof request?.sessionId === 'string' ? request.sessionId : undefined,
-        cwd: typeof request?.cwd === 'string' ? request.cwd : undefined,
-      }, signal)
-    } catch (error) {
-      throw skillFailure(error)
-    }
+  skillsRead(request, signal) {
+    return callStore('skill', signal, () => this.skillHub.read({ name: request?.name, ...skillScope(request) }, signal))
   }
 
-  /**
-   * Add a skill under the user DSH skill root and record ownership.
-   * @param {{ skill: object }} request Validated fields.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ name: string, path: string, managed: true }>}
-   */
-  async skillsSave(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.skillHub.save(request?.skill)
-    } catch (error) {
-      throw skillFailure(error)
-    }
+  skillsSave(request, signal) {
+    return callStore('skill', signal, () => this.skillHub.save(request?.skill))
   }
 
-  /**
-   * Delete one skill created by this plugin. Unmanaged skills are refused.
-   * @param {{ name: string }} request Skill name.
-   * @param {AbortSignal} [signal] Caller lifetime.
-   * @returns {Promise<{ removed: true, directoryRemoved: boolean }>}
-   */
-  async skillsRemove(request, signal) {
-    signal?.throwIfAborted()
-    try {
-      return await this.skillHub.remove(request)
-    } catch (error) {
-      throw skillFailure(error)
-    }
+  skillsRemove(request, signal) {
+    return callStore('skill', signal, () => this.skillHub.remove(request))
   }
 }

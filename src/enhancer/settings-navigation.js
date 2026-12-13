@@ -25,7 +25,7 @@ export function createSettingsNavigation() {
  * or {@code options.store}) and keeps `create()` returning that singleton.
  * @returns the action, or undefined when the occupant publishes no store.
  */
-function findOpenSection(entries) {
+export function findOpenSection(entries) {
   for (const entry of entries) {
     for (const store of [entry?.store, entry?.options?.store]) {
       if (store === undefined || store === null) continue
@@ -73,34 +73,32 @@ export function openSettingsSection(ctx, sectionId = SETTINGS_SECTION_ID, { time
   const readEntries = () => ctx.slots.entries('sidebar.settings') ?? []
   const entries = readEntries()
   const action = findOpenSection(entries)
-  if (action !== undefined) {
-    action(sectionId)
-    return true
+  const open = found => {
+    const result = found(sectionId)
+    return typeof result?.then === 'function' ? Promise.resolve(result).then(() => true) : true
   }
+  if (action) return open(action)
   if (entries.length > 0) return Promise.reject(settingsNavigationError(true))
+
+  // Subscribe may deliver immediately. Settle once, then release the returned
+  // handle before invoking the action, even when opening changes the slot.
+  let unsubscribe, timer
   return new Promise((resolve, reject) => {
     const attempt = () => {
-      const current = readEntries()
-      const found = findOpenSection(current)
-      if (found !== undefined) {
-        found(sectionId)
-        cleanup()
-        resolve(true)
-      } else if (current.length > 0) {
-        cleanup()
-        reject(settingsNavigationError(true))
-      }
+      try {
+        const current = readEntries()
+        const found = findOpenSection(current)
+        if (found) resolve(found)
+        else if (current.length > 0) reject(settingsNavigationError(true))
+      } catch (error) { reject(error) }
     }
-    const unsubscribe = ctx.slots.subscribe?.('sidebar.settings', attempt)
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(settingsNavigationError(false))
-    }, timeoutMs)
-    function cleanup() {
-      clearTimeout(timer)
-      try { unsubscribe?.() } catch {}
-    }
-  })
+    timer = setTimeout(() => reject(settingsNavigationError(false)), timeoutMs)
+    unsubscribe = ctx.slots.subscribe?.('sidebar.settings', attempt)
+    attempt()
+  }).finally(() => {
+    clearTimeout(timer)
+    try { unsubscribe?.() } catch {}
+  }).then(open)
 }
 
 /** Open the settings page and ask it to reveal one profile's prompt. */
@@ -114,8 +112,10 @@ export async function openPromptConfiguration(ctx, navigation, profileId, option
     navigation.notify?.()
     return opened
   } catch (error) {
-    navigation.request = previousRequest
-    navigation.profileId = previousProfile
+    if (navigation.request === previousRequest + 1) {
+      navigation.request = previousRequest
+      navigation.profileId = previousProfile
+    }
     throw error
   }
 }

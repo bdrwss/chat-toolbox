@@ -1,16 +1,15 @@
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useConfig } from '../settings/hooks.js'
 import {
-  applyEnhancedDraft, canRestoreEnhancement, canUndoEnhancement, createEnhancedSnapshot, createEnhancementRun,
+  applyEnhancedDraft, canRestoreEnhancement, canUndoEnhancement, createEnhancedSnapshot,
   enhancementBlockReason, enhancementErrorKey, hasDraftText, restoreOriginalDraft,
 } from '../../workflow.js'
 import { describeContextNotes } from './notes.js'
 import { copyFailureCode, enhancementFailureDetail } from './error-detail.js'
-import { collectRequestAttachments, collectRequestDocuments } from './run-enhancement.js'
-import { DOCUMENT_LIMITS } from '../../documents.js'
+import { prepareEnhancement } from './run-enhancement.js'
 import { createRulePickerController, currentRuleSelection, useRulePicker } from './rule-picker.js'
 import { RulePicker } from './rule-picker-view.js'
 import { SpinnerIcon, SparkleIcon, UndoIcon } from '../icons.js'
-import { Styles } from '../styles.js'
 import { Tooltip } from './tooltip.js'
 import { Toast } from './toast.js'
 
@@ -31,10 +30,7 @@ function runMatchesCurrentInput(run, current) {
  */
 export function EnhancePromptButton({ sessionId, useSession, useInput, inputActions, enhance, profileForm, useContextMenu, t, collectImages, collectDocuments, rulePicker, enhanceShortcut }) {
   const input = useInput(state => state)
-  const profileSnapshot = useSyncExternalStore(
-    listener => profileForm.subscribe(listener),
-    () => profileForm.getSnapshot(),
-  )
+  const profileSnapshot = useConfig(profileForm)
   // Leave undefined while settings are still loading so right-click does not
   // prematurely force the default profile before the active custom profile loads.
   const profileId = typeof profileSnapshot.value?.activeProfile === 'string' && profileSnapshot.value.activeProfile !== ''
@@ -43,7 +39,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
   const localRulePicker = useRef(null)
   if (rulePicker === undefined && localRulePicker.current === null) localRulePicker.current = createRulePickerController()
   const picker = rulePicker ?? localRulePicker.current
-  useRulePicker(picker)
+  const pickerState = useRulePicker(picker)
   const { getTriggerProps } = useContextMenu()
   // The sparkle has nothing to enhance while the draft has no text; keep it out of the composer row.
   const visible = hasDraftText(input)
@@ -101,9 +97,8 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     })
   }, [enhanceShortcut, sessionId])
 
-  const ruleSelection = currentRuleSelection(profileSnapshot.value, t)
+  const ruleSelection = useMemo(() => currentRuleSelection(profileSnapshot.value, t), [profileSnapshot.value, profileId, t])
   const ruleBadgeVisible = profileSnapshot.value?.ruleBadgeVisible !== false
-  const pickerState = picker.getSnapshot()
   const ruleOpen = pickerState.open && pickerState.owner === sessionId
 
   const closeToast = useCallback(() => {
@@ -176,16 +171,14 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
   }
 
   const runEnhancement = async () => {
-    if (runRef.current !== null) return
-    const blockReason = enhancementBlockReason(input, removed)
-    if (blockReason !== null) return
-    const prepared = createEnhancementRun(input)
-    if (prepared === null) return
+    if (runRef.current !== null || reason !== null) return
     const controller = new AbortController()
-    const run = {
-      ...prepared,
-      controller,
-      sessionId,
+    const run = { controller, sessionId, originalDraft: input.draft, draftRev: input.draftRev }
+    const stillCurrent = () => {
+      if (runRef.current !== run) return false
+      if (runMatchesCurrentInput(run, latest.current)) return true
+      controller.abort()
+      return false
     }
     runRef.current = run
     setUndoState(null)
@@ -193,60 +186,34 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     setToastPaused(false)
     setBusy(true)
     try {
-      // Composer images ride the request so the model can see them; the switch
-      // is decided by the Host, so an unknown setting still sends what exists.
-      const attachments = await collectRequestAttachments(input, profileSnapshot, collectImages, controller.signal)
-      const draftDocuments = await collectRequestDocuments(input, profileSnapshot, collectDocuments, controller.signal)
-      if (runRef.current !== run) return
+      const { prepared, request } = await prepareEnhancement({
+        input, profileSnapshot, collectImages, collectDocuments, signal: controller.signal,
+      })
+      if (prepared === undefined || !stillCurrent()) return
+      const result = await enhance({ sessionId, ...request }, controller.signal)
+      if (!stillCurrent()) return
       const current = latest.current
-      if (!runMatchesCurrentInput(run, current)) {
-        // A rendered edit or Session change has already cancelled this run; fail quietly.
-        runRef.current = null
-        controller.abort()
-        setBusy(false)
-        return
-      }
-      const result = await enhance({
-        sessionId,
-        prompt: run.prompt,
-        ...(run.command === undefined ? {} : { command: { name: run.command.name } }),
-        ...(run.requestReferences.length === 0 ? {} : { references: run.requestReferences }),
-        ...(attachments.length === 0 ? {} : { attachments }),
-        ...(draftDocuments.documents.length === 0 ? {} : { documents: draftDocuments.documents }),
-        ...(draftDocuments.skipped > 0 ? {
-          documentSkipped: Math.min(draftDocuments.skipped, DOCUMENT_LIMITS.maxReportedSkips),
-        } : {}),
-      }, controller.signal)
-      if (runRef.current !== run) return
-      const currentResult = latest.current
-      if (!runMatchesCurrentInput(run, currentResult)) {
-        // A rendered edit or Session change has already cancelled this run; fail quietly.
-        runRef.current = null
-        controller.abort()
-        setBusy(false)
-        return
-      }
       if (!result.ok) {
         const error = result.error
         showError(t(enhancementErrorKey(error)), error)
         return
       }
-      if (result.value.text === run.prompt) {
+      if (result.value.text === prepared.prompt) {
         showInfo(t('noRewrite'))
         return
       }
-      const enhancedSnapshot = createEnhancedSnapshot(run, result.value.text)
+      const enhancedSnapshot = createEnhancedSnapshot(prepared, result.value.text)
       if (enhancedSnapshot === null) {
         showError(t('error.structure-mismatch'))
         return
       }
       // The programmatic replacement changes draft/draftRev; it is not a user edit racing the request.
       run.applying = true
-      if (!applyEnhancedDraft(current.inputActions, current.input, run, result.value.text)) {
+      if (!applyEnhancedDraft(current.inputActions, current.input, prepared, result.value.text)) {
         showError(t('conflict'))
         return
       }
-      setUndoState({ sessionId, original: run.original, enhanced: enhancedSnapshot })
+      setUndoState({ sessionId, original: prepared.original, enhanced: enhancedSnapshot })
       const summary = describeContextNotes(t, result.value.notes)
       showSuccess(summary === '' ? t('applied') : t('contextApplied', { applied: t('applied'), notes: summary }))
     } catch (error) {
@@ -363,7 +330,6 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
     : null
 
   return h(React.Fragment, null,
-    h(Styles),
     h('span', {
       ref: ownerAnchorRef,
       className: 'dsh-pe-owner-anchor',
@@ -385,7 +351,7 @@ export function EnhancePromptButton({ sessionId, useSession, useInput, inputActi
         onClick: openRulePicker,
       }, ruleSelection.current?.badge ?? '?') : null) : null,
     visible ? h(Tooltip, { label, position: tooltip, id: tooltipId }) : null,
-    h(RulePicker, { controller: picker, form: profileForm, sessionId, t }),
+    ruleOpen ? h(RulePicker, { controller: picker, form: profileForm, state: pickerState, selection: ruleSelection, t }) : null,
     pickerState.shortcutConflict
       ? h('span', { className: 'dsh-pe-sr-only', role: 'status' }, t('shortcutConflict'))
       : null,

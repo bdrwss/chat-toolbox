@@ -232,6 +232,33 @@ test('save writes SKILL.md and the ownership manifest; reading returns the body'
   })
 })
 
+test('managed skills support ordinary names inherited by Object and bounded UTF-8 previews', async () => {
+  await withStore({}, async ({ store }) => {
+    const name = 'constructor'
+    const saved = await store.save({ ...VALID, name })
+    await writeFile(saved.path, '汉'.repeat(100_000))
+    const detail = await store.read({ name })
+    assert.equal(detail.truncated, true)
+    assert.equal(detail.content, '汉'.repeat(Math.floor(256 * 1024 / 3)))
+    const controller = new AbortController()
+    controller.abort()
+    await assert.rejects(store.read({ name }, controller.signal), { name: 'AbortError' })
+    await store.remove({ name })
+  })
+})
+
+test('missing or malformed ownership maps block writes without losing existing data', async () => {
+  await withStore({}, async ({ store, stateFile }) => {
+    await mkdir(join(stateFile, '..'), { recursive: true })
+    for (const raw of ['{"unrelated":1}', '{"skills":[]}', '{"skills":null}']) {
+      await writeFile(stateFile, raw)
+      assert.equal((await store.overview()).manifestWarning, 'manifest-invalid')
+      await assert.rejects(store.save(VALID), { code: 'skill-manifest-invalid' })
+      assert.equal(await readFile(stateFile, 'utf8'), raw)
+    }
+  })
+})
+
 test('save refuses to overwrite an existing unowned skill directory', async () => {
   await withStore({}, async ({ store, root }) => {
     const directory = join(root, VALID.name)

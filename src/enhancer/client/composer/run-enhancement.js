@@ -57,8 +57,11 @@ export async function prepareEnhancement({
   if (reason !== null) return { reason }
   const prepared = createEnhancementRun(input)
   if (prepared === null) return { reason: 'unsupported' }
+  signal?.throwIfAborted()
   const attachments = await collectRequestAttachments(input, profileSnapshot, collectImages, signal)
+  signal?.throwIfAborted()
   const draftDocuments = await collectRequestDocuments(input, profileSnapshot, collectDocuments, signal)
+  signal?.throwIfAborted()
   return {
     prepared,
     attachments,

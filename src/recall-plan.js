@@ -169,54 +169,35 @@ export function computeRecallPlan(events, targetSeq) {
     return { ok: false, reason: `Event at sequence ${String(targetSeq)} is not a recallable user message` }
   }
 
-  let openTurn = null
-  let openStep = null
-  let lastClosedTurnEndSeq = null
+  // A turn/end resets every piece of the boundary state. Only replay the
+  // unfinished turn, including any metadata between it and the previous one.
+  let end = targetSeq - 1
+  while (end >= 0 && events[end]?.type !== 'turn/end') end--
+  const lastClosedTurnEndSeq = end < 0 ? null : events[end].seq
+  let turnStart = null
+  let step = null
   let lastClosedStepEndSeq = null
   let prevUserMsgInCurrentStepSeq = null
   let assistantSeenInCurrentStep = false
-
-  for (let i = 0; i < targetSeq; i += 1) {
+  for (let i = end + 1; i < targetSeq; i++) {
     const event = events[i]
     if (!event) continue
-    switch (event.type) {
-      case 'turn/start':
-        openTurn = { turn: event.data?.turn ?? 0, startSeq: event.seq }
-        openStep = null
-        lastClosedStepEndSeq = null
-        prevUserMsgInCurrentStepSeq = null
-        assistantSeenInCurrentStep = false
-        break
-      case 'turn/end':
-        lastClosedTurnEndSeq = event.seq
-        openTurn = null
-        openStep = null
-        lastClosedStepEndSeq = null
-        prevUserMsgInCurrentStepSeq = null
-        assistantSeenInCurrentStep = false
-        break
-      case 'step/start':
-        openStep = { step: event.data?.step ?? 1, startSeq: event.seq }
-        prevUserMsgInCurrentStepSeq = null
-        assistantSeenInCurrentStep = false
-        break
-      case 'step/end':
-        lastClosedStepEndSeq = event.seq
-        openStep = null
-        prevUserMsgInCurrentStepSeq = null
-        assistantSeenInCurrentStep = false
-        break
-      case 'assistant/message':
-        if (openStep !== null) assistantSeenInCurrentStep = true
-        break
-      case 'user/message':
-        if (openStep !== null && isRecallableUserMessage(event)) {
-          prevUserMsgInCurrentStepSeq = event.seq
-        }
-        break
-      default:
-        break
+    if (event.type === 'turn/start') {
+      turnStart = event.seq
+      lastClosedStepEndSeq = null
+      step = null
+    } else if (event.type === 'step/start') {
+      step = event.data?.step ?? 1
+    } else if (event.type === 'step/end') {
+      lastClosedStepEndSeq = event.seq
+      step = null
+    } else {
+      if (step !== null && event.type === 'assistant/message') assistantSeenInCurrentStep = true
+      if (step !== null && isRecallableUserMessage(event)) prevUserMsgInCurrentStepSeq = event.seq
+      continue
     }
+    prevUserMsgInCurrentStepSeq = null
+    assistantSeenInCurrentStep = false
   }
 
   // Analyze everything at and after targetSeq for user-facing toast context.
@@ -239,14 +220,14 @@ export function computeRecallPlan(events, targetSeq) {
     // Multiple human messages were claimed in the same step; cut directly after the earlier one.
     strategy = 'fork'
     boundarySeq = prevUserMsgInCurrentStepSeq
-  } else if (openTurn !== null && openStep !== null && openStep.step >= 2 && lastClosedStepEndSeq !== null) {
+  } else if (turnStart !== null && step >= 2 && lastClosedStepEndSeq !== null) {
     // Admitted steering message in Step >= 2: cut at the previous step's end; buildForkSeed closes the open turn cleanly.
     strategy = 'fork'
     boundarySeq = advancePastSafeMetadata(events, lastClosedStepEndSeq, targetSeq)
   } else if (lastClosedTurnEndSeq !== null) {
     // Ordinary turn-opening message after at least one completed turn: cut at the previous turn's end.
     strategy = 'fork'
-    boundarySeq = advancePastSafeMetadata(events, lastClosedTurnEndSeq, openTurn ? openTurn.startSeq : targetSeq)
+    boundarySeq = advancePastSafeMetadata(events, lastClosedTurnEndSeq, turnStart ?? targetSeq)
   } else {
     // Very first user message of the session (no prior completed turns or earlier user messages in step).
     strategy = 'fresh-blank'

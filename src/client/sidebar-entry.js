@@ -666,45 +666,27 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
       where DSH unmounts the labelled pill and renders only a dot. Nothing here
       touches the pin list or context-menu service: status is never pinnable. */
   const syncStatus = () => {
-    const sources = settingsStatusButtons()
-    const seen = new Set(sources)
-    for (const [source, icon] of [...state.status]) {
-      if (seen.has(source) && source.isConnected !== false) continue
+    const generic = new Set(settingsStatusButtons())
+    // A settings face can arrive after an earlier fallback scan. Release the
+    // clone before hiding its source on behalf of the live update icon.
+    const controlled = state.updateFace?.update ? [...generic].filter(isDesktopUpdateButton) : []
+    for (const source of controlled) generic.delete(source)
+    for (const [source, icon] of state.status) {
+      if (generic.has(source) && source.isConnected !== false && icon.isConnected !== false) continue
       icon.remove()
       source.removeAttribute?.(STATUS_DOCK_ATTR)
       state.status.delete(source)
     }
-    // The update pill is driven by the settings-face controller, not by the
-    // generic source-cloning path; hide it in place and remember it for cleanup.
-    // Without the face (foreign/older shell) it stays a generic status button
-    // so it still gets an icon that clicks the original pill.
-    const controlled = Boolean(state.updateFace?.update)
-    const ownsUpdate = controlled && Boolean(state.updateCopy)
-    for (const source of sources.filter(isDesktopUpdateButton)) {
-      const genericIcon = state.status.get(source)
-      if (controlled) {
-        // A face may arrive after an earlier fallback scan: drop the clone so
-        // the controller's single icon is the only one.
-        if (genericIcon) {
-          genericIcon.remove()
-          state.status.delete(source)
-        }
-        // Hide the native pill only while our update icon actually represents
-        // a live state. At idle the shell may still keep its own control
-        // mounted; leaving the marker would hide it indefinitely.
-        if (ownsUpdate) {
-          source.setAttribute(STATUS_DOCK_ATTR, '')
-          state.updateSource = source
-        } else {
-          source.removeAttribute?.(STATUS_DOCK_ATTR)
-          if (state.updateSource === source) state.updateSource = null
-        }
+    for (const source of controlled) {
+      if (state.updateCopy) {
+        source.setAttribute(STATUS_DOCK_ATTR, '')
+        state.updateSource = source
       } else {
         source.removeAttribute?.(STATUS_DOCK_ATTR)
+        if (state.updateSource === source) state.updateSource = null
       }
     }
-    const generic = sources.filter(source => !(controlled && isDesktopUpdateButton(source)))
-    const host = generic.length > 0 ? dockHost() : null
+    const host = generic.size ? dockHost() : null
     if (!host) return
     const doc = host.ownerDocument ?? document
     for (const source of generic) {
@@ -822,7 +804,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     })
     host.appendChild(icon)
     state.updateIcon = icon
-    renderUpdateIcon()
     return icon
   }
 
@@ -840,7 +821,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     state.updateView = readUpdateView()
     state.updateCopy = desktopUpdateCopy(state.updateView, settingsT)
     if (state.updateCopy) ensureUpdateIcon()
-    else if (state.updateIcon) state.updateIcon.style?.setProperty?.('display', 'none')
     renderUpdateIcon()
     syncStatus()
     syncNativeUpdateVisibility()
@@ -880,8 +860,8 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
 
   const updateCount = () => {
     let docked = 0
-    for (const occupant of footerOccupants()) {
-      if (occupant.getAttribute?.(DOCK_STATE_ATTR) === DOCKED_VALUE) docked += 1
+    for (const occupant of state.occupants.keys()) {
+      if (occupant.isConnected !== false && occupant.getAttribute?.(DOCK_STATE_ATTR) === DOCKED_VALUE) docked += 1
     }
     const statusCount = state.status.size + (state.updateCopy ? 1 : 0)
     const root = document.documentElement
@@ -920,42 +900,40 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     // The dock follows the activity-bar switch: when the user turns the bar
     // off, remove every marker and injected icon and leave the host layout
     // untouched until it is enabled again.
-    if (typeof active === 'function' && active() === false) {
-      suspendDock()
-      return
-    }
+    if (state.disposed) return
+    if (typeof active === 'function' && active() === false) return suspendDock()
+    const previous = state.occupants
+    state.occupants = new Map()
     for (const occupant of footerOccupants()) {
       const label = dockLabelOf(occupant)
       state.occupants.set(occupant, label)
-      const visible = dockVisible(label, state.pins)
-      if (typeof occupant.setAttribute === 'function') {
-        occupant.setAttribute(DOCK_STATE_ATTR, visible ? DOCKED_VALUE : MENU_VALUE)
-      }
+      const value = dockVisible(label, state.pins) ? DOCKED_VALUE : MENU_VALUE
+      if (occupant.getAttribute?.(DOCK_STATE_ATTR) !== value) occupant.setAttribute?.(DOCK_STATE_ATTR, value)
+    }
+    for (const occupant of previous.keys()) {
+      if (!state.occupants.has(occupant)) occupant.removeAttribute?.(DOCK_STATE_ATTR)
     }
     state.suspended = false
-    // Resolve the settings face first: whether the update pill is cloned
-    // generically or driven by the live controller depends on it.
     syncUpdateSubscription()
-    syncStatus()
-    syncNativeUpdateVisibility()
-    updateCount()
   }
 
-  const scan = () => {
-    if (state.disposed) return
-    // Occupants that left the DOM (plugin disabled, client rebuilt) drop their
-    // markers; the disposer no longer needs to clean them.
-    for (const occupant of [...state.occupants.keys()]) {
-      if (!occupant.isConnected) state.occupants.delete(occupant)
+  const seats = `[data-slot='${FOOTER_SLOT}'], [data-slot='sidebar.settings']`
+  const affectsDock = ({ target, addedNodes, removedNodes }) => {
+    const el = target.nodeType === 1 ? target : target.parentElement
+    if (el?.closest?.(seats) || state.occupants.has(el)) return true
+    for (const nodes of [addedNodes, removedNodes]) {
+      for (const node of nodes ?? []) {
+        if (node === state.host || (node.nodeType === 1 && (node.matches?.(seats) || node.querySelector?.(seats)))) return true
+      }
     }
-    apply()
+    return false
   }
-
-  const scheduleScan = () => {
-    if (state.scanTimer !== null) clearTimeout(state.scanTimer)
+  const scheduleScan = records => {
+    if (state.disposed || state.scanTimer !== null || (records.length && !records.some(affectsDock))) return
+    // Coalesce bursts without starving the footer during continuous output.
     state.scanTimer = setTimeout(() => {
       state.scanTimer = null
-      scan()
+      apply()
     }, SCAN_DEBOUNCE_MS)
   }
 
@@ -1179,7 +1157,10 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
   }
   if (typeof MutationObserver === 'function') {
     state.observer = new MutationObserver(scheduleScan)
-    state.observer.observe(document.body, { childList: true, subtree: true })
+    state.observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['aria-label', 'aria-disabled', 'aria-haspopup', 'disabled', 'title', 'data-slot'],
+    })
     state.menuObserver = new MutationObserver(onMenuMutation)
     state.menuObserver.observe(document.body, { childList: true, subtree: true })
   }
@@ -1195,19 +1176,12 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
   // access). Re-read its injected face whenever the slot ledger changes.
   if (slots && typeof slots.subscribe === 'function') {
     try {
-      state.updateSlotsUnsubscribe = slots.subscribe('sidebar.settings', () => {
-        if (state.suspended || state.disposed) return
-        // A face can arrive after an earlier scan cloned the pill generically;
-        // reconcile immediately so there is only one icon.
-        syncUpdateSubscription()
-        syncStatus()
-        syncNativeUpdateVisibility()
-        updateCount()
-      })
+      state.updateSlotsUnsubscribe = slots.subscribe('sidebar.settings', syncUpdateSubscription)
     } catch { /* older registries without this event rely on the DOM scan */ }
   }
 
-  return () => {
+  const dispose = () => {
+    if (state.disposed) return
     state.disposed = true
     if (state.scanTimer !== null) clearTimeout(state.scanTimer)
     state.observer?.disconnect()
@@ -1218,30 +1192,12 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     try { state.updateUnsubscribe?.() } catch { /* already released */ }
     try { state.updateSlotsUnsubscribe?.() } catch { /* already released */ }
     try { state.unregister?.() } catch { /* already withdrawn */ }
-    state.releaseUpdateAttr?.()
-    state.releaseUpdateAttr = null
     state.menuStyle?.remove()
     state.menuStyle = null
-    for (const [source, icon] of state.status) {
-      icon.remove()
-      source.removeAttribute?.(STATUS_DOCK_ATTR)
-    }
-    state.status.clear()
-    state.updateIcon?.remove()
-    state.updateIcon = null
-    state.updateSource?.removeAttribute?.(STATUS_DOCK_ATTR)
-    state.updateSource = null
-    state.host?.remove()
-    state.host = null
-    for (const occupant of state.occupants.keys()) {
-      if (occupant.isConnected && typeof occupant.removeAttribute === 'function') {
-        occupant.removeAttribute(DOCK_STATE_ATTR)
-      }
-    }
-    state.occupants.clear()
     state.accountTrigger = null
-    const root = document.documentElement
-    root?.style?.removeProperty?.(DOCK_COUNT_VAR)
-    root?.style?.removeProperty?.(STATUS_COUNT_VAR)
+    suspendDock()
   }
+  // Host option changes can arrive without any sidebar DOM changes.
+  dispose.refresh = apply
+  return dispose
 }

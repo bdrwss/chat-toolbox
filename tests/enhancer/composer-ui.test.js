@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
+import { COMBINED_STYLES as styles } from '../../src/client/stylesheet.js'
 import { EnhancePromptButton } from '../../src/enhancer/client/composer/button.js'
+import { createRulePickerController } from '../../src/enhancer/client/composer/rule-picker.js'
 import { zh } from '../../src/enhancer/client/locale.js'
 import { copyFailureCode, enhancementFailureDetail } from '../../src/enhancer/client/composer/error-detail.js'
 
@@ -79,6 +81,7 @@ function renderButton({ harness, enhance, useContextMenu, collectImages, collect
       inputActions: harness.actions,
       enhance,
       profileForm: harness.profileForm,
+      rulePicker: harness.rulePicker,
       useContextMenu: useContextMenu ?? (() => ({ getTriggerProps: () => () => ({}) })),
       t,
       collectImages,
@@ -112,6 +115,21 @@ test('the sparkle renders only while the draft has editable text', async () => {
   })
   assert.equal(hidden.renderer.root.findAll(node => node.type === 'button').length, 0)
   await act(async () => { hidden.renderer.unmount() })
+})
+
+test('the rule shortcut opens a menu with no draft, then releases its keyboard listener', () => {
+  const harness = createHarness({ draft: '' })
+  const picker = harness.rulePicker = createRulePickerController()
+  const { renderer } = renderButton({ harness })
+  try {
+    act(() => { assert.ok(picker.openFromShortcut()) })
+    assert.equal(findMainButton(renderer.root), undefined)
+    assert.equal(renderer.root.findAllByProps({ role: 'listbox' }).length, 1)
+    act(() => document.listeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }))
+    assert.equal(document.listeners.has('keydown'), false)
+    assert.equal(renderer.root.findAllByProps({ role: 'listbox' }).length, 0)
+  } finally { act(() => renderer.unmount()) }
+  assert.equal(picker.openFromShortcut(), false)
 })
 
 test('the rule visibility preference hides and restores the badge without removing enhance', async () => {
@@ -174,7 +192,7 @@ test('a successful enhancement applies the draft and shows a success toast with 
   assert.ok(String(button.props.className).includes('dsh-pe-button--undo'))
 
   // The stylesheet drives the new state colors from theme tokens.
-  const styles = textOf(renderer.root.findByType('style'))
+  assert.equal(renderer.root.findAllByType('style').length, 0)
   assert.ok(styles.includes('.dsh-pe-button--undo{color:var(--dsw-alias-state-success-primary)}'))
   assert.ok(styles.includes('.dsh-pe-toast-success .dsh-pe-toast-icon{color:var(--dsw-alias-state-success-primary)}'))
   // The toast is buttonless: it expires by itself.
@@ -327,6 +345,26 @@ test('the composer button shows a delayed tooltip and hides it on scroll', async
   await act(async () => { button().props.onMouseLeave() })
   assert.equal(renderer.root.findAll(node => node.props?.role === 'tooltip').length, 0)
   await act(async () => { renderer.unmount() })
+})
+
+test('the badge and menu share profile rows and one form subscription until the config changes', () => {
+  const harness = createHarness()
+  const { subscribe } = harness.profileForm
+  let reads = 0, subscriptions = 0
+  harness.profileForm.subscribe = listener => { subscriptions++; return subscribe(listener) }
+  harness.updateConfig({ activeProfile: 'rule', profiles: [{ id: 'rule', get name() { reads++; return 'First' } }] })
+  const { renderer } = renderButton({ harness })
+  try {
+    const badge = () => renderer.root.findByProps({ 'data-dsh-pe-rule-trigger': 'true' })
+    assert.equal(badge().props.title, 'First')
+    const initial = reads
+    act(() => badge().props.onClick({}))
+    assert.equal(renderer.root.findAllByProps({ role: 'option' }).length, 5)
+    assert.deepEqual([reads, subscriptions], [initial, 1])
+    act(() => harness.updateConfig({ profiles: [{ id: 'rule', name: 'Second' }] }))
+    assert.equal(badge().props.title, 'Second')
+    assert.match(textOf(renderer.root.findByProps({ role: 'listbox' })), /Second/)
+  } finally { act(() => renderer.unmount()) }
 })
 
 test('the context menu target resolves the current profile at gesture time', async () => {

@@ -151,6 +151,9 @@ try {
 
   console.log(JSON.stringify(outcome, null, 2))
   assert.equal(outcome.overlap, false, 'buttons must not overlap')
+  for (const box of [outcome.remote, outcome.update, outcome.account]) {
+    assert.equal((box.left + box.right) / 2, 23, 'each button is centred in the 46px rail')
+  }
   assert.ok(Math.abs(outcome.gaps.remoteToUpdate - outcome.gaps.updateToAccount) <= 1,
     `vertical gaps differ: ${JSON.stringify(outcome.gaps)}`)
   // Both should be the lane's 4px rhythm (subpixel rounding tolerated).

@@ -1,5 +1,5 @@
 const RESERVED_REFERENCE_CHARACTERS = /[\uE100-\uE11D\uFFFC]/u
-const ANY_RESERVED_REFERENCE_CHARACTERS = /[\uE100-\uE11D\uFFFC]/gu
+const EDITABLE_CHARACTER = /[^\s\uE100-\uE11D\uFFFC]/u
 const DEFAULT_MARKER_BASE = '{{DSH_REF_'
 
 function copyReference(reference, offset = reference.offset) {
@@ -42,6 +42,7 @@ function readStructure(input) {
    */
   let detectShift = 0
   if (input.claim !== undefined) {
+    if (input.claim === null || typeof input.claim !== 'object') return null
     const { name, token } = input.claim
     if (typeof name !== 'string' || typeof token !== 'string') return null
     const spelling = token.trimEnd()
@@ -62,6 +63,8 @@ function readStructure(input) {
   }
   const references = []
   let cursor = argumentStart
+  let detectLength = draft.length + detectShift
+  let hasText = false
   for (const occurrence of input.occurrences) {
     if (occurrence === null || typeof occurrence !== 'object') return null
     const { source, ref, offset, label, clipboardText } = occurrence
@@ -69,33 +72,26 @@ function readStructure(input) {
       || !Number.isInteger(offset) || clipboardText.length === 0 || offset < cursor
       || offset + clipboardText.length > draft.length
       || draft.slice(offset, offset + clipboardText.length) !== clipboardText) return null
+    hasText ||= EDITABLE_CHARACTER.test(draft.slice(cursor, offset))
     references.push(copyReference(occurrence))
+    detectLength -= clipboardText.length - 1
     cursor = offset + clipboardText.length
   }
-  const argumentText = draft.slice(argumentStart)
-  let visibleText = ''
-  cursor = argumentStart
-  for (const reference of references) {
-    visibleText += draft.slice(cursor, reference.offset)
-    cursor = reference.offset + reference.length
-  }
-  visibleText += draft.slice(cursor)
   return {
     argumentStart,
-    argumentText,
-    visibleText,
+    argumentText: draft.slice(argumentStart),
+    hasText: hasText || EDITABLE_CHARACTER.test(draft.slice(cursor)),
     command,
     references,
     snapshot: {
       text: draft,
-      references: references.map(reference => copyReference(reference)),
+      references,
       ...(command === undefined ? {} : { command: { token: command.token } }),
     },
     // A command chip occupies one detect character; each reference chip does too.
-    detectArgumentStart: command === undefined ? 0 : argumentStart + detectShift,
-    detectArgumentEnd: command === undefined ? draft.length : draft.length + detectShift,
-    detectLength: (command === undefined ? draft.length : draft.length + detectShift)
-      - references.reduce((length, reference) => length + reference.length - 1, 0),
+    detectArgumentStart: argumentStart + detectShift,
+    detectArgumentEnd: draft.length + detectShift,
+    detectLength,
   }
 }
 
@@ -106,10 +102,7 @@ function snapshotOfInput(input) {
 function sameReferences(left, right) {
   return left.length === right.length && left.every((reference, index) => {
     const other = right[index]
-    return reference.source === other.source && reference.ref === other.ref
-      && reference.offset === other.offset && reference.length === other.length
-      && reference.label === other.label && reference.clipboardText === other.clipboardText
-      && reference.appearance === other.appearance && reference.invalid === other.invalid
+    return reference.offset === other.offset && reference.length === other.length && sameChipDefinition(reference, other)
   })
 }
 
@@ -124,8 +117,7 @@ function sameSnapshot(left, right) {
 
 /** Whether the draft holds editable argument text; command/reference chips alone do not count. */
 export function hasDraftText(input) {
-  const structure = readStructure(input)
-  return structure !== null && structure.visibleText.replace(ANY_RESERVED_REFERENCE_CHARACTERS, '').trim() !== ''
+  return readStructure(input)?.hasText === true
 }
 
 /** Return the user-facing reason a draft cannot be enhanced, or null when admitted. */
@@ -133,8 +125,7 @@ export function enhancementBlockReason(input, removed = false) {
   if (removed || input === undefined || input === null || (input.phase !== 'plain' && input.phase !== 'claimed')) return 'unavailable'
   const structure = readStructure(input)
   if (structure === null || RESERVED_REFERENCE_CHARACTERS.test(input.draft)) return 'unsupported'
-  if (structure.visibleText.trim() === '') return 'empty'
-  return null
+  return structure.hasText ? null : 'empty'
 }
 
 function markerBaseFor(text) {
@@ -157,7 +148,7 @@ export function createEnhancementRun(input) {
   if (structure === null) return null
   const markerBase = markerBaseFor(structure.argumentText)
   const references = structure.references.map((reference, index) => ({
-    ...copyReference(reference),
+    ...reference,
     marker: `${markerBase}${index + 1}}}`,
   }))
   let prompt = ''
@@ -214,6 +205,9 @@ export function validateEnhancedStructure(request, enhanced) {
   }
   const expectedRefs = Array.isArray(request?.references) ? request.references : []
   if (expectedRefs.length === 0) return { ok: true, matches: [] }
+  if (expectedRefs.some(ref => typeof ref?.marker !== 'string' || !ref.marker)) {
+    return { ok: false, reason: 'malformed-marker' }
+  }
 
   let markerBase = typeof request?.markerBase === 'string' && request.markerBase !== '' ? request.markerBase : null
   if (markerBase === null) {

@@ -2,7 +2,7 @@
 
 `e2e/smoke.mjs` 把此前“项目外的临时 Playwright 验证”沉淀成仓库内可重复运行的用例：在真实 Chromium 中加载一个正在运行的 DeepSeek Harness Web UI，验证合并后的插件 `dsh-chat-toolbox`（会话工具箱）里 PromptCraft 一侧的输入区按钮与设置深链。
 
-冒烟测试驱动的是本仓库同一个包里的 PromptCraft 界面——星光按钮、右键「配置提示词」菜单与 `prompt-enhancer` 设置分区。消息撤回、斜杠菜单中文说明与对话区中文化由 `tests/` 下的单元测试覆盖，不在浏览器用例里。侧栏另有两个无需 DSH 实例的隔离布局测试，见下文「侧栏布局回归」。
+冒烟测试驱动的是本仓库同一个包里的 PromptCraft 界面——星光按钮、右键「配置提示词」菜单与 `prompt-enhancer` 设置分区。消息撤回、斜杠菜单中文说明与对话区中文化由 `tests/` 下的单元测试覆盖，不在浏览器用例里。侧栏另有三个无需 DSH 实例的隔离测试，见下文「侧栏布局回归」。
 
 ## 覆盖范围
 
@@ -32,6 +32,8 @@
 
 ## 准备独立实例
 
+在单独的测试终端中，先将 `HOME` 和 `USERPROFILE` 指向同一个新建的临时目录，将 `DSH_HOME` 指向其中的 `.dsh` 子目录。Windows 下也将 `APPDATA`、`LOCALAPPDATA`、`TEMP`、`TMP` 指向这个临时目录中的独立子目录。安装插件和启动 DSH 要使用这套环境，以免读写日常配置。两版对照时，每次启动都用新的临时目录和空工作区。
+
 ```bash
 # 1. 把本仓库装进 web profile（首次执行；需要 pnpm 在 PATH 中）
 dsh plugin --profile web add /path/to/dsh-chat-toolbox
@@ -58,13 +60,16 @@ E2E_DSH_URL="http://127.0.0.1:64752/?token=..." npm run test:e2e
 | 名称 | 作用 |
 |---|---|
 | `--headed` | 显示浏览器窗口，便于观察 |
+| `--timings` | 冒烟检查通过后预热两次，再采集九组输入草稿、打开设置和展开编辑器的浏览器耗时，单位为毫秒 |
 | `--keep-screenshot` | 通过时也保存一张截图到 `e2e/artifacts/` |
 | `--url <url>` | 与位置参数等价 |
 | `E2E_DSH_URL` | 初始 URL，位置参数优先 |
 | `E2E_BROWSER` | 浏览器可执行文件路径 |
 | `E2E_ALLOW_DIRTY=1` | 输入框已有草稿时先清空，而不是直接失败 |
 
-退出码：`0` 通过，`1` 断言失败，`64` 缺少 URL。失败时自动在 `e2e/artifacts/` 保存截图（该目录已被 `.gitignore` 忽略）。
+在独立实例上执行 `npm run test:e2e -- --timings` 可采集[性能对照报告](../docs/PERFORMANCE.md)中的三项真实界面耗时。先确认输入框为空且光标已就绪，计时期间只输入一次，丢失输入会直接报错。计时从 `beforeinput` 或 `click` 事件开始，到目标元素首次具备非零布局高度为止。九组原始数据按操作输出为 JSON。关闭设置、清空草稿和浏览器驱动的等待时间均在计时区间之外。
+
+退出码为 `0` 表示通过，`1` 表示断言失败，`64` 表示缺少 URL。失败时自动在 `e2e/artifacts/` 保存截图（该目录已被 `.gitignore` 忽略）。
 
 ## 常见问题
 
@@ -76,17 +81,19 @@ E2E_DSH_URL="http://127.0.0.1:64752/?token=..." npm run test:e2e
 
 ## 侧栏布局回归
 
-这两个脚本同样使用内置 CDP 驱动临时 Chromium，但加载的是本仓库真实的活动栏样式与宿主侧栏结构复刻，不连接日常 profile、不需要登录或网络：
+这三个脚本使用内置 CDP 驱动临时 Chromium，加载仓库中的工作区切换逻辑或活动栏样式，配合模拟的宿主侧栏结构。不连接日常 profile，无需登录和网络。
 
 ```bash
+npm run test:e2e:workspace
 npm run test:e2e:sidebar-icons
 npm run test:e2e:sidebar-footer
 ```
 
-- `sidebar-icon-stability.mjs` 在展开、收起、展开/收起中间帧及 snap 标记释放后，测量切换、新建会话、面板导航、Remote、账户和状态按钮的矩形、内边距、边框、颜色、透明度、变换、flex 与 SVG 尺寸；同时确认「取消固定」辅助按钮仍只在悬停时出现。
-- `sidebar-footer-spacing.mjs` 测量 Remote、更新状态和账户按钮之间的 4px 间距及重叠情况。
+- `workspace-dom.mjs` 在 300、320、360、420px 四种宽度下测量五个按钮及其间距，验证菜单箭头、切换提示、滚轮切换、搜索结果原地改名、会话行复用、侧栏重建、相邻面板隔离、空工作区及卸载清理。
+- `sidebar-icon-stability.mjs` 在展开、收起、过渡中间帧及 snap 标记释放后，测量切换、新建会话、面板导航、Remote、账户和状态按钮的矩形、内边距、边框、颜色、透明度、变换、flex 与 SVG 尺寸。另检查没有 Windows 标题栏时账户文字是否隐藏，以及「取消固定」辅助按钮是否仍只在悬停时出现。
+- `sidebar-footer-spacing.mjs` 检查 Remote、更新状态和账户按钮是否都在 46px 栏中居中，纵向间距是否均为 4px，按钮之间是否重叠。
 
-它们是计算样式/几何回归，不替代对真实 DSH 页面的最终人工视觉检查。
+这些检查覆盖模拟侧栏的交互、计算样式与几何尺寸。真实宿主的加载、登录和设置深链需要单独验证。
 
 ## CI
 

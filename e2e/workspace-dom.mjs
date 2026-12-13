@@ -87,6 +87,7 @@ try {
           </div>
         </div>
       </aside>`
+    const stock = document.body.innerHTML
     for (const row of document.querySelectorAll('[data-row-key="workspace:a"],[data-row-key="workspace:b"]')) {
       row.addEventListener('click', () => row.setAttribute('aria-expanded', row.getAttribute('aria-expanded') === 'true' ? 'false' : 'true'))
       for (const button of row.querySelectorAll('button')) {
@@ -142,13 +143,19 @@ try {
     plus.click()
     more.click()
     const moreA = calls.at(-1)
+    const chevron = name.querySelector('.dsh-mr-ws-chevron')
+    chevron.style.transition = 'none'
     name.click()
+    await nextFrame()
+    const expanded = getComputedStyle(chevron).transform !== 'none'
     const switcherOpen = calls.at(-1)
     const definition = registered.find(item => item.target === T.WORKSPACE_MENU_KIND)
     const chooseB = definition.resolve().find(item => item.id === 'workspace:b')
     chooseB.run()
+    const switching = getComputedStyle(name.querySelector('.dsh-mr-ws-name')).color
     await nextFrame()
     const afterMenu = {
+      expanded, switching, collapsed: getComputedStyle(chevron).transform === 'none',
       title: name.textContent,
       plusLabel: plus.getAttribute('aria-label'),
       open: calls.filter(call => call[0] === 'openSession'),
@@ -165,8 +172,56 @@ try {
       defaultPrevented: !notPrevented,
       opens: calls.filter(call => call[0] === 'openSession'),
     }
+    const input = document.querySelector('[data-sidebar-workspace-header] input')
+    const results = document.createElement('div')
+    results.innerHTML = '<div role="treeitem" id="match"><span>A running task</span></div><div role="treeitem" id="other"><span>B history</span></div>'
+    document.querySelector('[data-sidebar-list-area]').appendChild(results)
+    const outside = document.createElement('div')
+    outside.innerHTML = '<div role="treeitem" id="unrelated"><span>In another panel</span></div>'
+    document.querySelector('[data-slot="sidebar"]').appendChild(outside)
+    input.value = 'task'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextFrame()
+    const search = [visible('#match'), visible('#other'), visible('#unrelated')]
+    state.sessions.byId.sa1.title = 'Renamed'
+    sessions.set(state.sessions)
+    await nextFrame()
+    search.push(visible('#match'))
+    results.querySelector('#match span').firstChild.nodeValue = 'Renamed'
+    await nextFrame()
+    search.push(visible('#match'))
+    // A virtualized tree can recycle a search row without replacing its text.
+    const recycled = results.querySelector('#match')
+    recycled.setAttribute('data-row-key', 'session:sb1')
+    await nextFrame()
+    const keyed = [visible('#match'), recycled.hasAttribute(T.SEARCH_RESULT_ATTR)]
+    input.value = ''
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextFrame()
+    keyed.push(visible('#match'))
+    recycled.setAttribute('data-row-key', 'session:sa1')
+    await nextFrame()
+    keyed.push(visible('#match'))
+    search.push(visible('#match'), visible('#other'), results.querySelectorAll('[data-chat-toolbox-search-result]').length)
+    globalThis.__remountSidebar = async () => {
+      document.body.innerHTML = ''
+      await nextFrame()
+      document.body.innerHTML = stock
+      await nextFrame()
+      const current = document.querySelector(`[${T.NAME_ATTR}]`)
+      return [current?.textContent, visible('[data-row-key="session:sb1"]')]
+    }
+    globalThis.__clearWorkspaces = async () => {
+      const input = document.querySelector('[data-sidebar-workspace-header] input')
+      input.value = 'again'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextFrame()
+      workspaces.set({ ...state.workspaces, items: [] })
+      await nextFrame()
+      return document.querySelectorAll('[data-chat-toolbox-workspace-switcher], [data-chat-toolbox-workspace-hidden], [data-chat-toolbox-search-result], [data-chat-toolbox-workspace-view]').length
+    }
     globalThis.__disposeWorkspaceSwitcher = dispose
-    return { initial, moreA, switcherOpen, afterMenu, afterWheel, errors, calls }
+    return { initial, moreA, switcherOpen, afterMenu, afterWheel, search, keyed, errors, calls }
   })
   const widths = [300, 320, 360, 420]
   const measurements = []
@@ -229,6 +284,8 @@ try {
   }
   assert.equal(outcome.initial.title, 'alpha-project')
   assert.match(outcome.initial.plusLabel, /alpha-project/)
+  assert.deepEqual(outcome.keyed, [false, false, false, true], 'recycled session rows follow the current key')
+  assert.deepEqual(outcome.search, [true, false, true, false, true, true, true, 0])
   assert.equal(outcome.initial.aSession, true)
   assert.equal(outcome.initial.bSession, false)
   assert.equal(outcome.initial.bGroupHidden, true)
@@ -246,6 +303,11 @@ try {
   assert.equal(outcome.afterWheel.title, 'alpha-project')
   assert.equal(outcome.afterWheel.defaultPrevented, true)
   assert.deepEqual(outcome.afterWheel.opens, [['openSession', 'sb1'], ['openSession', 'sa1']])
+  assert.equal(outcome.afterMenu.expanded, true, 'the open menu rotates the chevron')
+  assert.equal(outcome.afterMenu.collapsed, true, 'closing the menu resets the chevron')
+  assert.equal(outcome.afterMenu.switching, 'rgb(102, 102, 102)')
+  assert.deepEqual(await evaluate(cdp, () => globalThis.__remountSidebar()), ['alpha-project', false])
+  assert.equal(await evaluate(cdp, () => globalThis.__clearWorkspaces()), 0)
   const cleaned = await evaluate(cdp, () => {
     globalThis.__disposeWorkspaceSwitcher()
     return {
@@ -273,8 +335,6 @@ try {
     // action buttons themselves must share the same 4px rhythm.
     for (const gap of gaps) assert.ok(Math.abs(gap - 4) <= 1, `${measurement.width}px: inconsistent action gap ${gaps.join(',')}`)
   }
-  await mkdir('e2e/artifacts', { recursive: true })
-  await writeFile('e2e/artifacts/workspace-dom-result.json', JSON.stringify(outcome, null, 2))
   console.log('PASS isolated workspace DOM smoke')
   console.log(JSON.stringify({ initial: outcome.initial, widths: measurements.map(item => ({ width: item.width, header: item.header, scrollWidth: item.scrollWidth, clientWidth: item.clientWidth, controls: item.controls.map(control => ({ id: control.id, left: control.left, right: control.right, width: control.width })) })), afterMenu: outcome.afterMenu, afterWheel: outcome.afterWheel, cleaned }, null, 2))
 } finally {

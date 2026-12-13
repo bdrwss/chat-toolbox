@@ -13,8 +13,13 @@
  */
 
 import React from 'react'
+import {
+  UNGROUPED_VIEW, createSearchResolver, hasUngroupedSessions, navigationTarget,
+  nextWorkspaceId, normalizeWorkspaceTitle, reconcileWorkspaceView, rowVisibleForView,
+  sessionWorkspaceMap, workspaceDisplayName, workspaceOrder,
+} from './workspace-model.js'
+export * from './workspace-model.js'
 
-export const UNGROUPED_VIEW = '__chat-toolbox-ungrouped__'
 export const WORKSPACE_MENU_KIND = 'chatToolboxWorkspaceSwitcher'
 export const WORKSPACE_MENU_ID = 'chat-toolbox/workspace-switcher'
 export const WORKSPACE_MENU_ICON_KEY = 'chat-toolbox.workspace-switcher'
@@ -43,7 +48,6 @@ export const PROJECT_ROW_SELECTOR = '[data-row-key^="workspace:"]'
 const WHEEL_STEP = 48
 const WHEEL_COOLDOWN_MS = 260
 const WHEEL_RESET_MS = 180
-const NAVIGATION_PENDING_MS = 15000
 
 const FOLDER_ICON = React.createElement('svg', {
   viewBox: '0 0 16 16', width: 16, height: 16, fill: 'none', 'aria-hidden': true,
@@ -62,274 +66,6 @@ const CHECK_ICON = React.createElement('svg', {
 /** Keyed shared-menu icon: folder for accounts, check for the current one. */
 export function WorkspaceSwitcherIcon({ icon }) {
   return icon?.key === WORKSPACE_CURRENT_ICON_KEY ? CHECK_ICON : FOLDER_ICON
-}
-
-function asArray(value) {
-  return Array.isArray(value) ? value : []
-}
-
-export function normalizeWorkspaceTitle(workspace, t) {
-  const stored = typeof workspace?.title === 'string' ? workspace.title.trim() : ''
-  if (stored && stored !== 'default-workspace') return stored
-  const fallback = typeof t === 'function' ? t('workspace.defaultName') : ''
-  return fallback || stored || workspace?.path || ''
-}
-
-export function workspaceDisplayName(workspaces, id, t) {
-  if (id === UNGROUPED_VIEW) {
-    return typeof t === 'function' ? t('workspace.ungrouped') : 'Ungrouped'
-  }
-  const workspace = asArray(workspaces).find(item => item.workspaceId === id)
-  if (!workspace) return ''
-  return normalizeWorkspaceTitle(workspace, t) || workspace.path || String(id)
-}
-
-/** Session currently retained by the main conversation, if any. */
-export function currentMainSessionId(sessions) {
-  const byId = sessions?.byId
-  if (!byId || typeof byId !== 'object') return undefined
-  for (const summary of Object.values(byId)) {
-    if ((summary?.retainedBy?.mainView ?? 0) > 0) return summary.id
-  }
-  return undefined
-}
-
-/** Map each listed Session to its owning Workspace; first account wins. */
-export function sessionWorkspaceMap(workspaces) {
-  const owner = new Map()
-  for (const workspace of asArray(workspaces)) {
-    for (const sessionId of asArray(workspace?.sessionIds)) {
-      if (!owner.has(sessionId)) owner.set(sessionId, workspace.workspaceId)
-    }
-  }
-  return owner
-}
-
-/**
- * Whether the Ungrouped account has a row the stock tree would show.
- * Archived rows are hidden by the default filter, so an archived loose Session
- * must not create a menu entry that opens onto an empty view — the same rule
- * recentUngroupedSession uses when it picks a Session to open.
- */
-export function hasUngroupedSessions(workspaces, sessions, archivedIds = []) {
-  const accounted = new Set(asArray(workspaces).flatMap(workspace => asArray(workspace.sessionIds)))
-  const archived = new Set(asArray(archivedIds))
-  const mainId = currentMainSessionId(sessions)
-  return asArray(sessions?.ids).some((id) => {
-    const summary = sessions?.byId?.[id]
-    if (!summary || accounted.has(id) || summary.origin === 'subagent' || archived.has(id)) return false
-    // Match the stock tree: among blank placeholders only the selected one
-    // is visible, so hidden blanks must not create an Ungrouped menu entry.
-    return !summary.blank || id === mainId
-  })
-}
-
-/** Selector order in Host registry order, with Ungrouped only when populated. */
-export function workspaceOrder(workspaces, sessions, archivedIds = []) {
-  const ids = asArray(workspaces)
-    .map(workspace => workspace.workspaceId)
-    .filter(id => typeof id === 'string' && id !== '')
-  if (hasUngroupedSessions(workspaces, sessions, archivedIds)) ids.push(UNGROUPED_VIEW)
-  return ids
-}
-
-export function nextWorkspaceId(order, current, direction) {
-  if (!Array.isArray(order) || order.length === 0) return undefined
-  if (order.length === 1) return order[0]
-  const index = order.indexOf(current)
-  if (index === -1) return order[0]
-  const delta = direction > 0 ? 1 : -1
-  return order[(index + delta + order.length) % order.length]
-}
-
-function fallbackView(order, previousOrder, removedView) {
-  if (order.length === 0) return UNGROUPED_VIEW
-  const oldIndex = previousOrder.indexOf(removedView)
-  if (oldIndex >= 0) {
-    for (let offset = 1; offset <= previousOrder.length; offset += 1) {
-      const after = previousOrder[oldIndex + offset]
-      if (after && order.includes(after)) return after
-      const before = previousOrder[oldIndex - offset]
-      if (before && order.includes(before)) return before
-    }
-  }
-  return order[0]
-}
-
-/**
- * Pure view-state reconciliation. While a requested Workspace is opening,
- * its selection stays authoritative even if the old main Session is still
- * retained or an earlier navigation lands late. Once the requested account
- * owns the main Session, ordinary external-navigation following resumes.
- * `archivedIds` filters the Ungrouped account the same way the stock tree's
- * default view does; `now` stays a test seam for the pending-navigation clock.
- */
-export function reconcileWorkspaceView(state, workspaces, sessions, now = Date.now(), archivedIds = []) {
-  const items = asArray(workspaces)
-  const order = workspaceOrder(items, sessions, archivedIds)
-  const mainId = currentMainSessionId(sessions)
-  const owner = mainId === undefined ? undefined : sessionWorkspaceMap(items).get(mainId)
-  let view = state?.view
-  let lastMainId = state?.lastMainId
-  let initialized = state?.initialized === true
-  let pendingView = state?.pendingView
-  let pendingSince = state?.pendingSince ?? 0
-
-  if (!initialized) {
-    view = owner ?? (mainId !== undefined ? UNGROUPED_VIEW : order[0] ?? UNGROUPED_VIEW)
-    lastMainId = mainId
-    initialized = true
-  }
-
-  if (pendingView) {
-    if (!order.includes(pendingView)) pendingView = undefined
-    else if (owner === pendingView) pendingView = undefined
-    else if (now - pendingSince > NAVIGATION_PENDING_MS) pendingView = undefined
-    else view = pendingView
-  }
-
-  if (!pendingView && mainId !== lastMainId) {
-    // Clearing the main selection (for example after archiving the current
-    // Session) keeps the current account; switching to a real Session follows
-    // its owner even when that navigation came from outside this controller.
-    if (mainId !== undefined) view = owner ?? UNGROUPED_VIEW
-    lastMainId = mainId
-  }
-
-  if (!order.includes(view)) {
-    // When the Workspace baseline arrives after the Session catalog, an
-    // "ungrouped" startup guess resolves to the main Session's real owner.
-    if (mainId !== undefined && owner === undefined && order.includes(UNGROUPED_VIEW)) {
-      view = UNGROUPED_VIEW
-    } else if (owner !== undefined && order.includes(owner)) view = owner
-    else view = fallbackView(order, asArray(state?.order), view)
-  } else if (view === UNGROUPED_VIEW && owner !== undefined
-    && asArray(state?.order).every(id => id === UNGROUPED_VIEW)) {
-    view = owner
-  }
-  return { view, lastMainId, initialized, order, pendingView, pendingSince }
-}
-
-/** Most recent openable Session in one Workspace, or undefined for blank/new. */
-export function recentSessionForWorkspace(workspace, sessions, archivedIds = []) {
-  if (!workspace || workspace.workspaceId === UNGROUPED_VIEW) return undefined
-  const archived = new Set(asArray(archivedIds))
-  const candidates = asArray(workspace.sessionIds).flatMap((id) => {
-    const summary = sessions?.byId?.[id]
-    if (!summary || summary.blank || summary.origin === 'subagent' || archived.has(id)) return []
-    return [{ id, updatedAt: Number(summary.updatedAt) || 0 }]
-  })
-  candidates.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
-  return candidates[0]?.id
-}
-
-export function recentUngroupedSession(workspaces, sessions, archivedIds = []) {
-  const accounted = new Set(asArray(workspaces).flatMap(workspace => asArray(workspace.sessionIds)))
-  const archived = new Set(asArray(archivedIds))
-  const candidates = asArray(sessions?.ids).flatMap((id) => {
-    const summary = sessions?.byId?.[id]
-    if (!summary || accounted.has(id) || summary.blank || summary.origin === 'subagent' || archived.has(id)) return []
-    return [{ id, updatedAt: Number(summary.updatedAt) || 0 }]
-  })
-  candidates.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
-  return candidates[0]?.id
-}
-
-export function navigationTarget(view, { workspaces, sessions, archivedIds }) {
-  if (view === UNGROUPED_VIEW) {
-    const sessionId = recentUngroupedSession(workspaces, sessions, archivedIds)
-    return sessionId ? { kind: 'session', sessionId } : null
-  }
-  const workspace = asArray(workspaces).find(item => item.workspaceId === view)
-  if (!workspace) return null
-  const sessionId = recentSessionForWorkspace(workspace, sessions, archivedIds)
-  return sessionId ? { kind: 'session', sessionId } : { kind: 'workspace', workspaceId: view }
-}
-
-/** Stable host row visibility; group key '' is the Ungrouped account. */
-function groupViewKey(key) {
-  return key === '' ? UNGROUPED_VIEW : key
-}
-
-export function rowVisibleForView(rowKey, view, membership) {
-  if (typeof rowKey !== 'string') return true
-  if (rowKey.startsWith('workspace:')) return false
-  if (rowKey.startsWith('session:')) {
-    const id = rowKey.slice('session:'.length)
-    const owner = membership.get(id)
-    return view === UNGROUPED_VIEW ? owner === undefined : owner === view
-  }
-  if (rowKey.startsWith('overflow:')) {
-    return groupViewKey(rowKey.slice('overflow:'.length)) === view
-  }
-  return true
-}
-
-/**
- * Resolve a search result from exact leaf texts. Workspace subtitles and
- * Session titles disambiguate same-named Workspaces. Unknown/ambiguous rows
- * fail closed and are hidden rather than leaking another account's history.
- */
-export function searchResultOwner(texts, { workspaces, sessions, t }) {
-  const values = new Set(asArray(texts).filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean))
-  if (values.size === 0) return undefined
-  const ownersByLabel = new Map()
-  const accounted = new Set(asArray(workspaces).flatMap(workspace => asArray(workspace.sessionIds)))
-  const addLabelOwner = (label, owner) => {
-    if (typeof label !== 'string' || label === '') return
-    if (!ownersByLabel.has(label)) ownersByLabel.set(label, new Set())
-    ownersByLabel.get(label).add(owner)
-  }
-  for (const workspace of asArray(workspaces)) {
-    const labels = new Set([
-      normalizeWorkspaceTitle(workspace, t),
-      workspace.title,
-      workspace.path,
-      workspace.path?.split(/[\\/]/).filter(Boolean).pop(),
-    ].filter(value => typeof value === 'string' && value !== ''))
-    for (const label of labels) addLabelOwner(label, workspace.workspaceId)
-  }
-  addLabelOwner(t('workspace.ungrouped'), UNGROUPED_VIEW)
-  for (const [id, summary] of Object.entries(sessions?.byId ?? {})) {
-    if (accounted.has(id)) continue
-    addLabelOwner(summary?.cwd, UNGROUPED_VIEW)
-    const leaf = typeof summary?.cwd === 'string' ? summary.cwd.split(/[\\/]/).filter(Boolean).pop() : ''
-    addLabelOwner(leaf, UNGROUPED_VIEW)
-  }
-  const ownersByTitle = new Map()
-  for (const [id, summary] of Object.entries(sessions?.byId ?? {})) {
-    const title = typeof summary?.title === 'string' ? summary.title.trim() : ''
-    if (!title || summary.blank) continue
-    const owner = sessionWorkspaceMap(workspaces).get(id) ?? (accounted.has(id) ? undefined : UNGROUPED_VIEW)
-    if (owner === undefined) continue
-    if (!ownersByTitle.has(title)) ownersByTitle.set(title, new Set())
-    ownersByTitle.get(title).add(owner)
-  }
-
-  const intersect = (previous, owners) => previous === null
-    ? new Set(owners)
-    : new Set([...previous].filter(owner => owners.has(owner)))
-
-  // Workspace/path labels are the authoritative subtitle. Do not feed the
-  // content snippet into this intersection: a snippet may equal another
-  // Session's title without indicating the result's account.
-  let labelCandidates = null
-  for (const text of values) {
-    if (ownersByLabel.has(text)) labelCandidates = intersect(labelCandidates, ownersByLabel.get(text))
-  }
-  if (labelCandidates?.size === 1) return [...labelCandidates][0]
-
-  let titleCandidates = null
-  for (const text of values) {
-    if (ownersByTitle.has(text)) titleCandidates = intersect(titleCandidates, ownersByTitle.get(text))
-  }
-  const candidates = labelCandidates === null
-    ? titleCandidates
-    : titleCandidates === null
-      ? labelCandidates
-      : new Set([...labelCandidates].filter(owner => titleCandidates.has(owner)))
-  if (!candidates || candidates.size !== 1) return undefined
-  return [...candidates][0]
 }
 
 /** Pure wheel state machine; returns a direction only after one full step. */
@@ -431,37 +167,22 @@ export function createWorkspaceSwitcher(options) {
   const currentWorkspace = () => getWorkspaces().find(item => item.workspaceId === viewState.view)
   const currentTitle = () => workspaceDisplayName(getWorkspaces(), viewState.view, t)
 
-  function navigateTo(view, { force = false } = {}) {
-    if (!force && view !== UNGROUPED_VIEW) {
-      const mainId = currentMainSessionId(getSessions())
-      const owner = sessionWorkspaceMap(getWorkspaces()).get(mainId)
-      if (owner === view) return
-    }
+  let navigation = 0
+  async function navigateTo(view) {
+    const attempt = ++navigation
     const target = navigationTarget(view, {
-      workspaces: getWorkspaces(),
-      sessions: getSessions(),
-      archivedIds: getArchivedIds(),
+      workspaces: getWorkspaces(), sessions: getSessions(), archivedIds: getArchivedIds(),
     })
+    viewState = { ...viewState, pendingView: target ? view : undefined, pendingSince: target ? Date.now() : 0 }
     if (!target) return
-    viewState = {
-      ...viewState,
-      pendingView: view,
-      pendingSince: Date.now(),
-    }
     try {
-      if (target.kind === 'session') uiWorkspace?.openSession?.(target.sessionId)
-      else {
-        const opening = uiWorkspace?.openWorkspace?.(target.workspaceId)
-        if (opening && typeof opening.catch === 'function') {
-          opening.catch((error) => {
-            if (!disposed) retryView = view
-            onError('workspace switch navigation failed', error)
-          })
-        }
-      }
+      const opened = target.kind === 'session'
+        ? await uiWorkspace?.openSession?.(target.sessionId)
+        : await uiWorkspace?.openWorkspace?.(target.workspaceId)
+      if (opened === false) throw new Error('Navigation declined')
     } catch (error) {
-      // Keep the selected account visible. Its rows and actions remain usable
-      // for a manual retry; nothing here cancels the previous Session.
+      if (disposed || attempt !== navigation) return
+      // Keep the selection usable for a manual retry.
       retryView = view
       onError('workspace switch navigation failed', error)
     }
@@ -474,8 +195,7 @@ export function createWorkspaceSwitcher(options) {
     flashTimer = setTimeout(() => nameButton?.removeAttribute('data-switching'), 180)
   }
 
-  function activate(view) {
-    const order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())
+  function activate(view, order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())) {
     if (!order.includes(view)) return
     if (view === viewState.view && view !== retryView) {
       contextMenus?.close?.()
@@ -484,7 +204,7 @@ export function createWorkspaceSwitcher(options) {
     retryView = undefined
     viewState = { ...viewState, view, order }
     if (getMenuTarget()?.kind === WORKSPACE_MENU_KIND) contextMenus?.close?.()
-    navigateTo(view, { force: true })
+    void navigateTo(view)
     flashName()
     scheduleSync()
   }
@@ -493,7 +213,7 @@ export function createWorkspaceSwitcher(options) {
     const order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())
     if (order.length < 2) return
     const next = nextWorkspaceId(order, viewState.view, direction)
-    if (next && next !== viewState.view) activate(next)
+    if (next && next !== viewState.view) activate(next, order)
   }
 
   function onWheel(event) {
@@ -525,15 +245,6 @@ export function createWorkspaceSwitcher(options) {
     )
   }
 
-  function findProjectRow(id = viewState.view) {
-    if (!id) return null
-    const rowKey = id === UNGROUPED_VIEW ? 'workspace:' : `workspace:${id}`
-    for (const row of doc.querySelectorAll?.(PROJECT_ROW_SELECTOR) ?? []) {
-      if (row.getAttribute?.('data-row-key') === rowKey) return row
-    }
-    return null
-  }
-
   function accessAllowed(action) {
     const id = viewState.view
     if (!id || id === UNGROUPED_VIEW) return false
@@ -544,16 +255,6 @@ export function createWorkspaceSwitcher(options) {
     } catch {
       return true
     }
-  }
-
-  function originalButton(kind) {
-    const row = findProjectRow()
-    if (!row) return null
-    const buttons = [...(row.querySelectorAll?.('button') ?? [])]
-    if (kind === 'more') {
-      return buttons.find(button => button.hasAttribute?.('data-context-menu-trigger')) ?? buttons[0] ?? null
-    }
-    return buttons[buttons.length - 1] ?? null
   }
 
   function setIcon(button, original, fallback) {
@@ -588,14 +289,16 @@ export function createWorkspaceSwitcher(options) {
     }, { x: rect.left, y: rect.bottom })
   }
 
-  function onCreate(event) {
+  async function onCreate(event) {
     event?.stopPropagation?.()
     const workspace = currentWorkspace()
     if (!workspace) return
     // Call the same navigation service as the stock row. Do not depend on
     // that row being mounted: a collapsed group (and flat mode) has no row
     // button in the DOM even though the header action must stay available.
-    uiWorkspace?.startSession?.(workspace.workspaceId)
+    try { await uiWorkspace?.startSession?.(workspace.workspaceId) } catch (error) {
+      if (!disposed) onError('workspace session creation failed', error)
+    }
   }
 
   function onMore(event) {
@@ -619,10 +322,12 @@ export function createWorkspaceSwitcher(options) {
 
   function showTooltip(button) {
     destroyTooltip()
-    const label = button?.getAttribute?.('data-tooltip')
-    if (!label || !doc.body) return
+    if (!doc.body) return
+    tooltipAnchor = button
     tooltipTimer = setTimeout(() => {
       if (disposed || button !== tooltipAnchor || !button.isConnected) return
+      const label = button.getAttribute('data-tooltip')
+      if (!label || button.style.display === 'none') return
       const rect = button.getBoundingClientRect()
       const node = doc.createElement('div')
       node.className = 'dsh-mr-tooltip'
@@ -638,7 +343,7 @@ export function createWorkspaceSwitcher(options) {
 
   function bindTooltip(button) {
     if (!button) return
-    const enter = () => { tooltipAnchor = button; showTooltip(button) }
+    const enter = () => showTooltip(button)
     const leave = () => { if (tooltipAnchor === button) destroyTooltip() }
     button.addEventListener('pointerenter', enter)
     button.addEventListener('focus', enter)
@@ -677,7 +382,7 @@ export function createWorkspaceSwitcher(options) {
       hideOriginalTitle(nextHeader)
       return true
     }
-    if (root) root.remove()
+    if (root) removeHeader()
     header = nextHeader
     hideOriginalTitle(nextHeader)
     root = doc.createElement('div')
@@ -714,67 +419,52 @@ export function createWorkspaceSwitcher(options) {
     return true
   }
 
-  function ensureCurrentGroupExpanded() {
-    if (!viewState.view) return
-    const row = findProjectRow()
-    if (!row) return
-    const expanded = row.getAttribute('aria-expanded') === 'true'
-    // The active group's own header is replaced by the top selector, so a
-    // persisted folded state would leave no visible way to reveal its
-    // Sessions. Keep only the active account expanded; other groups stay
-    // hidden and their saved expansion state is untouched.
-    if (!expanded) clickElement(row)
-    for (const candidate of doc.querySelectorAll?.(PROJECT_ROW_SELECTOR) ?? []) {
-      if (candidate === row || candidate.getAttribute('aria-expanded') === 'true') continue
-      if (candidate.parentElement?.contains?.(row)) clickElement(candidate)
-    }
+  function setHidden(node, hidden) {
+    if (node.hasAttribute(HIDDEN_ATTR) === hidden) return
+    if (hidden) node.setAttribute(HIDDEN_ATTR, '')
+    else node.removeAttribute(HIDDEN_ATTR)
   }
 
   function clearRowFilters() {
-    for (const node of doc.querySelectorAll?.(`[${HIDDEN_ATTR}]`) ?? []) {
+    for (const node of doc.querySelectorAll?.(`[${HIDDEN_ATTR}], [${SEARCH_RESULT_ATTR}]`) ?? []) {
       node.removeAttribute(HIDDEN_ATTR)
+      node.removeAttribute(SEARCH_RESULT_ATTR)
     }
+    doc.documentElement?.removeAttribute?.(VIEW_ATTR)
   }
 
-  function syncRows() {
-    if (!viewState.view || !doc.querySelectorAll) return
-    if (getWorkspaces().length === 0) {
-      clearRowFilters()
-      return
-    }
-    const membership = sessionWorkspaceMap(getWorkspaces())
-    for (const row of doc.querySelectorAll(ROW_KEY_SELECTOR)) {
+  function syncRows(list, membership) {
+    if (!viewState.view || !list?.querySelectorAll) return
+    const projects = []
+    let active
+    const activeKey = 'workspace:' + (viewState.view === UNGROUPED_VIEW ? '' : viewState.view)
+    for (const row of list.querySelectorAll(ROW_KEY_SELECTOR)) {
       const key = row.getAttribute?.('data-row-key')
       if (!key) continue
-      const visible = rowVisibleForView(key, viewState.view, membership)
-      if (visible) row.removeAttribute(HIDDEN_ATTR)
-      else row.setAttribute(HIDDEN_ATTR, '')
+      // A recycled search result now belongs to the keyed tree. Clearing the
+      // search must leave its workspace visibility intact.
+      if (row.hasAttribute(SEARCH_RESULT_ATTR)) row.removeAttribute(SEARCH_RESULT_ATTR)
+      setHidden(row, !rowVisibleForView(key, viewState.view, membership))
+      if (!key.startsWith('workspace:')) continue
+      projects.push(row)
+      if (key === activeKey) active ??= row
     }
-    // Hide a non-current group's wrapper when it owns no nested Workspace.
-    // The current wrapper stays so its empty state and expansion anchor keep
-    // their layout; nested tree parents are never hidden wholesale.
-    for (const row of doc.querySelectorAll(PROJECT_ROW_SELECTOR)) {
-      const rawId = row.getAttribute('data-row-key')?.slice('workspace:'.length)
-      const id = rawId === '' ? UNGROUPED_VIEW : rawId
+    // One ancestor walk replaces a subtree query for every group. Keep the
+    // selected row and all its parent groups expanded, without changing peers.
+    const ancestors = new Set()
+    for (let node = active?.parentElement; node; node = node.parentElement) ancestors.add(node)
+    if (active && active.getAttribute('aria-expanded') !== 'true') clickElement(active)
+    for (const row of projects) {
       const group = row.parentElement
       if (!group) continue
-      const containsActive = viewState.view !== UNGROUPED_VIEW
-        && [...group.querySelectorAll(PROJECT_ROW_SELECTOR)]
-          .some(candidate => candidate.getAttribute('data-row-key') === `workspace:${viewState.view}`)
-      if (containsActive) {
-        group.removeAttribute(HIDDEN_ATTR)
-        continue
-      }
-      if (id !== viewState.view) group.setAttribute(HIDDEN_ATTR, '')
-      else group.removeAttribute(HIDDEN_ATTR)
+      const containsActive = ancestors.has(group)
+      setHidden(group, row !== active && (viewState.view === UNGROUPED_VIEW || !containsActive))
+      if (containsActive && row !== active && row.getAttribute('aria-expanded') !== 'true') clickElement(row)
     }
-    ensureCurrentGroupExpanded()
+    return active
   }
 
-  function syncSearchResults() {
-    const input = doc.querySelector?.(`${HEADER_SELECTOR} input[type="text"]`)
-    const query = input?.value?.trim?.() ?? ''
-    const rows = doc.querySelectorAll?.('[role="treeitem"]') ?? []
+  function syncSearchResults(list, workspaces, sessions, membership, query) {
     if (!query) {
       for (const row of doc.querySelectorAll?.(`[${SEARCH_RESULT_ATTR}]`) ?? []) {
         row.removeAttribute(HIDDEN_ATTR)
@@ -782,17 +472,16 @@ export function createWorkspaceSwitcher(options) {
       }
       return
     }
-    for (const row of rows) {
+    let resolveOwner
+    for (const row of list.querySelectorAll?.('[role="treeitem"]') ?? []) {
       if (row.hasAttribute?.('data-row-key')) continue
-      row.setAttribute(SEARCH_RESULT_ATTR, '')
+      if (!row.hasAttribute(SEARCH_RESULT_ATTR)) row.setAttribute(SEARCH_RESULT_ATTR, '')
       const texts = [...(row.querySelectorAll?.('span') ?? [])]
         .filter(span => span.children?.length === 0)
         .map(span => span.textContent ?? '')
-      const owner = searchResultOwner(texts, {
-        workspaces: getWorkspaces(), sessions: getSessions(), t,
-      })
-      if (owner === viewState.view) row.removeAttribute(HIDDEN_ATTR)
-      else row.setAttribute(HIDDEN_ATTR, '')
+      resolveOwner ??= createSearchResolver({ workspaces, sessions, t }, membership)
+      const owner = resolveOwner(texts)
+      setHidden(row, owner !== viewState.view)
     }
   }
 
@@ -821,54 +510,59 @@ export function createWorkspaceSwitcher(options) {
   function sync({ force = false } = {}) {
     if (disposed) return
     enforceMinimumSidebarWidth()
-    const workspaces = getWorkspaces()
+    const snapshot = getWorkspaceSnapshot()
+    const workspaces = snapshot.items ?? []
     const sessions = getSessions()
-    const archivedIds = getArchivedIds()
-    viewState = reconcileWorkspaceView(viewState, workspaces, sessions, undefined, archivedIds)
+    const archivedIds = snapshot.archivedSessionIds ?? []
+    const membership = sessionWorkspaceMap(workspaces)
+    viewState = reconcileWorkspaceView(viewState, workspaces, sessions, undefined, archivedIds, membership)
     const menu = getMenuTarget()
-    const searchQuery = doc.querySelector?.(`${HEADER_SELECTOR} input[type="text"]`)?.value ?? ''
-    const signature = JSON.stringify([
+    const searchQuery = doc.querySelector?.(`${HEADER_SELECTOR} input[type="text"]`)?.value?.trim() ?? ''
+    const signature = searchQuery ? '' : JSON.stringify([
       viewState.view,
       viewState.lastMainId,
-      workspaces.map(item => [item.workspaceId, item.title, item.sessionIds]),
+      workspaces.map(item => [item.workspaceId, item.title, item.path, item.sessionIds]),
       archivedIds,
-      getWorkspaceSnapshot().pinnedSessionIds ?? [],
+      snapshot.pinnedSessionIds ?? [],
       sessions.ids,
-      searchQuery,
       menu?.kind,
       menu?.value?.workspaceId,
     ])
-    if (!force && signature === lastSignature && root?.isConnected) return
+    // Search ownership can change on a title, cwd or blank-state update
+    // without the catalog IDs changing. Re-resolve only while searching.
+    if (!force && !searchQuery && signature === lastSignature && root?.isConnected) return
     lastSignature = signature
-    const headerReady = syncHeader()
-    if (!headerReady) return
-    syncRows()
-    syncSearchResults()
+    const nextHeader = doc.querySelector?.(HEADER_SELECTOR)
+    if (!nextHeader || !ensureHeader(nextHeader)) {
+      if (!nextHeader && root) removeHeader()
+      clearRowFilters()
+      return
+    }
+    const sidebar = nextHeader.closest?.('[data-slot="sidebar"]') ?? doc
+    const list = sidebar.querySelector?.('[data-sidebar-list-area]') ?? sidebar
+    const project = syncRows(list, membership)
+    syncSearchResults(list, workspaces, sessions, membership, searchQuery)
+    const buttons = [...(project?.querySelectorAll?.('button') ?? [])]
+    const more = buttons.find(button => button.hasAttribute?.('data-context-menu-trigger')) ?? buttons[0]
+    const title = workspaceDisplayName(workspaces, viewState.view, t)
     doc.documentElement?.setAttribute?.(VIEW_ATTR, viewState.view)
     if (nameButton) {
       const name = nameButton.querySelector('.dsh-mr-ws-name')
-      if (name && name.textContent !== currentTitle()) name.textContent = currentTitle()
-      nameButton.setAttribute('aria-label', `${t('workspace.switch')}: ${currentTitle()}`)
-      nameButton.setAttribute('data-tooltip', currentWorkspace()?.path ?? currentTitle())
+      if (name && name.textContent !== title) name.textContent = title
+      nameButton.setAttribute('aria-label', `${t('workspace.switch')}: ${title}`)
+      nameButton.setAttribute('data-tooltip', currentWorkspace()?.path ?? title)
       const open = menu?.kind === WORKSPACE_MENU_KIND
       if (open) nameButton.setAttribute('aria-expanded', 'true')
       else nameButton.removeAttribute('aria-expanded')
     }
     syncActionButton(
-      moreButton, 'more', accessAllowed('workspace/rename') || accessAllowed('workspace/delete') || Boolean(originalButton('more')),
-      t('workspace.moreActions', { name: currentTitle() }), originalButton('more'),
+      moreButton, 'more', accessAllowed('workspace/rename') || accessAllowed('workspace/delete') || Boolean(more),
+      t('workspace.moreActions', { name: title }), more,
     )
     syncActionButton(
       plusButton, 'plus', accessAllowed('session/create'),
-      t('workspace.newSessionIn', { name: currentTitle() }), originalButton('plus'),
+      t('workspace.newSessionIn', { name: title }), buttons.at(-1),
     )
-  }
-
-  function syncHeader() {
-    const nextHeader = doc.querySelector?.(HEADER_SELECTOR)
-    if (!nextHeader) return false
-    if (!ensureHeader(nextHeader)) return false
-    return true
   }
 
   function scheduleSync() {
@@ -882,17 +576,8 @@ export function createWorkspaceSwitcher(options) {
   function cleanupDom() {
     observer?.disconnect()
     observer = null
-    destroyTooltip()
-    root?.remove?.()
-    root = null
-    nameButton = null
-    moreButton = null
-    plusButton = null
-    header = null
-    for (const node of doc.querySelectorAll?.(`[${HIDDEN_ATTR}]`) ?? []) {
-      node.removeAttribute(HIDDEN_ATTR)
-    }
-    doc.documentElement?.removeAttribute?.(VIEW_ATTR)
+    removeHeader()
+    clearRowFilters()
     style?.remove?.()
     style = null
   }
@@ -943,27 +628,41 @@ export function createWorkspaceSwitcher(options) {
   const layout = layoutStore()
   const unsubscribeLayout = layout?.subscribe?.(scheduleSync)
 
-  const sidebar = doc.querySelector?.("[data-slot='sidebar']") ?? doc.body
-  if (typeof MutationObserver === 'function' && sidebar) {
+  if (typeof MutationObserver === 'function' && doc.body) {
+    const selector = `${HEADER_SELECTOR}, ${ROW_KEY_SELECTOR}, [role="treeitem"], [${SWITCHER_ATTR}], ${HEADER_SELECTOR} input`
+    let sidebar
+    function observeSidebar() {
+      observer.disconnect()
+      sidebar = doc.querySelector("[data-slot='sidebar']") ?? doc.body
+      observer.observe(sidebar, {
+        childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-row-key'],
+      })
+      // Observe only direct replacements along the path to the shell. Streaming
+      // chat text in sibling subtrees must not trigger sidebar work.
+      for (let parent = sidebar.parentElement; parent; parent = parent.parentElement) {
+        observer.observe(parent, { childList: true })
+      }
+    }
     observer = new MutationObserver((records) => {
-      const relevant = records.some(record => [...(record.addedNodes ?? []), ...(record.removedNodes ?? [])]
-        .some(node => node?.nodeType === 1 && (
-          node.matches?.(HEADER_SELECTOR)
-          || node.querySelector?.(HEADER_SELECTOR)
-          || node.matches?.(ROW_KEY_SELECTOR)
-          || node.querySelector?.(ROW_KEY_SELECTOR)
-          || node.matches?.('[role="treeitem"]')
-          || node.querySelector?.('[role="treeitem"]')
-          || node.hasAttribute?.(SWITCHER_ATTR)
-          || node.querySelector?.(`[${SWITCHER_ATTR}]`)
-          || record.target?.hasAttribute?.(SWITCHER_ATTR)
-          || record.target?.closest?.(`[${SWITCHER_ATTR}]`)
-        )))
+      const replaced = !sidebar.isConnected || (sidebar === doc.body && doc.querySelector("[data-slot='sidebar']"))
+      if (replaced) observeSidebar()
+      const relevant = replaced || records.some(record => {
+        if (!sidebar.contains(record.target)) return false
+        if (record.type === 'attributes') return true
+        if (record.type === 'characterData') return record.target.parentElement?.closest?.('[role="treeitem"]') != null
+        if (record.target.closest?.('[role="treeitem"]') || record.target.matches?.(HEADER_SELECTOR)) return true
+        for (const nodes of [record.addedNodes, record.removedNodes]) {
+          for (const node of nodes ?? []) {
+            if (node.nodeType === 1 && (node.matches?.(selector) || node.querySelector?.(selector))) return true
+          }
+        }
+        return false
+      })
       if (!relevant) return
       lastSignature = ''
       scheduleSync()
     })
-    observer.observe(sidebar, { childList: true, subtree: true })
+    observeSidebar()
   }
 
   sync({ force: true })
@@ -1036,11 +735,11 @@ export const WORKSPACE_SWITCHER_STYLES = `
   transition: transform 150ms var(--ds-ease-in-out, ease);
 }
 
-[${NAME_ATTR}[aria-expanded='true']] .dsh-mr-ws-chevron {
+[${NAME_ATTR}][aria-expanded='true'] .dsh-mr-ws-chevron {
   transform: rotate(180deg);
 }
 
-[${NAME_ATTR}[data-switching]] .dsh-mr-ws-name {
+[${NAME_ATTR}][data-switching] .dsh-mr-ws-name {
   color: var(--dsw-alias-label-secondary);
 }
 

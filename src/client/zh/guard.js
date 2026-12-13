@@ -28,8 +28,8 @@
  * reports that no translator service is mounted; the dictionary and the cache
  * still apply.
  */
-import { CHAT_ZH_DEFAULTS, lookupChatZh } from './dict.js'
-import { classifyChatText, splitChatSegments, stripErrorPrefix } from './classify.js'
+import { createChatZhLookup } from './dict.js'
+import { isChatProse, splitChatSegments, stripErrorPrefix } from './classify.js'
 import { createChatZhQueue } from './queue.js'
 import { createChatZhRenderer, ZH_LINE_ATTR } from './render.js'
 import { addChatZhRefreshHook, getChatZhLive } from './live.js'
@@ -116,8 +116,6 @@ export function mountChatZhGuard(options = {}) {
   if (!doc || !doc.body || typeof Observer !== 'function') return () => {}
 
   const renderer = createChatZhRenderer(doc)
-  /** @type {Map<Text, { original: string, applied?: string }>} */
-  const nodeState = new Map()
   const warned = new Set()
   let diagnosed = false
   let disposed = false
@@ -155,15 +153,15 @@ export function mountChatZhGuard(options = {}) {
    * queued, unless `canRequest` is false. Returns the Chinese string, or null
    * while nothing is known yet.
    */
-  const resolveText = (text, dict, canRequest) => {
+  const resolveText = (text, lookup, canRequest) => {
     const value = typeof text === 'string' ? text.trim() : ''
     if (value === '') return null
-    const direct = lookupChatZh(value, dict)
+    const direct = lookup(value)
     if (direct !== null) return direct
 
     const errorPrefix = stripErrorPrefix(value)
     if (errorPrefix !== null) {
-      const inner = resolveText(errorPrefix.rest, dict, canRequest)
+      const inner = resolveText(errorPrefix.rest, lookup, canRequest)
       return inner === null ? null : `${errorPrefix.prefixZh}${inner}`
     }
 
@@ -179,9 +177,9 @@ export function mountChatZhGuard(options = {}) {
     if (segments.length > 1) {
       let changed = false
       const parts = segments.map((segment) => {
-        const known = lookupChatZh(segment, dict)
+        const known = lookup(segment)
         if (known !== null) { changed = true; return known }
-        if (classifyChatText(segment, dict) !== 'translate') return segment
+        if (!isChatProse(segment)) return segment
         const zh = cached(segment)
         if (zh === null) return segment
         changed = true
@@ -190,7 +188,7 @@ export function mountChatZhGuard(options = {}) {
       return changed ? parts.join(' · ') : null
     }
 
-    if (classifyChatText(value, dict) !== 'translate') return null
+    if (!isChatProse(value)) return null
     return cached(value)
   }
 
@@ -247,7 +245,6 @@ export function mountChatZhGuard(options = {}) {
     if (state.enabled === false || state.ready === false) {
       renderer.hideAllLines()
       renderer.restoreAllTexts()
-      nodeState.clear()
       if (wasActive) queue.cancel()
       wasActive = false
       return
@@ -256,7 +253,7 @@ export function mountChatZhGuard(options = {}) {
     // fragment parked after its failures gets its retries back.
     const resumed = !wasActive
     wasActive = true
-    const dict = state.dict ?? CHAT_ZH_DEFAULTS
+    const lookup = createChatZhLookup(state.dict)
     const mode = state.mode === 'zh' ? 'zh' : 'bilingual'
     // Prose is only requested while a translator service can answer. While the
     // Host reports none, the dictionary and already-cached translations still apply.
@@ -266,13 +263,10 @@ export function mountChatZhGuard(options = {}) {
       lastTarget = state.target
       queue.clear()
     }
-    if (resumed || (canRequest && !lastCanRequest)) queue.reset()
+    if (!canRequest && lastCanRequest) queue.cancel()
+    else if (resumed || (canRequest && !lastCanRequest)) queue.reset()
     lastCanRequest = canRequest
-    if (mode === 'bilingual' && renderer.textCount() > 0) {
-      // Leaving only-zh: put every rewritten value back before building lines.
-      renderer.restoreAllTexts()
-      for (const record of nodeState.values()) record.applied = undefined
-    }
+    if (mode === 'bilingual') renderer.restoreAllTexts()
 
     let candidates
     try { candidates = doc.body.querySelectorAll(CANDIDATE_SELECTOR) } catch { return }
@@ -297,33 +291,12 @@ export function mountChatZhGuard(options = {}) {
       const nodes = []
       collectTextNodes(scopeOf(element), nodes)
       for (const node of nodes) {
-        const raw = node.nodeValue ?? ''
-        if (raw.trim() === '') continue
-        visited.add(node)
-        let record = nodeState.get(node)
-        if (record === undefined) {
-          record = { original: raw }
-          nodeState.set(node, record)
-        } else if (record.applied !== undefined && raw === record.applied) {
-          // Our own only-zh write: resolve from the remembered source below.
-        } else if (record.original !== raw) {
-          // The host wrote new content over what we last saw. Nothing of ours is
-          // in the node any more, so there is nothing of ours to restore either.
-          record.original = raw
-          record.applied = undefined
-          renderer.forgetText(node)
-        }
-        const rewritten = record.applied !== undefined && raw === record.applied
-        const source = rewritten ? record.original : raw
-        const zh = resolveText(source, dict, canRequest)
-        if (zh === null) {
-          // Nothing to show yet. The node keeps whatever the host last rendered
-          // there; writing an older text back would show content that is gone.
-          continue
-        }
+        const source = renderer.sourceText(node)
+        const zh = resolveText(source, lookup, canRequest)
+        if (zh === null) continue
         if (mode === 'zh') {
+          visited.add(node)
           renderer.applyText(node, withWhitespace(source, zh), source)
-          record.applied = node.nodeValue ?? undefined
         } else {
           const list = pieces.get(host)
           if (list === undefined) pieces.set(host, [zh])
@@ -346,14 +319,6 @@ export function mountChatZhGuard(options = {}) {
       }
       for (const [row, list] of pieces) renderer.showLine(row, joinPieces(list))
     }
-
-    // Drop entries for rows that left the (virtualized) transcript.
-    for (const node of nodeState.keys()) {
-      if (node.isConnected === false) {
-        nodeState.delete(node)
-        renderer.restoreText(node)
-      }
-    }
   }
 
   const schedule = () => {
@@ -371,13 +336,21 @@ export function mountChatZhGuard(options = {}) {
       if (record?.type === 'attributes') { schedule(); return }
       if (record?.type === 'characterData') {
         const target = record.target
-        const state = target ? nodeState.get(target) : undefined
-        if (state?.applied !== undefined && target.nodeValue === state.applied) continue
+        if (renderer.isApplied(target) || target?.parentElement?.closest?.(CANDIDATE_SELECTOR) === null) continue
         schedule()
         return
       }
-      const added = record?.addedNodes ? [...record.addedNodes] : []
-      if (added.length > 0 && added.every(isOwnLine)) continue
+      // Ignore edits inside our own line, and unrelated panels and editor text.
+      // A removed row or translated line still needs a pass to clean up or reattach.
+      const target = record?.target
+      if (isOwnLine(target)) continue
+      const added = record?.addedNodes ?? []
+      const removed = record?.removedNodes ?? []
+      if (added.length && !removed.length && Array.from(added).every(isOwnLine)) continue
+      if (target?.closest?.(CANDIDATE_SELECTOR) === null) {
+        const touchesRow = node => node.matches?.(CANDIDATE_SELECTOR) || node.querySelector?.(CANDIDATE_SELECTOR) || isOwnLine(node)
+        if (![...added, ...removed].some(touchesRow)) continue
+      }
       schedule()
       return
     }
@@ -395,6 +368,5 @@ export function mountChatZhGuard(options = {}) {
     if (timer !== null) { clearTimeout(timer); timer = null }
     queue.dispose()
     renderer.dispose()
-    nodeState.clear()
   }
 }

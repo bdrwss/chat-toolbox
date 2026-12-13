@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createRewriteController } from '../../src/enhancer/client/composer/rewrite.js'
 import {
   applyEnhancedDraft, canRestoreEnhancement, canUndoEnhancement, createEnhancedSnapshot, createEnhancementRun,
   enhancementBlockReason, enhancementErrorKey, hasDraftText, restoreOriginalDraft, validateEnhancedStructure,
@@ -87,6 +88,13 @@ test('plain, claimed-command, and reference drafts are admitted; empty and read-
   assert.equal(enhancementBlockReason({ ...baseInput(), draft: 'bad\uFFFCref' }), 'unsupported')
   assert.equal(enhancementBlockReason({ ...referenceInput(), occurrences: [{}] }), 'unsupported')
   assert.equal(enhancementBlockReason({ ...commandInput(), claim: { name: 'goal', token: '/other ' } }), 'unsupported')
+})
+
+test('invalid claims and empty markers fail closed without scanning forever', () => {
+  assert.equal(enhancementBlockReason(baseInput({ claim: null })), 'unsupported')
+  for (const reference of [null, {}, { marker: '' }]) {
+    assert.deepEqual(validateEnhancedStructure({ references: [reference] }, 'text'), { ok: false, reason: 'malformed-marker' })
+  }
 })
 
 test('only editable text makes the sparkle visible', () => {
@@ -296,6 +304,34 @@ test('stale text, revision, phase, malformed output, or editor refusal never app
   const refused = actionSpy(false)
   assert.equal(applyEnhancedDraft(refused, input, run, '分析 {{DSH_REF_1}}'), false)
   assert.deepEqual(refused.calls.map(call => call.type), ['insertText'])
+})
+
+test('a repeated /rewrite keeps the original job tracked and cancellation blocks a late write', async () => {
+  const input = baseInput({ draft: '/rewrite improve this' })
+  const actions = actionSpy(true, input)
+  const facade = { state: { getSnapshot: () => input }, actions }
+  let started, finish
+  const ready = new Promise(resolve => { started = resolve })
+  const result = new Promise(resolve => { finish = resolve })
+  const controller = createRewriteController({
+    t: key => key,
+    inputFor: () => facade,
+    profileForm: { getSnapshot: () => ({ value: {} }) },
+    enhance() { started(); return result },
+  })
+  const abort = new AbortController()
+  const enter = () => controller.matchEnter({ sessionId: 's' }, input.draft, abort.signal)
+  await enter()
+  await ready
+  const originalJob = controller.settled('s')
+  await enter()
+  const tracked = controller.settled('s')
+  abort.abort()
+  finish({ ok: true, value: { text: 'late result' } })
+  await originalJob
+  assert.deepEqual(actions.calls, [])
+  assert.equal(tracked, originalJob)
+  assert.equal(controller.active.size, 0)
 })
 
 test('a deferred result is rejected by the live editor even before React re-renders', () => {

@@ -38,8 +38,10 @@ function createHarness({ form = { getSnapshot: () => ({ value: {} }), subscribe:
       },
       bind: () => key => key,
     },
+    disposers: [],
     effect(fn) {
       const dispose = fn()
+      if (typeof dispose === 'function') this.disposers.push(dispose)
       return typeof dispose === 'function' ? dispose : () => {}
     },
     inject(deps, callback) {
@@ -116,6 +118,16 @@ test('mounting the enhancement half reads the merged config form and registers e
   const sectionActions = settingsRegistration.options.inject()
   await sectionActions.changelog()
   assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview', 'changelog'])
+})
+
+test('removing the form releases the rewrite trigger tied to it', () => {
+  const { ctx, formCtxs } = createHarness()
+  let registered = 0
+  ctx.inputTriggers = { registerSource() { registered++; return () => { registered-- } } }
+  mountEnhancerSurfaces(ctx, {})
+  assert.equal(registered, 1)
+  for (const dispose of formCtxs[0].child.disposers) dispose()
+  assert.equal(registered, 0)
 })
 
 test('without a configuration form the enhancement half stays inert instead of throwing', () => {

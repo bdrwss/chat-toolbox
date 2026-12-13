@@ -16,6 +16,7 @@
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { Details, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../settings-ui.js'
 import { getChatZhLive, setChatZhLive, subscribeChatZh } from './live.js'
+import { readLive } from '../../retention-settings.js'
 import { normalizeChatZhTarget } from './target.js'
 
 const h = React.createElement
@@ -63,15 +64,6 @@ export const chatZhSettingsEn = {
   chatZhSaveHint: 'If you just updated the plugin: the running Host has not loaded these three config fields yet — restart DSH (or reload the plugin), then save again.',
 }
 
-/** Read one config field, tolerating schemastery refs and plain values. */
-function readValue(raw, fallback) {
-  let value = raw
-  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
-    try { value = value.get() } catch { return fallback }
-  }
-  return value === undefined || value === null ? fallback : value
-}
-
 /**
  * Normalize the three config fields into the shape the section edits. The target
  * is trimmed but not validated here, so an invalid saved value stays visible in
@@ -79,9 +71,9 @@ function readValue(raw, fallback) {
  * @param {Record<string, unknown>} rawConfig
  */
 export function chatZhConfigOf(rawConfig) {
-  const enabled = readValue(rawConfig?.chatZh, true) !== false
-  const mode = readValue(rawConfig?.chatZhMode, 'bilingual') === 'zh' ? 'zh' : 'bilingual'
-  const rawTarget = readValue(rawConfig?.chatZhTarget, 'zh-CN')
+  const enabled = readLive(rawConfig?.chatZh) !== false
+  const mode = readLive(rawConfig?.chatZhMode) === 'zh' ? 'zh' : 'bilingual'
+  const rawTarget = readLive(rawConfig?.chatZhTarget)
   const target = typeof rawTarget === 'string' && rawTarget.trim() !== '' ? rawTarget.trim() : 'zh-CN'
   return { enabled, mode, target }
 }

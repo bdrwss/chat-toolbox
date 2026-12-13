@@ -334,6 +334,19 @@ test('parseServerJson reports bad names, conflicts, shapes, and unsupported tran
   assert.deepEqual(editing.servers[0].errors, [])
 })
 
+test('JSON import converts mixed scalars once and reports unrecognized transport names', () => {
+  const { servers } = parseServerJson(JSON.stringify({ mcpServers: {
+    local: { command: '!!js run', args: [0, true, '!!js item', null], env: { E: false, invalid: [] } },
+    remote: { type: 'http', url: 'https://example.invalid', headers: { Page: 3, Enabled: '!!js ready' } },
+    unknown: { type: 'constructor', command: 'demo' },
+  } }))
+  assert.deepEqual(servers[0].draft.args, ['0', 'true', { js: 'item' }, ''])
+  assert.deepEqual(servers[0].draft.env, { E: 'false', invalid: '' })
+  assert.deepEqual(servers[0].errors.map(error => error.code), ['mcpImportArgsShape', 'mcpImportPairValue'])
+  assert.deepEqual(servers[1].draft.headers, { Page: '3', Enabled: { js: 'ready' } })
+  assert.equal(servers[2].errors[0].code, 'mcpImportUnsupportedTransport')
+})
+
 test('JSON export uses the common shape and parses back to the same drafts', () => {
   const stdio = normalizeEntry({ command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: 'x' }, enabled: false })
   const http = normalizeEntry({ transport: 'streamable-http', url: 'https://example.invalid/mcp' })

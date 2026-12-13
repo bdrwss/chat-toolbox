@@ -18,13 +18,13 @@ import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
 import { remoteValueOf } from '../client/utils.js'
 import {
   MAX_TIMER_MS,
-  draftValueText,
+  draftValueText as textOf,
   formatList,
   formatPairs,
   jsonEntryOfDraft,
-  normalizeEntry,
+  configEqual,
   normalizeTransport,
-  parseExpressionText,
+  parseExpressionText as valueOfText,
   parseList,
   parsePairs,
   parseServerJson,
@@ -334,18 +334,6 @@ export const mcpSettingsEn = {
 // Draft <-> editor text
 // ---------------------------------------------------------------------------
 
-/** Render one draft string (literal or `{ js }` expression) as editor text. */
-const textOf = draftValueText
-
-/** Parse one editor field: a leading `!!js ` makes it an expression, else a literal. */
-const valueOfText = parseExpressionText
-
-function mapText(record, convert) {
-  const out = {}
-  for (const [key, value] of Object.entries(record ?? {})) out[key] = convert(value)
-  return out
-}
-
 function numberText(value) {
   return typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
 }
@@ -356,37 +344,12 @@ function parseNumber(text) {
   return Number(raw)
 }
 
-function emptyEditor() {
+/** The same defaults apply to a new form and to fields absent from a saved entry. */
+function formOfDraft(draft = {}, base = {}) {
   return {
     mode: 'add',
-    originalName: undefined,
     name: '',
-    transport: 'stdio',
-    enabled: true,
-    command: '',
-    argsText: '',
-    envText: '',
-    cwd: '',
-    url: '',
-    headersText: '',
-    startupTimeoutMs: '',
-    toolCallTimeoutMs: '',
-    closeTimeoutMs: '',
-    reconnectEnabled: undefined,
-    reconnectInitialDelayMs: '',
-    reconnectMaxDelayMs: '',
-    reconnectMaxAttempts: '',
-    hostError: undefined,
-    saving: false,
-  }
-}
-
-/** Build the editor form for one draft; `base` carries add/edit identity. */
-function formOfDraft(draft, base = {}) {
-  return {
-    ...emptyEditor(),
     ...base,
-    name: base.name ?? '',
     transport: normalizeTransport(draft.transport),
     enabled: draft.enabled !== false,
     command: textOf(draft.command),
@@ -407,7 +370,7 @@ function formOfDraft(draft, base = {}) {
 
 /** Build the editor form for one server view. */
 function editorOf(view) {
-  return formOfDraft(view.draft ?? normalizeEntry(undefined), {
+  return formOfDraft(view.draft, {
     mode: 'edit',
     originalName: view.name,
     name: view.name,
@@ -436,7 +399,7 @@ const JSON_EXAMPLE = `{
 }`
 
 /** Build the wire draft from the editor form. */
-function draftOfEditor(form) {
+function draftOfEditor(form, errors = {}) {
   const reconnectTouched = form.reconnectEnabled !== undefined
     || form.reconnectInitialDelayMs !== ''
     || form.reconnectMaxDelayMs !== ''
@@ -456,15 +419,18 @@ function draftOfEditor(form) {
       maxAttempts: parseNumber(form.reconnectMaxAttempts),
     }
   }
-  if (draft.transport === 'stdio') {
+  // Validate only the active transport. A hidden, half-edited field stays in
+  // the form if the user switches back, but cannot block the current save.
+  const stdio = draft.transport === 'stdio'
+  const field = stdio ? 'env' : 'headers'
+  const pairs = stdio ? parsePairs(form.envText, '=') : parsePairs(form.headersText, ':')
+  if (pairs.errors.length) errors[field] = 'mcpErrorPairs'
+  draft[field] = Object.fromEntries(Object.entries(pairs.value).map(([key, value]) => [key, valueOfText(value)]))
+  if (stdio) {
     draft.command = valueOfText(form.command)
     draft.args = parseList(form.argsText).map(valueOfText)
-    draft.env = mapText(parsePairs(form.envText, '=').value, valueOfText)
     draft.cwd = valueOfText(form.cwd)
-  } else {
-    draft.url = valueOfText(form.url)
-    draft.headers = mapText(parsePairs(form.headersText, ':').value, valueOfText)
-  }
+  } else draft.url = valueOfText(form.url)
   return draft
 }
 
@@ -533,26 +499,9 @@ function failureMessage(response) {
   return undefined
 }
 
-/** Marker for Remote methods that declare no business parameter. */
-const NO_REQUEST = Symbol('no-request')
-
-/**
- * Call one Remote method and unwrap its envelope.
- *
- * The Gateway validates arity against the method's descriptor: a method with
- * zero business parameters accepts only an optional AbortSignal, so passing a
- * `{}` request plus `undefined` (two arguments) is rejected before the Host
- * ever sees the call. `mcpOverview` and `mcpStatuses` are such methods, so the
- * `NO_REQUEST` marker makes them receive only the signal. Request-bearing
- * methods keep the normal `(request, signal)` shape.
- * @param {(request: object | undefined, signal?: AbortSignal) => Promise<unknown>} method Remote method.
- * @param {object | typeof NO_REQUEST} request Wire request, or the no-request marker.
- * @returns {Promise<any>}
- */
-async function callRemote(method, request) {
-  const response = request === NO_REQUEST
-    ? await method(undefined)
-    : await method(request, undefined)
+// The Gateway counts business arguments separately from the optional signal.
+async function callRemote(method, ...args) {
+  const response = await method(...args, undefined)
   const value = remoteValueOf(response)
   if (value === undefined) throw new Error(failureMessage(response) ?? 'remote call failed')
   return value
@@ -564,10 +513,11 @@ async function callRemote(method, request) {
 
 export function McpSettingsPage({ remote, t, embedded = false, active = true, toasts: shared }) {
   const [overview, setOverview] = useState(undefined)
-  const [statuses, setStatuses] = useState({})
+  const [statuses, setStatuses] = useState(() => Object.create(null))
   const [loadError, setLoadError] = useState(undefined)
   const [editor, setEditor] = useState(null)
-  const [busy, setBusy] = useState({})
+  const [busy, setBusy] = useState(() => new Map())
+  const actions = useRef(busy)
   const [probes, setProbes] = useState({})
   const [confirm, setConfirm] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -576,67 +526,80 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
   // The hub owns one toast list for all tabs; a page mounted on its own keeps its own.
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
-  const disposed = useRef(false)
   const tRef = useRef(t)
   tRef.current = t
-
-  const loadStatuses = useCallback(async () => {
-    if (active === false) return
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  // Each tab visit owns its reads. A slower overview supplies fallback statuses
+  // only for servers absent from a newer poll.
+  const reads = useMemo(() => ({ overview: 0, status: 0, received: 0 }), [active, remote])
+  const loadStatuses = useCallback(async (poll = false) => {
+    if (!reads.active || (poll && reads.pending) || globalThis.document?.visibilityState === 'hidden') return
+    const request = ++reads.status
+    reads.pending = true
     try {
-      const value = await callRemote(remote.mcpStatuses, NO_REQUEST)
-      if (disposed.current || !Array.isArray(value?.servers)) return
-      const next = {}
+      const value = await callRemote(remote.mcpStatuses)
+      if (request !== reads.status || !Array.isArray(value?.servers)) return
+      const next = Object.create(null)
       for (const entry of value.servers) next[entry.name] = entry.status
-      setStatuses(next)
-    } catch { /* keep the last statuses; the overview still explains an unavailable manager */ }
-  }, [remote, active])
-
-  const loadOverview = useCallback(async () => {
-    try {
-      const value = await callRemote(remote.mcpOverview, NO_REQUEST)
-      if (disposed.current) return
-      setOverview(value)
-      setLoadError(undefined)
-      const next = {}
-      for (const server of value?.servers ?? []) next[server.name] = server.status
-      setStatuses(current => ({ ...current, ...next }))
-    } catch (error) {
-      if (!disposed.current) setLoadError(error instanceof Error && error.message !== '' ? error.message : tRef.current('mcpLoadFailed'))
-    }
-  }, [remote])
+      reads.received = request
+      setStatuses(current => configEqual(current, next) ? current : next)
+    } catch { /* Keep the last status until a successful refresh. */ }
+    finally { if (request === reads.status) reads.pending = false }
+  }, [remote, reads])
 
   const refreshAll = useCallback(async () => {
+    if (!reads.active) return
+    const request = ++reads.overview
+    const previous = reads.received
     setRefreshing(true)
+    const overview = callRemote(remote.mcpOverview)
+    const status = loadStatuses()
     try {
-      await Promise.all([loadOverview(), loadStatuses()])
+      const value = await overview
+      if (request !== reads.overview) return
+      if (reads.received === previous) setStatuses(Object.create(null))
+      setOverview(value)
+      setLoadError(undefined)
+    } catch (error) {
+      if (request === reads.overview) setLoadError(error?.message || tRef.current('mcpLoadFailed'))
     } finally {
-      setRefreshing(false)
+      await status
+      if (request === reads.overview) setRefreshing(false)
     }
-  }, [loadOverview, loadStatuses])
+  }, [remote, reads, loadStatuses])
 
   useEffect(() => {
-    disposed.current = false
-    // In the hub every tab stays mounted to preserve form state. An inactive
-    // connector tab neither reads nor polls; returning to it refreshes once.
-    if (active !== false) void refreshAll()
-    const timer = active === false ? undefined : setInterval(() => { void loadStatuses() }, POLL_MS)
+    if (active === false) return
+    reads.active = true
+    void refreshAll()
+    const timer = setInterval(() => { void loadStatuses(true) }, POLL_MS)
     return () => {
-      disposed.current = true
-      if (timer !== undefined) clearInterval(timer)
+      reads.active = false
+      reads.overview++
+      reads.status++
+      clearInterval(timer)
     }
-  }, [refreshAll, loadStatuses, active])
+  }, [refreshAll, loadStatuses, reads, active])
 
-  const setBusyFor = (name, action) => setBusy(current => ({ ...current, [name]: action }))
-  const clearBusyFor = name => setBusy(current => {
-    const next = { ...current }
-    delete next[name]
-    return next
-  })
-
-  const handleError = (error, fallbackKey) => {
-    const message = error instanceof Error && error.message !== '' ? error.message : tRef.current(fallbackKey)
-    push('error', message)
+  // Claim the name synchronously so a second click before render cannot write twice.
+  function markBusy(name, action) {
+    const next = new Map(actions.current)
+    if (action) next.set(name, action)
+    else next.delete(name)
+    actions.current = next
+    setBusy(next)
+  }
+  const runAction = async (name, action, errorKey, run) => {
+    if (actions.current.has(name)) return
+    markBusy(name, action)
+    try {
+      await run()
+      if (action === 'restart') await loadStatuses()
+      else await refreshAll()
+    } catch (error) {
+      push('error', error?.message || tRef.current(errorKey))
+    } finally {
+      markBusy(name)
+    }
   }
 
   const save = async payload => {
@@ -646,38 +609,19 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
     await refreshAll()
   }
 
-  const toggle = async (view, next) => {
-    if (busy[view.name] !== undefined) return
-    setBusyFor(view.name, 'toggle')
-    try {
-      await callRemote(remote.mcpSaveServer, {
-        name: view.name,
-        originalName: view.name,
-        draft: { ...view.draft, enabled: next },
-      })
-      push('ok', tRef.current('mcpSaved'))
-      await refreshAll()
-    } catch (error) {
-      handleError(error, 'mcpSaveFailed')
-    } finally {
-      clearBusyFor(view.name)
-    }
-  }
+  const toggle = ({ name, draft }, enabled) => runAction(name, 'toggle', 'mcpSaveFailed', async () => {
+    await callRemote(remote.mcpSaveServer, { name, originalName: name, draft: { ...draft, enabled } })
+    push('ok', tRef.current('mcpSaved'))
+  })
 
-  const remove = async (view, restore) => {
-    if (busy[view.name] !== undefined) return
-    setBusyFor(view.name, 'remove')
-    try {
-      await callRemote(remote.mcpRemoveServer, restore === true ? { name: view.name, restore: true } : { name: view.name })
-      setConfirm(null)
-      push('ok', tRef.current(restore === true ? 'mcpRestored' : 'mcpRemoved'))
-      await refreshAll()
-    } catch (error) {
-      handleError(error, 'mcpDeleteFailed')
-    } finally {
-      clearBusyFor(view.name)
-    }
-  }
+  const remove = ({ name }, restore) => runAction(name, 'remove', 'mcpDeleteFailed', async () => {
+    await callRemote(remote.mcpRemoveServer, restore ? { name, restore: true } : { name })
+    setConfirm(null)
+    push('ok', tRef.current(restore ? 'mcpRestored' : 'mcpRemoved'))
+  })
+
+  const restart = ({ name }) => runAction(name, 'restart', 'mcpRestartFailed',
+    () => callRemote(remote.mcpRestartServer, { name }))
 
   // A successful test is one line of news, so it becomes a toast; a failure has
   // to be read next to the server it belongs to and stays on the card.
@@ -704,24 +648,10 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
     }
   }
 
-  const restart = async view => {
-    if (busy[view.name] !== undefined) return
-    setBusyFor(view.name, 'restart')
-    try {
-      await callRemote(remote.mcpRestartServer, { name: view.name })
-      await loadStatuses()
-    } catch (error) {
-      handleError(error, 'mcpRestartFailed')
-    } finally {
-      clearBusyFor(view.name)
-    }
-  }
-
-  const existingNames = useMemo(
-    () => (overview?.servers ?? []).map(server => server.name),
-    [overview],
-  )
   const servers = overview?.servers ?? []
+  const existingNames = useMemo(() => servers.map(server => server.name), [servers])
+  const exported = useMemo(() => servers.some(server => server.draft !== undefined)
+    ? serverJsonText(servers) : undefined, [servers])
   const visibleServers = useMemo(() => {
     const needle = query.trim().toLowerCase()
     if (needle === '') return servers
@@ -732,8 +662,14 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
       typeof server.draft?.command === 'string' ? server.draft.command : '',
     ].some(value => typeof value === 'string' && value.toLowerCase().includes(needle)))
   }, [query, servers])
-  const connected = servers.filter(server => (statuses[server.name] ?? server.status)?.state === 'connected').length
-  const disabled = servers.filter(server => (statuses[server.name] ?? server.status)?.state === 'disabled').length
+  const counts = useMemo(() => {
+    const summary = { total: servers.length, connected: 0, disabled: 0 }
+    for (const server of servers) {
+      const state = (statuses[server.name] ?? server.status)?.state
+      if (state === 'connected' || state === 'disabled') summary[state]++
+    }
+    return summary
+  }, [servers, statuses])
   const writable = overview?.writable === true
   const unavailableKey = overview?.unavailableReason === 'editor-missing'
     ? 'mcpUnavailableEditor'
@@ -743,15 +679,14 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
         ? 'mcpUnavailableManager'
         : undefined
 
-  const summary = servers.length === 0 ? undefined : t('mcpSummary', { total: servers.length, connected, disabled })
+  const summary = servers.length === 0 ? undefined : t('mcpSummary', counts)
 
   const confirmView = confirm === null ? undefined : servers.find(server => server.name === confirm)
   const confirmRestore = confirmView?.source === 'configured' && confirmView.origin === 'inherited'
   const editorSaving = editor?.saving === true
 
   /** Add every clean entry from the JSON tab, then re-read the overview once. */
-  const importJson = async text => {
-    const parsed = parseServerJson(text, { existingNames })
+  const importJson = async parsed => {
     if (parsed.error !== undefined || parsed.servers.length === 0
       || parsed.servers.some(entry => entry.errors.length > 0)) {
       return { ok: false, parsed }
@@ -812,15 +747,15 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
         type: 'button',
         className: 'dsh-mr-btn dsh-mr-btn-primary',
         disabled: !writable,
-        onClick: () => { setEditor(emptyEditor()) },
+        onClick: () => { setEditor(formOfDraft()) },
       }, t('mcpAdd')),
       h('button', {
         type: 'button', className: 'dsh-mr-btn', disabled: refreshing,
         onClick: () => { void refreshAll() },
       }, refreshing ? h(React.Fragment, null, h(Spinner), t('mcpRefreshing')) : t('mcpRefresh')),
-      servers.some(server => server.draft !== undefined)
+      exported !== undefined
         ? h(CopyButton, {
-          text: serverJsonText(servers),
+          text: exported,
           label: t('mcpExportJson'),
           copiedLabel: t('mcpCopied'),
           className: 'dsh-mr-btn',
@@ -842,7 +777,7 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
           writable
             ? h('button', {
               type: 'button', className: 'dsh-mr-btn',
-              onClick: () => { setEditor(emptyEditor()) },
+              onClick: () => { setEditor(formOfDraft()) },
             }, t('mcpAdd'))
             : null)
         : visibleServers.length === 0
@@ -857,8 +792,8 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
             t,
             view: server,
             status: statuses[server.name] ?? server.status,
-            busy: busy[server.name],
-            probe: probes[server.name],
+            busy: busy.get(server.name),
+            probe: Object.hasOwn(probes, server.name) ? probes[server.name] : undefined,
             writable,
             onToggle: next => { void toggle(server, next) },
             onProbe: () => { void probe(server) },
@@ -884,7 +819,7 @@ export function McpSettingsPage({ remote, t, embedded = false, active = true, to
       confirmLabel: t(confirmRestore ? 'mcpRestoreConfirm' : 'mcpDeleteConfirm'),
       cancelLabel: t('mcpCancel'),
       closeLabel: t('mcpCloseDialog'),
-      busy: busy[confirmView.name] === 'remove',
+      busy: busy.get(confirmView.name) === 'remove',
       onCancel: () => { setConfirm(null) },
       onConfirm: () => { void remove(confirmView, confirmRestore) },
     }),
@@ -897,7 +832,6 @@ function ServerCard({
 }) {
   const working = busy !== undefined
   const canEdit = writable && view.source === 'configured'
-  const canToggle = canEdit && working === false
   const meta = serverMeta(view)
   const isInherited = view.source === 'configured' && view.origin === 'inherited'
   const removeKey = isInherited ? 'mcpRestore' : 'mcpDelete'
@@ -905,17 +839,17 @@ function ServerCard({
   return h('li', { className: `dsh-mcp-card dsh-ct-card dsh-mcp-card-${status?.state ?? 'unknown'}` },
     h('div', { className: 'dsh-mcp-card-head' },
       h('div', { className: 'dsh-mcp-card-title' },
-        h('code', { className: 'dsh-mcp-name' }, view.name),
+        h('code', { className: 'dsh-mcp-name', id: `dsh-mcp-enabled-label-${view.name}` }, view.name),
         badgeKeys(view).map(key => h('span', { key, className: 'dsh-mcp-badge' }, t(key))),
         h('span', { className: 'dsh-mcp-transport' },
           typeof view.draft?.transport === 'string' && view.draft.transport !== ''
             ? (view.draft.transport === 'stdio' ? 'stdio' : view.draft.transport === 'streamable-http' ? 'HTTP' : view.draft.transport)
             : 'stdio')),
-      canToggle || canEdit
+      canEdit
         ? h(Switch, {
           inputId: `dsh-mcp-enabled-${view.name}`,
           checked: view.draft?.enabled !== false,
-          disabled: !canToggle,
+          disabled: working,
           onChange: onToggle,
           labelledBy: `dsh-mcp-enabled-label-${view.name}`,
         })
@@ -1020,9 +954,7 @@ function ImportIssues({ t, failure }) {
  */
 function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange, onSave, onImport }) {
   const [mode, setMode] = useState('form')
-  const [jsonText, setJsonText] = useState(() => (editor.mode === 'add' && isBlankEditor(editor)
-    ? ''
-    : jsonTextOfForm(editor)))
+  const [jsonText, setJsonText] = useState('')
   const [failure, setFailure] = useState(undefined)
   const analysis = useMemo(() => (mode === 'json'
     ? parseServerJson(jsonText, { existingNames, originalName: editor.originalName })
@@ -1047,7 +979,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
     }
     // Otherwise JSON → form is the checkpoint: malformed or ambiguous text
     // stays in the editor until it maps to exactly one server.
-    const parsed = parseServerJson(jsonText, { existingNames, originalName: editor.originalName })
+    const parsed = analysis
     if (parsed.error !== undefined || parsed.servers.some(entry => entry.errors.length > 0)) {
       setFailure({ parsed })
       setMode('json')
@@ -1072,7 +1004,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
       setFailure({ issues: [{ code: 'mcpImportEmpty' }] })
       return
     }
-    const result = await onImport(jsonText)
+    const result = await onImport(analysis)
     if (result?.ok === false) setFailure(result)
   }
 
@@ -1157,9 +1089,8 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
  */
 function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   const update = (key, value) => onChange({ ...form, [key]: value, hostError: undefined })
-  const draft = draftOfEditor(form)
-  const envParsed = parsePairs(form.envText, '=')
-  const headersParsed = parsePairs(form.headersText, ':')
+  const errors = {}
+  const draft = draftOfEditor(form, errors)
   // Only a new server may be named from its package/URL. Clearing the name of
   // an existing server is an error, never an implicit rename.
   const suggestion = form.mode === 'add' && form.name.trim() === ''
@@ -1179,14 +1110,8 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
     })
   }
   const validation = validateDraft(draft, { name, originalName: form.originalName, existingNames })
-  const autoName = () => {
-    if (form.mode !== 'add' || form.name.trim() !== '') return
-    const candidate = suggestServerName(draft, { existingNames, originalName: form.originalName })
-    if (candidate !== undefined) onChange({ ...form, name: candidate, hostError: undefined })
-  }
-  const errors = { ...validation.errors }
-  if (envParsed.errors.length > 0) errors.env = 'mcpErrorPairs'
-  if (headersParsed.errors.length > 0) errors.headers = 'mcpErrorPairs'
+  const autoName = () => { if (suggestion !== undefined) update('name', suggestion) }
+  Object.assign(errors, validation.errors)
   const errorText = key => (errors[key] === undefined ? undefined : t(errors[key]))
   const id = suffix => `dsh-mcp-${suffix}`
   const describedBy = (key, withHint = true) => [
@@ -1197,7 +1122,7 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   const submit = async event => {
     event.preventDefault()
     if (form.saving === true) return
-    if (!validation.ok || envParsed.errors.length > 0 || headersParsed.errors.length > 0) {
+    if (Object.keys(errors).length > 0) {
       // Keep a suggested name visible even when another field still needs work.
       onChange({ ...form, name, hostError: t('mcpErrorFieldInvalid') })
       return
@@ -1214,48 +1139,29 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
       })
     }
   }
-  const textInput = (key, labelKey, hintKey, options = {}) => {
-    const { hintText, ...inputOptions } = options
-    const hint = hintText ?? (hintKey === undefined ? undefined : t(hintKey))
-    return h(Field, {
-      key,
-      id: id(key),
-      label: t(labelKey),
-      hint,
-      error: errorText(key),
-    }, h('input', {
-      id: id(key),
-      className: 'dsh-mcp-input',
-      type: 'text',
-      value: form[key],
-      disabled,
-      spellCheck: false,
-      autoComplete: 'off',
-      'aria-invalid': errors[key] === undefined ? undefined : true,
-      'aria-describedby': describedBy(key, hint !== undefined),
-      onChange: event => update(key, event.target.value),
-      ...inputOptions,
-    }))
+  const field = (key, labelKey, hint, options = {}) => {
+    const multiline = options.rows !== undefined
+    const name = multiline ? key + 'Text' : key
+    return h(Field, { key, id: id(key), label: t(labelKey), hint, error: errorText(key) },
+      h(multiline ? 'textarea' : 'input', {
+        id: id(key),
+        className: multiline ? 'dsh-mcp-textarea' : 'dsh-mcp-input',
+        type: multiline ? undefined : 'text',
+        value: form[name],
+        disabled,
+        spellCheck: false,
+        autoComplete: 'off',
+        'aria-invalid': errors[key] === undefined ? undefined : true,
+        'aria-describedby': describedBy(key, hint !== undefined),
+        onChange: event => update(name, event.target.value),
+        ...options,
+      }))
   }
-  const numberInput = (key, labelKey) => h(Field, {
-    key,
-    id: id(key),
-    label: t(labelKey),
-    error: errorText(key),
-  }, h('input', {
-    id: id(key),
-    className: 'dsh-mcp-input dsh-mcp-input-number',
-    type: 'number',
-    inputMode: 'numeric',
-    min: 1,
-    max: MAX_TIMER_MS,
-    step: 1,
-    value: form[key],
-    disabled,
-    'aria-invalid': errors[key] === undefined ? undefined : true,
-    'aria-describedby': describedBy(key, false),
-    onChange: event => update(key, event.target.value),
-  }))
+  const numberInput = (key, labelKey) => field(key, labelKey, undefined, {
+    className: 'dsh-mcp-input dsh-mcp-input-number', type: 'number', inputMode: 'numeric',
+    min: 1, max: MAX_TIMER_MS, step: 1,
+  })
+  const nameHint = t('mcpFieldNameHint')
   return h('form', {
     id: 'dsh-mcp-editor-form',
     className: 'dsh-mcp-editor',
@@ -1263,14 +1169,9 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   },
   form.hostError === undefined ? null : h(Notice, { kind: 'error' }, form.hostError),
     h('div', { className: 'dsh-mcp-grid' },
-      textInput('name', 'mcpFieldName', 'mcpFieldNameHint', {
-        maxLength: 32,
-        autoFocus: true,
-        onBlur: autoName,
-        hintText: suggestion === undefined
-          ? t('mcpFieldNameHint')
-          : `${t('mcpFieldNameHint')} ${t('mcpFieldNameAuto', { name: suggestion })}`,
-      }),
+      field('name', 'mcpFieldName', suggestion === undefined
+        ? nameHint : nameHint + ' ' + t('mcpFieldNameAuto', { name: suggestion }),
+      { maxLength: 32, autoFocus: true, onBlur: autoName }),
       h(Field, { id: id('transport'), label: t('mcpFieldTransport') },
         h(Segmented, {
           name: 'dsh-mcp-transport',
@@ -1293,29 +1194,13 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
       : null,
     form.transport === 'stdio'
       ? h('div', { className: 'dsh-mcp-grid' },
-        textInput('command', 'mcpFieldCommand', undefined, { placeholder: 'npx', onBlur: autoName }),
-        textInput('cwd', 'mcpFieldCwd', undefined, { placeholder: '/path/to/workdir' }),
-        h(Field, { id: id('args'), label: t('mcpFieldArgs'), hint: t('mcpFieldArgsHint'), error: errorText('args') },
-          h('textarea', {
-            id: id('args'), className: 'dsh-mcp-textarea', rows: 3, value: form.argsText, disabled, spellCheck: false,
-            'aria-describedby': describedBy('args'),
-            onChange: event => update('argsText', event.target.value),
-            onBlur: autoName,
-          })),
-        h(Field, { id: id('env'), label: t('mcpFieldEnv'), hint: t('mcpFieldEnvHint'), error: errorText('env') },
-          h('textarea', {
-            id: id('env'), className: 'dsh-mcp-textarea', rows: 3, value: form.envText, disabled, spellCheck: false,
-            'aria-describedby': describedBy('env'),
-            onChange: event => update('envText', event.target.value),
-          })))
+        field('command', 'mcpFieldCommand', undefined, { placeholder: 'npx', onBlur: autoName }),
+        field('cwd', 'mcpFieldCwd', undefined, { placeholder: '/path/to/workdir' }),
+        field('args', 'mcpFieldArgs', t('mcpFieldArgsHint'), { rows: 3, onBlur: autoName }),
+        field('env', 'mcpFieldEnv', t('mcpFieldEnvHint'), { rows: 3 }))
       : h('div', { className: 'dsh-mcp-grid' },
-        textInput('url', 'mcpFieldUrl', undefined, { placeholder: 'https://mcp.example.com/mcp', onBlur: autoName }),
-        h(Field, { id: id('headers'), label: t('mcpFieldHeaders'), hint: t('mcpFieldHeadersHint'), error: errorText('headers') },
-          h('textarea', {
-            id: id('headers'), className: 'dsh-mcp-textarea', rows: 3, value: form.headersText, disabled, spellCheck: false,
-            'aria-describedby': describedBy('headers'),
-            onChange: event => update('headersText', event.target.value),
-          }))),
+        field('url', 'mcpFieldUrl', undefined, { placeholder: 'https://mcp.example.com/mcp', onBlur: autoName }),
+        field('headers', 'mcpFieldHeaders', t('mcpFieldHeadersHint'), { rows: 3 })),
     h(SettingsCard, { title: t('mcpFieldEnabled'), titleId: id('enabled-card-title'), controlId: id('enabled') },
       h('div', { className: 'dsh-mcp-inline' },
         h('p', { className: 'dsh-mcp-hint' }, t('mcpFieldEnabledHint')),

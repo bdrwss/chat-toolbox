@@ -1,7 +1,3 @@
-import React from 'react'
-
-const h = React.createElement
-
 /**
  * The single stylesheet for every plugin surface. Interactive chrome follows
  * the host theme tokens; only artwork (the sparkle gradient) uses fixed colors.
@@ -250,8 +246,3 @@ export const STYLES = `
 .dsh-pe-preview-result{display:flex;flex-direction:column;gap:6px}
 @media(max-width:767px){.dsh-pe-fields,.dsh-pe-readonly{grid-template-columns:1fr}.dsh-pe-panel-controls{width:100%;flex-wrap:wrap}.dsh-pe-select-wrap{flex:1 1 100%;min-width:0}.dsh-pe-profile-select{width:100%;min-width:0}.dsh-pe-settings-link{gap:12px}.dsh-pe-settings-value{max-width:46%;text-align:right}}
 `
-
-/** Renders the shared stylesheet; each surface mounts one instance. */
-export function Styles() {
-  return h('style', null, STYLES)
-}

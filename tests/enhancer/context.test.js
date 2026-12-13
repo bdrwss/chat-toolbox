@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CONTEXT_LIMITS, assembleContext, byteLengthUtf8, contextByteBudget, contextEnabled,
-  formatDirectoryListing, limitsFromConfig, parseReference, planHistory, readRouteCapabilities,
+  formatDirectoryListing, isEmptyNotes, limitsFromConfig, parseReference, planHistory, readRouteCapabilities,
   renderContextPayload, truncateUtf8,
 } from '../../src/enhancer/host/context.js'
 
@@ -138,12 +138,41 @@ test('planHistory respects the turn cap and the byte budget', () => {
   assert.equal(budgeted.messages[0].text, 'turn 9')
 })
 
+test('a full history counts older readable turns without joining unused blocks or filling a gap', () => {
+  const old = userEvent('old')
+  old.data.content.push({ type: 'text', get text() { throw new Error('unused block') } })
+  const newest = assistantEvent('  开始  ')
+  newest.data.message.content.push(null, { type: 'reasoning', text: 'ignored' }, { type: 'text', text: '  🚀  ' })
+  const events = [old, userEvent('   '), assistantEvent('x'.repeat(100)), userEvent('ok'), newest]
+  const expected = {
+    messages: [{ role: 'user', text: 'ok' }, { role: 'assistant', text: '开始\n🚀' }],
+    omitted: 2,
+    bytes: 77,
+  }
+  assert.deepEqual(planHistory(events, { maxMessages: 2 }), expected)
+  assert.deepEqual(planHistory(events, { maxBytes: 120 }), expected)
+  assert.deepEqual(planHistory([userEvent('a'), assistantEvent('🚀')], { maxBytes: 3 }).messages, [])
+})
+
 test('planHistory cuts an oversize newest turn instead of returning nothing', () => {
   const long = 'x'.repeat(200)
   const plan = planHistory([userEvent(long)], { maxMessages: 4, maxBytes: 40 })
   assert.equal(plan.messages.length, 1)
   assert.equal(plan.messages[0].truncated, true)
   assert.equal(plan.messages[0].text.length, 40)
+})
+
+test('the newest message stops reading blocks once even its minimum byte size fills the budget', () => {
+  const newest = userEvent('x'.repeat(10000))
+  newest.data.content.push({ type: 'text', get text() { throw new Error('beyond budget') } })
+  const plan = planHistory([userEvent('older'), newest], { maxBytes: 40 })
+  assert.equal(plan.omitted, 1)
+  assert.deepEqual(plan.messages, [{ role: 'user', text: 'x'.repeat(40), truncated: true }])
+})
+
+test('output expansion alone is a reportable context note', () => {
+  assert.equal(isEmptyNotes({ expanded: { retries: 1, maxTokens: 8192 } }), false)
+  assert.equal(isEmptyNotes({ expanded: false }), true)
 })
 
 test('planHistory tolerates a missing or empty log', () => {
@@ -331,6 +360,40 @@ test('assembleContext adds the recent conversation and reports its size', async 
   assert.deepEqual(ctx.observed, ['session-a'])
 })
 
+test('planning finishes before the Host releases a borrowed event list', async () => {
+  const events = [userEvent('still here')]
+  const query = { async observeSession() { return { events, [Symbol.dispose]() { events.length = 0 } } } }
+  const ctx = { get: key => key === 'sessionQuery' ? query : null }
+  const result = await assembleContext(ctx, { sessionId: 's' })
+  assert.equal(events.length, 0)
+  assert.equal(result.context.conversation[0].text, 'still here')
+})
+
+test('a byte range ending inside an emoji does not inject a replacement character', async () => {
+  const text = 'a🚀b'
+  const ctx = fakeCtx({ services: { fs: fakeFs({ note: { kind: 'file', text } }) } })
+  for (const limit of [1, 2, 3, 4, 5]) {
+    const expected = limit === 5 ? 'a🚀' : 'a'
+    const result = await assembleContext(ctx, { references: [ref('x', 'note', '@note')], config: { fileMaxBytes: limit } })
+    assert.equal(result.context.files[0].text, expected)
+    assert.equal(truncateUtf8(text, limit), expected)
+  }
+})
+
+test('context assembly stops after the needed history and one omission for references', async () => {
+  const events = [userEvent('old'), assistantEvent('answer'), userEvent('latest')]
+  Object.defineProperty(events, 0, { get() { throw new Error('unused earlier event read') } })
+  const ctx = fakeCtx({ events, services: { sessions: { past: events } } })
+  const result = await assembleContext(ctx, {
+    sessionId: 'session-a', config: { historyMaxMessages: 1 },
+    references: [ref('{{1}}', 'past', '@[past](dsh-session:past)', 'session')],
+  })
+  assert.deepEqual(result.context.conversation, [{ role: 'user', text: 'latest' }])
+  assert.equal(result.context.files[0].truncated, true)
+  Object.defineProperty(events, 1, { get() { throw new Error('counted omissions for current chat') } })
+  assert.equal((await assembleContext(ctx, { sessionId: 'session-a', config: { historyMaxMessages: 1 } })).notes.historyMessages, 1)
+})
+
 test('assembleContext renders a referenced session as readable turns', async () => {
   const ctx = fakeCtx({
     services: { sessions: { sess_other: [userEvent('另一段对话的问题'), assistantEvent('另一段对话的回答')] } },
@@ -344,6 +407,40 @@ test('assembleContext renders a referenced session as readable turns', async () 
   assert.match(result.context.files[0].text, /Referenced session sess_other:/)
   assert.match(result.context.files[0].text, /User: 另一段对话的问题/)
   assert.match(result.context.files[0].text, /Assistant: 另一段对话的回答/)
+})
+
+test('session headings and repeated markers share the remaining UTF-8 budget', async () => {
+  const ctx = fakeCtx({ services: { sessions: { past: [userEvent('🚀'.repeat(12))] } } })
+  const references = ['first', 'again'].map((label, index) => ref(`{{${index + 1}}}`, label, '@[past](dsh-session:past)', 'session'))
+  const full = `Referenced session past:\nUser: ${'🚀'.repeat(12)}`
+  const budget = byteLengthUtf8(full) + byteLengthUtf8('Referenced session past:\nUser: 🚀') + 1
+  const result = await assembleContext(ctx, { references, config: { contextMaxBytes: budget } })
+  assert.deepEqual(ctx.observed, ['past'])
+  assert.deepEqual(result.context.files.map(file => file.text), [full, 'Referenced session past:\nUser: 🚀'])
+  assert.deepEqual(result.notes.files[1], { label: 'again', chars: 'Referenced session past:\nUser: 🚀'.length, truncated: true })
+  const small = await assembleContext(ctx, { references, config: { historyMaxBytes: 39, contextMaxBytes: 39 } })
+  assert.equal(small.context.files[0].text, 'Referenced session past:\nUser: 🚀🚀')
+  assert.equal(small.context.files[0].truncated, true)
+})
+
+test('cancelling a pending observation still disposes it and prevents later attachment writes', async () => {
+  const controller = new AbortController()
+  let disposed = 0
+  let writes = 0
+  const services = {
+    sessionQuery: {
+      async observeSession() {
+        controller.abort(new Error('cancelled'))
+        return { events: [userEvent('late')], [Symbol.dispose]() { disposed += 1 } }
+      },
+    },
+    attachments: { async saveImage() { writes += 1 } },
+  }
+  await assert.rejects(assembleContext({ get: key => services[key] }, {
+    sessionId: 's', signal: controller.signal, images: [{ mediaType: 'image/png', data: 'eA==' }],
+  }), /cancelled/)
+  assert.equal(disposed, 1)
+  assert.equal(writes, 0)
 })
 
 test('assembleContext never sends images without a store and counts the skips', async () => {

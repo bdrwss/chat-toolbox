@@ -109,26 +109,18 @@ export function parseExpressionText(text) {
   return raw
 }
 
-function draftRecord(raw) {
-  if (!isPlainObject(raw)) return {}
+function mapRecord(record, convert) {
   const out = {}
-  for (const [key, value] of Object.entries(raw)) {
+  if (!isPlainObject(record)) return out
+  for (const key of Object.keys(record)) {
     if (key === '') continue
-    out[key] = draftValueOf(value)
+    const value = convert(record[key])
+    if (value !== undefined) out[key] = value
   }
   return out
 }
 
-function configRecord(record) {
-  const out = {}
-  if (!isPlainObject(record)) return out
-  for (const [key, value] of Object.entries(record)) {
-    if (key === '') continue
-    if (!hasConfigValue(value)) continue
-    out[key] = configValueOf(value)
-  }
-  return out
-}
+const configRecord = record => mapRecord(record, value => hasConfigValue(value) ? configValueOf(value) : undefined)
 
 /**
  * One `servers.<name>` entry as the settings page edits it. Unknown keys are
@@ -139,18 +131,21 @@ function configRecord(record) {
  */
 export function normalizeEntry(raw) {
   const entry = isPlainObject(raw) ? raw : {}
-  const draft = {
-    transport: normalizeTransport(entry.transport),
-    enabled: entry.enabled !== false,
-  }
-  if (draft.transport === 'stdio') {
-    draft.command = draftValueOf(entry.command)
-    draft.args = Array.isArray(entry.args) ? entry.args.map(draftValueOf) : []
-    draft.env = draftRecord(entry.env)
-    draft.cwd = draftValueOf(entry.cwd)
+  return entryDraft(entry, normalizeTransport(entry.transport), draftValueOf)
+}
+
+// Config markers and pasted JSON use different scalar spellings. Convert once
+// while selecting fields for the active transport in both cases.
+function entryDraft(entry, transport, convert) {
+  const draft = { transport, enabled: entry.enabled !== false }
+  if (transport === 'stdio') {
+    draft.command = convert(entry.command)
+    draft.args = Array.isArray(entry.args) ? entry.args.map(convert) : []
+    draft.env = mapRecord(entry.env, convert)
+    draft.cwd = convert(entry.cwd)
   } else {
-    draft.url = draftValueOf(entry.url)
-    draft.headers = draftRecord(entry.headers)
+    draft.url = convert(entry.url)
+    draft.headers = mapRecord(entry.headers, convert)
   }
   for (const key of NUMERIC_KEYS) {
     if (Number.isFinite(entry[key])) draft[key] = entry[key]
@@ -229,10 +224,10 @@ export function validateDraft(input, options = {}) {
   const errors = {}
   const name = typeof options.name === 'string' ? options.name.trim() : ''
   const originalName = typeof options.originalName === 'string' ? options.originalName : undefined
-  const existing = new Set(Array.isArray(options.existingNames) ? options.existingNames : [])
+  const existing = options.existingNames
   if (name === '') errors.name = 'mcpErrorNameRequired'
   else if (!SERVER_NAME_PATTERN.test(name)) errors.name = 'mcpErrorNamePattern'
-  else if (name !== originalName && existing.has(name)) errors.name = 'mcpErrorNameTaken'
+  else if (name !== originalName && Array.isArray(existing) && existing.includes(name)) errors.name = 'mcpErrorNameTaken'
   const transport = normalizeTransport(draft.transport)
   if (transport === 'stdio') {
     if (!hasConfigValue(draft.command)) errors.command = 'mcpErrorCommandRequired'
@@ -482,9 +477,8 @@ export function normalizeStatus(raw) {
 }
 
 /**
- * Structural equality for two raw config values. Keys are compared in sorted
- * order so an entry read from YAML and the same entry rebuilt by the page are
- * equal regardless of key insertion order.
+ * Compare raw config values by their own keys. A YAML entry and the same
+ * entry rebuilt by the page are equal regardless of key insertion order.
  * @param {unknown} left First value.
  * @param {unknown} right Second value.
  * @returns {boolean}
@@ -496,10 +490,9 @@ export function configEqual(left, right) {
     return left.every((value, index) => configEqual(value, right[index]))
   }
   if (isPlainObject(left) && isPlainObject(right)) {
-    const leftKeys = Object.keys(left).sort()
-    const rightKeys = Object.keys(right).sort()
-    if (leftKeys.length !== rightKeys.length) return false
-    return leftKeys.every((key, index) => key === rightKeys[index] && configEqual(left[key], right[key]))
+    const keys = Object.keys(left)
+    return keys.length === Object.keys(right).length
+      && keys.every(key => Object.hasOwn(right, key) && configEqual(left[key], right[key]))
   }
   return false
 }
@@ -521,10 +514,13 @@ const JSON_TRANSPORTS = Object.freeze({
  * plugin's own `!!js ` spelling is accepted so an exported expression can be
  * imported again. A structured value is not guessed at.
  */
+function invalidScalar(value) {
+  return typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean'
+}
+
 function importValue(value) {
-  if (typeof value === 'string') return parseExpressionText(value)
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  return undefined
+  if (typeof value === 'string') return value.startsWith('!!js') ? parseExpressionText(value) : value
+  return invalidScalar(value) ? '' : String(value)
 }
 
 function looksLikeServer(value) {
@@ -575,11 +571,12 @@ export function parseServerJson(text, options = {}) {
   }
   const map = serverMapOf(document)
   if (map === undefined) return { error: { code: 'mcpImportShape' }, servers: [] }
-  if (Object.keys(map).length === 0) return { error: { code: 'mcpImportNoEntries' }, servers: [] }
+  const entries = Object.entries(map)
+  if (entries.length === 0) return { error: { code: 'mcpImportNoEntries' }, servers: [] }
 
   const claimed = new Set((options.existingNames ?? []).filter(name => name !== options.originalName))
   const servers = []
-  for (const [rawName, rawEntry] of Object.entries(map)) {
+  for (const [rawName, rawEntry] of entries) {
     const name = rawName.trim()
     const errors = []
     if (!SERVER_NAME_PATTERN.test(name)) errors.push({ code: 'mcpErrorNamePattern' })
@@ -601,7 +598,7 @@ export function parseServerJson(text, options = {}) {
         ? 'streamable-http'
         : 'stdio'
     } else {
-      transport = JSON_TRANSPORTS[String(rawTransport)]
+      if (Object.hasOwn(JSON_TRANSPORTS, rawTransport)) transport = JSON_TRANSPORTS[rawTransport]
       if (transport === undefined) {
         errors.push({ code: 'mcpImportUnsupportedTransport', params: { transport: String(rawTransport) } })
       }
@@ -609,7 +606,7 @@ export function parseServerJson(text, options = {}) {
 
     const args = rawEntry.args
     if (rawEntry.args !== undefined && (!Array.isArray(rawEntry.args)
-      || rawEntry.args.some(value => importValue(value) === undefined))) {
+      || args.some(invalidScalar))) {
       errors.push({ code: 'mcpImportArgsShape' })
     }
     for (const field of ['env', 'headers']) {
@@ -617,33 +614,11 @@ export function parseServerJson(text, options = {}) {
       if (record === undefined) continue
       if (!isPlainObject(record)) {
         errors.push({ code: 'mcpImportPairsShape', params: { field } })
-      } else if (Object.values(record).some(value => importValue(value) === undefined)) {
+      } else if (Object.values(record).some(invalidScalar)) {
         errors.push({ code: 'mcpImportPairValue', params: { field } })
       }
     }
-    // Expressions are passed as `{ __jsExpr }` markers, not as the editor's
-    // `{ js }` draft shape: normalizeEntry converts the marker once.
-    const wireValue = value => {
-      const parsed = importValue(value)
-      return isPlainObject(parsed) && typeof parsed.js === 'string'
-        ? { __jsExpr: parsed.js }
-        : parsed
-    }
-    const wireArgs = Array.isArray(args) ? args.map(wireValue) : args
-    const wireRecord = record => {
-      if (!isPlainObject(record)) return record
-      return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, wireValue(value)]))
-    }
-    const draft = normalizeEntry({
-      ...rawEntry,
-      ...(transport === undefined ? {} : { transport }),
-      ...(rawEntry.command === undefined ? {} : { command: wireValue(rawEntry.command) }),
-      ...(rawEntry.cwd === undefined ? {} : { cwd: wireValue(rawEntry.cwd) }),
-      ...(rawEntry.url === undefined ? {} : { url: wireValue(rawEntry.url) }),
-      ...(args === undefined ? {} : { args: wireArgs }),
-      env: wireRecord(rawEntry.env),
-      headers: wireRecord(rawEntry.headers),
-    })
+    const draft = entryDraft(rawEntry, transport ?? normalizeTransport(rawEntry.transport), importValue)
     // Skip the ordinary transport-field check when the transport itself is
     // unsupported: "url is required" would only hide the real problem.
     if (transport !== undefined) {

@@ -10,6 +10,7 @@ export function createRulePickerController() {
   let snapshot = { open: false, owner: null, anchor: null, busy: false, error: undefined, shortcutConflict: false }
   const listeners = new Set()
   const owners = new Map()
+  let generation = 0
   const emit = () => { for (const listener of [...listeners]) listener() }
   const patch = value => { snapshot = { ...snapshot, ...value }; emit() }
 
@@ -22,12 +23,14 @@ export function createRulePickerController() {
     registerOwner(owner, isAvailable) {
       owners.set(owner, isAvailable)
       return () => {
+        if (owners.get(owner) !== isAvailable) return
         owners.delete(owner)
         if (snapshot.owner === owner) controller.close()
       }
     },
     open(owner, anchor = null) {
-      patch({ open: true, owner, anchor, error: undefined })
+      generation++
+      patch({ open: true, owner, anchor, busy: false, error: undefined })
     },
     toggle(owner, anchor = null) {
       if (snapshot.open && snapshot.owner === owner) controller.close()
@@ -44,7 +47,9 @@ export function createRulePickerController() {
       return true
     },
     close() {
-      if (!snapshot.open && snapshot.error === undefined) return
+      // The context menu activates a rule without opening this picker.
+      if (!snapshot.open && !snapshot.busy && snapshot.error === undefined) return
+      generation++
       patch({ open: false, owner: null, anchor: null, busy: false, error: undefined })
     },
     setShortcutConflict(value) {
@@ -60,19 +65,17 @@ export function createRulePickerController() {
         controller.close()
         return true
       }
+      const request = generation
       patch({ busy: true, error: undefined })
+      let accepted = false
       try {
-        const accepted = await form.mutate([{ op: 'set', path: ['activeProfile'], value: id }])
-        if (!accepted) {
-          patch({ busy: false, error: 'activateFailed' })
-          return false
-        }
-        controller.close()
-        return true
-      } catch {
-        patch({ busy: false, error: 'activateFailed' })
-        return false
+        accepted = Boolean(await form.mutate([{ op: 'set', path: ['activeProfile'], value: id }]))
+      } catch { /* Report a rejected write in the originating menu only. */ }
+      if (request === generation) {
+        if (accepted) controller.close()
+        else patch({ busy: false, error: 'activateFailed' })
       }
+      return accepted
     },
   }
   return controller

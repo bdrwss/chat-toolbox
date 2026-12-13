@@ -55,8 +55,8 @@ export function buildProtocolInstructions(payload, options = {}) {
  */
 export function buildSystemPrompt(profile, payload, options = {}) {
   const base = profile.system.trimEnd()
-  const constraints = buildRequestConstraints(payload, options)
   if (profile.kind === 'default' || base === SYSTEM_PROMPT.trimEnd()) {
+    const constraints = buildRequestConstraints(payload, options)
     if (constraints.length === 0) return base
     return `${base}\n\n[Active request constraints]\n${constraints.join('\n')}`
   }

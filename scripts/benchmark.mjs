@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+/** Compare this checkout to a fixed Git revision, using the same fixtures and runtime. */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
+const args = process.argv.slice(2)
+const revision = args.find(arg => arg !== '--browser') ?? '5c2ec8d8c91e05b085642f32865af607f7eeaea9'
+const base = git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim()
+const root = process.cwd()
+const temp = mkdtempSync(join(root, 'node_modules', '.toolbox-bench-'))
+const rounds = 9
+const contextCase = 'assemble prompt context / 30k events'
+const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i))
+
+function counts(dir, names) {
+  const stats = {}
+  for (const path of names.split('\0')) {
+    if (!/\.[cm]?js$/.test(path)) continue
+    let text
+    try { text = readFileSync(join(dir, path), 'utf8').replaceAll('\r\n', '\n') } catch (error) {
+      // The index still lists tracked files deleted from an unstaged worktree.
+      if (dir === root && error.code === 'ENOENT') continue
+      throw error
+    }
+    const group = path === 'client.js' ? 'bundle' : path.startsWith('src/') || !path.includes('/') ? 'runtime' : path.split('/')[0]
+    for (const key of [group, 'total']) {
+      const row = stats[key] ??= { files: 0, lines: 0, bytes: 0 }
+      row.files++
+      row.lines += text.split('\n').length - Number(text.endsWith('\n'))
+      row.bytes += Buffer.byteLength(text)
+    }
+  }
+  return stats
+}
+
+function fixtures() {
+  const ids = range(1000, i => `s${i}`)
+  const sessions = { ids, byId: Object.fromEntries(ids.map((id, i) => [id, {
+    id, title: `Session ${i}`, updatedAt: (i * 137) % 999, retainedBy: { mainView: Number(i === 913) },
+  }])) }
+  const workspaces = range(20, i => ({ workspaceId: `w${i}`, path: `/work/${i}`, title: `Project ${i}`, sessionIds: ids.slice(i * 50, i * 50 + 50) }))
+  const rows = range(8, i => [`Session ${i * 129}`, 'snippet'])
+  const events = []
+  for (let turn = 1; turn <= 5000; turn++) {
+    const add = (type, data) => events.push({ type, data, seq: events.length })
+    add('turn/start', { turn })
+    add('step/start', { step: 1 })
+    add('user/message', { id: `m${turn}`, source: { kind: 'user' }, content: [{ type: 'text', text: `question ${turn}` }] })
+    add('assistant/message', { message: { content: [{ type: 'text', text: `response ${turn}` }, { type: 'text', text: ' 汉字😀'.repeat(32) }] } })
+    add('step/end')
+    add('turn/end')
+  }
+  const servers = JSON.stringify({ mcpServers: Object.fromEntries(range(100, i => [`test-${i}`, { command: 'demo', args: ['a', 'b'], env: { LANG: 'en' } }])) })
+  const tree = join(temp, 'tree')
+  mkdirSync(tree)
+  for (let i = 0; i < 256; i++) writeFileSync(join(tree, `${i}.txt`), `fixture ${i}`)
+  return { catalog: { workspaces, sessions, t: key => key }, rows, events, servers, tree }
+}
+
+async function scenarios(dir, { catalog, rows, events, servers, tree }) {
+  const load = file => import(pathToFileURL(join(dir, 'src', `${file}.js`)))
+  const ws = await load('client/workspace-switcher')
+  const { computeRecallPlan } = await load('recall-plan')
+  const { planHistory, assembleContext } = await load('enhancer/host/context')
+  const query = { async observeSession() { return { events } } }
+  const ctx = { get: key => key === 'sessionQuery' ? query : null }
+  const { mergeImportedProfiles } = await load('enhancer/client/settings/transfer')
+  const existing = range(100, i => ({ id: `custom-${i + 1}`, name: i ? `Review ${i + 1}` : 'Review' }))
+  const incoming = range(100, () => ({ name: 'Review', provider: 'p', model: 'm', temperature: 0.7, reasoningEffort: '', prompt: 'Rewrite' }))
+  const { parseServerJson } = await load('mcp/draft')
+  const { scanManifest } = await load('workspace-baseline')
+  const { WorkspaceBaselineStore } = await load('workspace-baseline-store')
+  const entries = (await scanManifest(tree)).entries
+  const { workspaces, sessions } = catalog
+  let writes = 0
+  return {
+    'search 8 rows / 1k sessions': () => {
+      const resolve = ws.createSearchResolver?.(catalog) ?? (texts => ws.searchResultOwner(texts, catalog))
+      return rows.map(resolve)
+    },
+    'reconcile 1k sessions': () => ws.reconcileWorkspaceView(undefined, workspaces, sessions, 1),
+    'latest recall / 30k events': () => computeRecallPlan(events, events.length - 4),
+    'middle recall / 30k events': () => computeRecallPlan(events, 15002),
+    'history / 30k events': () => planHistory(events, { maxMessages: 24, maxBytes: 48000 }),
+    'merge 100 duplicate profile names': () => mergeImportedProfiles(existing, incoming),
+    'import 100 MCP entries': () => parseServerJson(servers),
+    'scan 256 files': () => scanManifest(tree),
+    'persist 20 manifests': async () => {
+      // Start from empty memory each time. Include the final atomic write and readback.
+      const statePath = join(temp, `${dir === root ? 'current' : 'base'}-${++writes}.json`)
+      const store = new WorkspaceBaselineStore()
+      store.statePath = statePath
+      for (let i = 0; i < 20; i++) store.set(`m${i}`, { root: tree, startedAt: i, entries, dirs: new Set(), content: new Map() })
+      await store.saving
+      const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+      assert.equal(Object.keys(saved.baselines).length, 20)
+      return saved
+    },
+    [contextCase]: () => assembleContext(ctx, { sessionId: 'fixture', config: {} }),
+  }
+}
+
+async function sample(run, expected) {
+  let count = 0
+  let value
+  const start = performance.now()
+  do {
+    value = run()
+    if (value instanceof Promise) value = await value
+    count++
+  } while (performance.now() - start < 15)
+  const elapsed = performance.now() - start
+  assert.deepStrictEqual(value, expected)
+  return elapsed / count
+}
+
+async function compare(name, measure) {
+  const times = [[], []]
+  for (let r = -2; r < rounds; r++) {
+    for (const index of r % 2 ? [1, 0] : [0, 1]) {
+      const ms = await measure(index)
+      if (r >= 0) times[index].push(ms)
+    }
+  }
+  const [baselineMs, currentMs] = times.map(values => [...values].sort((a, b) => a - b)[Math.floor(rounds / 2)])
+  return { name, baselineMs, currentMs, speedup: baselineMs / currentMs, samplesMs: times }
+}
+
+// Time the same simulated Host sidebar in one browser, including the scheduled
+// frame, DOM writes and synchronous layout. Keep CDP and bundling outside it.
+async function browserSearch(before, { catalog, rows }) {
+  const { build } = await import('esbuild')
+  const { launchBrowser, openPage, evaluate } = await import('../e2e/lib/cdp.mjs')
+  const browser = await launchBrowser()
+  let cdp
+  try {
+    cdp = await openPage(browser)
+    for (const [index, dir] of [before, root].entries()) {
+      const { outputFiles } = await build({
+        entryPoints: [join(dir, 'src/client/workspace-switcher.js')], bundle: true,
+        format: 'iife', globalName: `Switcher${index}`, platform: 'browser', write: false,
+      })
+      await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
+    }
+    return await compare('sidebar input to layout / 1k sessions', async index => {
+      const result = await evaluate(cdp, async (key, { workspaces, sessions }, texts) => {
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+        document.body.innerHTML = `<aside data-slot="sidebar" style="width:320px">
+          <div data-sidebar-workspace-header><span>Workspaces</span><div><input type="text"></div></div>
+          <div data-sidebar-list-area>${texts.map(([title, snippet]) =>
+            `<div role="treeitem"><span>${title}</span><span>${snippet}</span></div>`).join('')}</div></aside>`
+        const dispose = globalThis[key].createWorkspaceSwitcher({
+          workspaces: { list: { getSnapshot: () => ({ items: workspaces }) } },
+          sessions: { list: { getSnapshot: () => sessions } },
+        })
+        const input = document.querySelector('input')
+        const items = [...document.querySelectorAll('[role="treeitem"]')]
+        await frame()
+        await frame()
+        const start = performance.now()
+        input.value = 'Session'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await frame()
+        const visible = items.filter(row => row.getBoundingClientRect().height > 0).map(row => row.firstChild.textContent)
+        const ms = performance.now() - start
+        dispose()
+        return { ms, visible }
+      }, `Switcher${index}`, catalog, rows)
+      assert.deepStrictEqual(result.visible, ['Session 903'])
+      return result.ms
+    })
+  } finally {
+    cdp?.close()
+    await browser.close()
+  }
+}
+
+try {
+  const before = join(temp, 'original')
+  mkdirSync(before)
+  const archive = join(temp, 'base.tar')
+  git('archive', '--format=tar', '-o', archive, base)
+  execFileSync('tar', ['-xf', archive, '-C', before])
+  const inputs = fixtures()
+  const [old, current] = await Promise.all([before, root].map(dir => scenarios(dir, inputs)))
+  const results = []
+  for (const name of Object.keys(old)) {
+    const expected = await old[name]()
+    assert.deepStrictEqual(await current[name](), expected, name)
+    results.push(await compare(name, index => sample([old, current][index][name], expected)))
+  }
+  // Keep the original nine-case score comparable. The assembly case exercises
+  // the history path a second time with an in-memory Host and is reported alone.
+  const core = results.filter(item => item.name !== contextCase)
+  console.log(JSON.stringify({
+    base, node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model, rounds,
+    baselineSize: counts(before, git('ls-tree', '-rz', '--name-only', base)),
+    currentSize: counts(root, git('ls-files', '-z', '--cached', '--others', '--exclude-standard')),
+    geometricMean: Math.exp(core.reduce((sum, result) => sum + Math.log(result.speedup), 0) / core.length),
+    results: core, supplemental: results.find(item => item.name === contextCase),
+    browser: args.includes('--browser') ? await browserSearch(before, inputs) : undefined,
+  }, null, 2))
+} finally {
+  rmSync(temp, { recursive: true, force: true })
+}
