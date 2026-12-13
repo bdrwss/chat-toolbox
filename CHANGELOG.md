@@ -19,7 +19,8 @@
 ### Fixed
 
 - Completed turns release their snapshot retention exemption. Concurrent running turns remain protected. Enabling persistence after starting in memory-only mode loads earlier records, including legacy snapshots, without reviving finished turns.
-- Resumed turns keep their first file originals and manifests. Unloading waits for pending file captures. Damaged snapshot encodings no longer restore partial bytes. A store with unreadable or unsupported state keeps the original document on disk. Host tests use a temporary home directory.
+- Resumed turns share the first workspace scan. Immediate recall waits for that scan so a later missing-file marker cannot erase a file the scan found. Cancelling before the first restore attempt leaves the files and snapshots in place. Once restoration starts, unloading waits for recall or Undo to finish saving its state.
+- Pending file captures finish before stores close. Damaged snapshot encodings no longer restore partial bytes. A store with unreadable or unsupported state keeps the original document on disk. Host tests use a temporary home directory.
 - The connector editor validates the selected transport and preserves unfinished fields when switching back. A late refresh cannot replace a newer connection status or a later visit to the tab.
 - Recall waits for replacement creation before touching files. Repeated recall after Undo counts generated files correctly. An older original takes priority over later cleanup candidates, even if restoration fails. Retrying a partial Undo preserves later edits to files that already succeeded.
 - Pending recall follows the exact message if it enters the conversation during recall. Failed navigation leaves the visible session unarchived, and the composer preserves new input and reports missing attachments.

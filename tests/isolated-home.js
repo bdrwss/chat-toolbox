@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after } from 'node:test'
 
-const home = mkdtempSync(join(tmpdir(), 'toolbox-host-test-'))
+export const home = mkdtempSync(join(tmpdir(), 'toolbox-host-test-'))
 process.env.HOME = process.env.USERPROFILE = home
 process.env.DSH_HOME = join(home, '.dsh')
 assert.equal(homedir(), home, 'Host tests require an isolated home directory')

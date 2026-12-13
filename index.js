@@ -320,6 +320,7 @@ export default class ChatToolboxService extends TypertRemoteService {
   constructor(ctx, config) {
     super(ctx, 'chatToolbox')
     this.inFlight = new Set()
+    this.workspaceChanges = new Set()
     /**
      * newSessionId -> [{ id, record }] of the workspace baselines removed by a
      * recall. Undo restores them so recalling the same message a second time can
@@ -434,6 +435,10 @@ export default class ChatToolboxService extends TypertRemoteService {
     this.scheduleCleanup()
     this.ctx.effect(() => async () => {
       this.stopCleanupTimer()
+      // A restore can be between its workspace write and the corresponding undo save.
+      const changes = this.workspaceChanges
+      this.workspaceChanges = null
+      if (changes?.size) await Promise.allSettled(changes)
       await Promise.all([this.snapshots.close(), this.baselines.close()])
     }, 'chat-toolbox: stop cleanup and drain state writes')
 
@@ -495,7 +500,7 @@ export default class ChatToolboxService extends TypertRemoteService {
     const minutes = this.snapshots.settings.pruneIntervalMinutes
     if (minutes === this.cleanupInterval && (minutes === 0) === (this.cleanupTimer === undefined)) return
     this.stopCleanupTimer()
-    if (minutes <= 0 || this.snapshots.closed) return
+    if (minutes <= 0 || !this.workspaceChanges || this.snapshots.closed) return
     this.cleanupInterval = minutes
     this.cleanupTimer = setInterval(() => {
       this.refreshSettings()
@@ -532,30 +537,41 @@ export default class ChatToolboxService extends TypertRemoteService {
     return typeof root === 'string' && root !== '' ? root : undefined
   }
 
-  /**
-   * Snapshot the workspace tree at turn start. Best-effort: a missing workspace,
-   * an oversized tree, or a scan error leaves no baseline, and recall degrades to
-   * the file-tool snapshots alone (today's behavior) for that message.
-   */
+  /** A resumed claim and an immediate recall share the original turn-start scan. */
   async recordBaseline(sessionId, messageId) {
-    try {
+    const record = this.snapshots.byMessage.get(messageId)
+    if (!record || !this.workspaceChanges || this.baselines.closed || this.baselines.get(messageId)) return
+    if (record.baselineScan) return record.baselineScan
+    const scan = async () => {
       const root = this.workspaceRootFor(sessionId)
-      const record = this.snapshots.byMessage.get(messageId)
-      if (!root || !record || this.baselines.closed || this.baselines.get(messageId)) return
+      if (!root) return
       const baseline = await captureBaseline(root, this.snapshots.now())
-      // A late scan must not resurrect a recalled or evicted message.
       if (this.baselines.closed || this.baselines.get(messageId)) return
       if (!baseline) this.ctx.logger?.warn?.('chat-toolbox: workspace scan incomplete for %s', root)
       else if (record === this.snapshots.byMessage.get(messageId)) this.baselines.set(messageId, baseline)
-    } catch (error) {
-      this.ctx.logger?.warn?.('chat-toolbox: workspace baseline failed: %s', error?.message ?? error)
     }
+    record.baselineScan = scan().catch(error => {
+      this.ctx.logger?.warn?.('chat-toolbox: workspace baseline failed: %s', error?.message ?? error)
+    })
+    await record.baselineScan
+    record.baselineScan = undefined
   }
 
-  restoreFilesForRecall(events, targetSeq, undoSessionId) {
-    this.refreshSettings()
-    return restoreWorkspace(this, events, targetSeq, undoSessionId, (operation, error) => {
-      this.ctx.logger?.warn?.('chat-toolbox: workspace %s failed: %s', operation, error?.message ?? error)
+  async changeWorkspace(run) {
+    const changes = this.workspaceChanges
+    if (!changes) throw failure('busy', 'Chat toolbox is unloading')
+    // Register before calling into an external service that can trigger disposal.
+    const task = Promise.resolve().then(run)
+    changes.add(task)
+    try { return await task } finally { changes.delete(task) }
+  }
+
+  restoreFilesForRecall(events, targetSeq, undoSessionId, signal) {
+    return this.changeWorkspace(() => {
+      this.refreshSettings()
+      return restoreWorkspace(this, events, targetSeq, undoSessionId, (operation, error) => {
+        this.ctx.logger?.warn?.('chat-toolbox: workspace %s failed: %s', operation, error?.message ?? error)
+      }, signal)
     })
   }
 
@@ -838,7 +854,7 @@ export default class ChatToolboxService extends TypertRemoteService {
 
     // A failed fork or create must leave the user's files and snapshots intact.
     signal?.throwIfAborted()
-    const fileRestore = await this.restoreFilesForRecall(observation.events, targetSeq, newSessionId)
+    const fileRestore = await this.restoreFilesForRecall(observation.events, targetSeq, newSessionId, signal)
     if (fileRestore.baselines.length) {
       this.baselineRedoBySession.set(newSessionId, fileRestore.baselines)
       this.trimBaselineUndo()
@@ -887,17 +903,19 @@ export default class ChatToolboxService extends TypertRemoteService {
     if (ids.some(id => this.inFlight.has(id))) throw failure('busy', 'Recall or undo is already in progress')
     for (const id of ids) this.inFlight.add(id)
     try {
-      await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
-      const failed = await this.snapshots.restoreRedo(request.newSessionId)
-      if (failed.length) {
-        for (const item of failed) this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
-        throw failure('undo-failed', 'Some files could not be restored', { sessionId: request.originalSessionId })
-      }
-      const baselines = this.baselineRedoBySession.get(request.newSessionId)
-      if (baselines) {
-        for (const { id, record } of baselines) this.baselines.set(id, record)
-        this.baselineRedoBySession.delete(request.newSessionId)
-      }
+      await this.changeWorkspace(async () => {
+        await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
+        const failed = await this.snapshots.restoreRedo(request.newSessionId)
+        if (failed.length) {
+          for (const item of failed) this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
+          throw failure('undo-failed', 'Some files could not be restored', { sessionId: request.originalSessionId })
+        }
+        const baselines = this.baselineRedoBySession.get(request.newSessionId)
+        if (baselines) {
+          for (const { id, record } of baselines) this.baselines.set(id, record)
+          this.baselineRedoBySession.delete(request.newSessionId)
+        }
+      })
       if (request.restorePinned === true) {
         try {
           await this.ctx.workspaceRegistry.pinSession(request.originalSessionId)

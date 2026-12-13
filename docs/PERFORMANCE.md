@@ -1,6 +1,6 @@
 # Chat toolbox performance and regression checks
 
-The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. In three runs against the rebuilt checkout, the median speedup across nine fixed workloads was 23.80×. In isolated Chromium, sidebar search dropped from 190.6 to 17.6 ms. Capturing forty files took 72.3 ms on the reference and 44.3 ms on the checkout. Handwritten runtime code shrank by 8.85% in lines and the complete JavaScript tree by 0.92%. The targets of a 100× overall speedup and 90% less code remain unmet.
+The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Three runs against the rebuilt checkout gave a median speedup of 26.10× across nine fixed workloads. In isolated Chromium, sidebar search dropped from 191.4 to 17.8 ms. Capturing forty files took 75.3 ms on the reference and 44.1 ms on the checkout. Handwritten runtime code shrank by 8.75% in lines and the complete JavaScript tree by 1.11%. The targets of a 100× overall speedup and 90% less code remain unmet.
 
 Indexing session ownership once for all visible results accounted for the largest absolute saving in the browser fixture. Three earlier DSH Web interactions changed by 1.01–1.36×. The change in median typing time was 0.3 ms and varied in direction across runs. Treat that result as inconclusive.
 
@@ -21,17 +21,17 @@ To retain the raw JSON, use `node scripts/benchmark.mjs --browser` and redirect 
 
 | One operation | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Resolve eight search rows among 1,000 sessions | 228.06 | 0.15958 | 1,429.10× | 1,220.07–1,446.97× |
-| Reconcile a view with 1,000 sessions | 0.15045 | 0.097763 | 1.54× | 1.51–1.62× |
-| Plan recall of the latest message in 30,000 events | 0.14319 | 0.00013962 | 1,025.57× | 830.26–1,038.28× |
-| Plan recall halfway through the same log | 0.12265 | 0.064234 | 1.91× | 1.77–1.98× |
-| Select history and count omitted messages | 1.7628 | 0.31948 | 5.52× | 4.24–6.22× |
-| Merge 100 duplicate profile names | 30.220 | 0.025170 | 1,200.61× | 1,008.44–1,320.95× |
-| Import 100 MCP entries | 0.10353 | 0.056902 | 1.82× | 1.71–2.10× |
-| Scan 256 files | 10.882 | 2.5425 | 4.28× | 3.51–5.27× |
-| Persist 20 workspace manifests and read back | 36.909 | 2.7870 | 13.24× | 12.26–13.95× |
+| Resolve eight search rows among 1,000 sessions | 237.16 | 0.16993 | 1,395.65× | 1,346.90–1,417.14× |
+| Reconcile a view with 1,000 sessions | 0.23956 | 0.13218 | 1.81× | 1.53–1.95× |
+| Plan recall of the latest message in 30,000 events | 0.25973 | 0.00022292 | 1,165.12× | 1,087.09–1,191.83× |
+| Plan recall halfway through the same log | 0.21872 | 0.11677 | 1.87× | 1.80–2.07× |
+| Select history and count omitted messages | 2.0481 | 0.30815 | 6.65× | 5.71–7.78× |
+| Merge 100 duplicate profile names | 39.258 | 0.031076 | 1,263.32× | 1,191.73–1,369.89× |
+| Import 100 MCP entries | 0.12674 | 0.063401 | 2.00× | 1.89–2.41× |
+| Scan 256 files | 10.500 | 2.6982 | 3.89× | 3.63–4.81× |
+| Persist 20 workspace manifests and read back | 42.352 | 3.3410 | 12.68× | 12.54–13.54× |
 
-Suite scores in run order were **23.76×, 23.95× and 23.80×**. The preceding three runs at `d6cbf5e` were 23.63×, 24.53× and 25.41×. The snapshot writer changed between the two sets and runs outside the nine scored cases. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.14 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
+Suite scores in run order were **26.49×, 24.68× and 26.10×**. The preceding three runs at `d28b7a3` were 23.76×, 23.95× and 23.80×. The latest fixes affect active restores and plugin unloading, which these nine operations do not exercise. Treat the difference between runs as measurement variation. Workloads have equal weight regardless of how often people use them. Latest-message recall illustrates why the absolute values matter. Skipping a long prefix saves about 0.26 ms in the planner. Forking a session, restoring files and navigating are separate operations. Earlier recalls still need to count messages and check assistant and tool activity after the target.
 
 Each run has two warm-up rounds and nine measured rounds. The reference and checkout alternate which goes first. Each Node sample runs calls for at least 15 ms, awaits asynchronous calls and divides elapsed time by the number of calls. For each workload, divide the reference median by the checkout median. The suite score is the unweighted geometric mean of the nine ratios. The table uses the run with the middle ratio **for each row**, so the two times on a row are paired. Ranges show minimum and maximum ratios across the three runs. Compute each suite score before taking its median. Taking a mean of the displayed rows would use a different mix of runs.
 
@@ -41,9 +41,9 @@ The search fixture uses 20 workspaces, 1,000 sessions and eight results. The new
 
 | Outside the suite score | Reference (ms) | Checkout (ms) | Median speedup | Range |
 | --- | ---: | ---: | ---: | ---: |
-| Assemble prompt context from 30,000 events | 1.7154 | 0.0072061 | 238.04× | 184.54–248.73× |
-| Sidebar input to layout with 1,000 sessions | 190.6 | 17.6 | 10.83× | 10.51–11.22× |
-| Capture forty snapshot files in one message | 72.290 | 44.294 | 1.63× | 1.56–1.65× |
+| Assemble prompt context from 30,000 events | 1.8991 | 0.0074020 | 256.57× | 182.17–270.71× |
+| Sidebar input to layout with 1,000 sessions | 191.4 | 17.8 | 10.75× | 10.26–11.29× |
+| Capture forty snapshot files in one message | 75.339 | 44.113 | 1.71× | 1.59–1.77× |
 
 The context case uses an in-memory session query over the same conversation. The current conversation only needs a bounded suffix. Including this path in the nine-case score would count the same history workload twice. The browser case loads both switchers in one browser against a synthetic 320 px sidebar. It times input dispatch, the scheduled frame, DOM updates and a layout read. The assertion requires exactly one visible result, `Session 903`. Browser launch, bundling, setup, protocol calls and rendering by the DSH shell are outside that measurement.
 
@@ -89,14 +89,14 @@ An earlier run used the smoke helper's retry during the timed interval. Its pool
 
 | Group | Files | Lines | Line change | Bytes | Byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Handwritten runtime | 106 → 110 | 28,346 → 25,838 | −8.85% | 1,235,248 → 1,154,830 | −6.51% |
+| Handwritten runtime | 106 → 110 | 28,346 → 25,865 | −8.75% | 1,235,248 → 1,156,127 | −6.41% |
 | Generated client | 1 → 1 | 2,760 → 2,453 | −11.12% | 623,116 → 581,593 | −6.66% |
-| Tests | 55 → 57 | 18,483 → 20,382 | +10.27% | 819,552 → 911,497 | +11.22% |
+| Tests | 55 → 57 | 18,483 → 20,256 | +9.59% | 819,552 → 909,743 | +11.00% |
 | Scripts | 5 → 6 | 515 → 754 | +46.41% | 19,518 → 31,538 | +61.58% |
 | Browser drivers | 5 → 5 | 1,403 → 1,608 | +14.61% | 69,768 → 81,174 | +16.35% |
-| **All JavaScript** | **172 → 179** | **51,507 → 51,035** | **−0.92%** | **2,767,202 → 2,760,632** | **−0.24%** |
+| **All JavaScript** | **172 → 179** | **51,507 → 50,936** | **−1.11%** | **2,767,202 → 2,760,175** | **−0.25%** |
 
-The runtime lost 2,508 lines and the generated client 307. Regression tests, benchmark tooling and browser checks grew by 2,343 lines. The net reduction across the tree was 472 lines. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
+The runtime lost 2,481 lines and the generated client 307. Regression tests, benchmark tooling and browser checks grew by 2,217 lines. The net reduction across the tree was 571 lines. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
 
 The runner counts `.js`, `.mjs` and `.cjs` paths in the reference Git tree and in the current tracked and non-ignored untracked files. It normalizes CRLF to LF, counts physical lines including comments and blank lines, and records UTF-8 bytes. The complete total includes the generated browser bundle, tests, scripts and browser drivers. The runtime subtotal covers handwritten code under `src` plus the two root Host and Remote entries. Package metadata, documentation, images, vendored dependencies under `node_modules` and ignored local tools are outside the JavaScript counts.
 
@@ -114,12 +114,18 @@ npm.cmd run test:e2e:sidebar-footer
 
 | Local check | Reference | Rebuilt checkout |
 | --- | ---: | ---: |
-| Tests passed | 699 / 699 | 805 / 805 |
-| Line coverage | 93.38% | 94.58% |
-| Branch coverage | 80.12% | 82.48% |
-| Function coverage | 88.82% | 90.00% |
+| Tests passed | 699 / 699 | 813 / 813 |
+| Line coverage | 93.38% | 94.61% |
+| Branch coverage | 80.12% | 82.65% |
+| Function coverage | 88.82% | 89.97% |
 
 The checkout passed syntax and lint checks, the build equality test, the three isolated browser checks and the coverage floors of 90% lines and 77% branches. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts.
+
+### Recall during a scan or shutdown
+
+The [Host tests](../tests/host-service.test.js) start two claims for one message while its initial scan is pending and recall it immediately. Only one scan starts. A binary file found in that scan survives even if a later capture reports the path absent. A failed scan can retry. Two additional tests pause file deletion during recall and Undo, unload the Host, then release the deletion and inspect the state written to a temporary directory. Recall must have saved the exact recovery bytes and Undo must have consumed its entry.
+
+The [snapshot tests](../tests/file-snapshots.test.js) cancel during the initial capture, the pre-restore read and the first deletion. The first two leave files and snapshots alone. Once the first write attempt starts, recall finishes the plan and retains an Undo entry. These checks cover orderly unload with working storage. A process crash or a failed disk write can still interrupt persistence.
 
 ### Snapshot compatibility
 

@@ -32,6 +32,47 @@ test('concurrent tools wait for the same original before either write proceeds',
   assert.equal(store.byMessage.get('m').files.get('x').toString(), 'before')
 })
 
+test('a failed shared capture clears the pending read and permits a retry', async () => {
+  let reads = 0
+  const store = new FileSnapshotStore({ async readFile() {
+    if (++reads === 1) throw new Error('locked')
+    return Buffer.from('retry')
+  } })
+  store.setActiveMessage('s', 'm')
+  const capture = () => store.capture('s', 'file')
+  await Promise.all([assert.rejects(capture(), /locked/), assert.rejects(capture(), /locked/)])
+  assert.equal(store.byMessage.get('m').files.has('file'), false)
+  assert.equal(await capture(), true)
+  assert.equal(reads, 2)
+  assert.equal(store.byMessage.get('m').files.get('file').toString(), 'retry')
+})
+
+for (const phase of ['capture', 'read', 'write']) test(`cancelling recall during ${phase} respects the first write`, async () => {
+  const controller = new AbortController()
+  const writes = []
+  const store = new FileSnapshotStore({
+    async readFile(path) { return Buffer.from(path) },
+    async unlink(path) { writes.push(path); controller.abort() },
+  })
+  store.setActiveMessage('s', 'm')
+  const capture = phase === 'capture' && store.capture('s', 'pending')
+  store.addCreated('m', ['first', 'second'])
+  const result = store.restore(['m'], 'child', { signal: controller.signal })
+  if (phase === 'write') {
+    assert.deepEqual((await result).restored, ['first', 'second'])
+    assert.deepEqual(writes, ['first', 'second'])
+    assert.deepEqual([...store.peekRedo('child').keys()], writes)
+    return
+  }
+  controller.abort(new Error('cancelled'))
+  await assert.rejects(result, /cancelled/)
+  if (capture) assert.equal(await capture, true)
+  assert.deepEqual(writes, [])
+  assert.equal(store.activeMessage.get('s'), 'm')
+  assert.equal(store.peekRedo('child'), undefined)
+  assert.ok(store.byMessage.has('m'))
+})
+
 test('a failed pre-restore read leaves the original available for another recall', async () => {
   let blocked = true
   let value = Buffer.from('after')

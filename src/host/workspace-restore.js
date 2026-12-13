@@ -88,7 +88,7 @@ export async function captureBaseline(root, startedAt) {
 }
 
 /** Compare the current tree to the first complete manifest for each root. */
-async function collectChanges(ids, { snapshots, baselines }, warn) {
+async function collectChanges(ids, { snapshots, baselines }, warn, signal) {
   const scans = new Map()
   // A diff belongs to this recall only. Undo puts back the exact tool records,
   // so the next recall can rescan created files and prune their directories.
@@ -98,6 +98,10 @@ async function collectChanges(ids, { snapshots, baselines }, warn) {
   const untrackedDeleted = new Set()
   const removedBaselines = []
   for (const id of ids) {
+    // The first manifest can disprove a tool's later observation of a missing file.
+    const pending = snapshots.byMessage.get(id)?.baselineScan
+    if (pending && !baselines.get(id)) await pending
+    signal?.throwIfAborted()
     const before = baselines.get(id)
     if (!before) continue
     removedBaselines.push({ id, record: before })
@@ -153,16 +157,16 @@ async function collectChanges(ids, { snapshots, baselines }, warn) {
     }
     return null
   }
-  return { createdFiles, untrackedModified, untrackedDeleted, removedBaselines, additions, resolveAbsence }
+  return { createdFiles, untrackedModified, untrackedDeleted, removedBaselines, additions, resolveAbsence, signal }
 }
 
-export async function restoreWorkspace(stores, events, targetSeq, undoSessionId, warn) {
+export async function restoreWorkspace(stores, events, targetSeq, undoSessionId, warn, signal) {
   const ids = []
   for (let i = targetSeq; i < events.length; i++) {
     const event = events[i]
     if (isRecallableUserMessage(event) && event.data?.id !== undefined) ids.push(String(event.data.id))
   }
-  const changes = await collectChanges(ids, stores, warn)
+  const changes = await collectChanges(ids, stores, warn, signal)
   const { createdFiles, untrackedModified, untrackedDeleted, removedBaselines } = changes
   const { restored, failed, redo } = await stores.snapshots.restore(ids, undoSessionId, changes)
   for (const { id, record } of removedBaselines) {

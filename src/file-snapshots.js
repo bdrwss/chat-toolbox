@@ -396,7 +396,7 @@ export class FileSnapshotStore extends JsonStore {
    * later undo can put the files back. Narrow the caller's `createdFiles` map
    * to paths that still qualify for deletion after all captures are merged.
    */
-  async restore(messageIds, undoSessionId, { additions, resolveAbsence, createdFiles } = {}) {
+  async restore(messageIds, undoSessionId, { additions, resolveAbsence, createdFiles, signal } = {}) {
     const originals = new Map()
     for (const id of messageIds) {
       const record = this.byMessage.get(id)
@@ -406,6 +406,7 @@ export class FileSnapshotStore extends JsonStore {
     for (const record of records) {
       if (record.pending?.size) await Promise.allSettled(record.pending.values())
     }
+    signal?.throwIfAborted()
     // Newest -> oldest: later entries overwrite earlier ones, so the oldest original wins.
     const plan = new Map()
     for (const record of records) {
@@ -428,13 +429,17 @@ export class FileSnapshotStore extends JsonStore {
     const failed = []
     for (const [path, content] of plan) {
       try {
-        redo.set(path, await readOriginal(path, this.io))
+        const current = await readOriginal(path, this.io)
+        // After the first write attempt, finish the plan and publish its undo record.
+        if (!redo.size && signal?.aborted) break
+        redo.set(path, current)
         await restoreContent(path, content, this.io)
         restored.push(path)
       } catch (error) {
         failed.push({ path, message: error?.message ?? String(error) })
       }
     }
+    if (!redo.size) signal?.throwIfAborted()
     // When every current file was unreadable there is no redo record to hold
     // the originals. Keep them available for another attempt from the source.
     if (redo.size || !failed.length) {
