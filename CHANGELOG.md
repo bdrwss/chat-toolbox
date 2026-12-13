@@ -6,7 +6,8 @@
 
 - Sidebar search indexes workspace labels and session titles once per refresh. PromptCraft reads recent history from the end and allocates names in one pass when importing profiles.
 - Snapshot and workspace stores combine pending saves, finish writes on unload, and preserve unreadable state files. Both services share the same Remote definitions for validation and documentation.
-- Contributors can run `npm run benchmark -- --browser` against the pinned original revision, `npm run test:e2e:workspace` in a temporary browser profile and `npm run test:e2e -- --timings` against a disposable DSH Web instance.
+- A snapshot save now writes its JSON document in one pass and reuses the encoded form of every unchanged pre-image, so capturing a file no longer re-encodes the files captured before it. The saved bytes are unchanged, including key order, escaping and the memory-only pre-images that never reach disk. The remaining cost is the atomic whole-document write that has to finish before a tool touches the file.
+- Contributors can run `npm run benchmark -- --browser` against the pinned original revision, `npm run test:e2e:workspace` in a temporary browser profile and `npm run test:e2e -- --timings` against a disposable DSH Web instance. The benchmark reports the nine scored workloads, the prompt-assembly and snapshot-capture cases, and the browser sidebar.
 
 ### Added
 

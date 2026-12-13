@@ -334,6 +334,41 @@ test('peekRedo keeps the entry until clearRedo, so a failed reapply can be retri
   assert.equal(store.peekRedo('s1'), undefined)
 })
 
+test('the direct writer produces exactly the document serialize() describes', async () => {
+  const store = new FileSnapshotStore(undefined, { now: () => 0 })
+  // Numeric message ids change own-key order, and paths need real JSON escaping.
+  store.setActiveMessage('s1', '10')
+  store.setActiveMessage('s1', '2')
+  store.setActiveMessage('s1', 'm\u00e9 "q" \\ \u{1F600}')
+  const record = store.byMessage.get('m\u00e9 "q" \\ \u{1F600}')
+  record.files.set('a b/\u4e2d.txt', Buffer.from([0, 255, 128, 10]))
+  record.files.set('empty.txt', Buffer.alloc(0))
+  record.files.set('gone.txt', null)
+  record.files.set('pending.txt', undefined)
+  store.addOriginal('2', 'memory-only.txt', Buffer.from('never on disk'))
+  await store.setRedo('session', new Map([['redo.txt', null], ['keep.txt', Buffer.from('k')]]))
+  assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+  // The second pass reads the cached fragments; it must still be the same document.
+  assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+  const parsed = JSON.parse(store.serializeText())
+  assert.equal(parsed.byMessage['2'].files['memory-only.txt'], undefined, 'pre-images stay in memory')
+  assert.equal(parsed.byMessage['m\u00e9 "q" \\ \u{1F600}'].files['pending.txt'], undefined)
+  assert.deepEqual(parsed.byMessage['m\u00e9 "q" \\ \u{1F600}'].files['gone.txt'], null)
+})
+
+test('a replaced pre-image is re-encoded instead of reusing the cached fragment', () => {
+  const store = new FileSnapshotStore(undefined, { now: () => 0 })
+  store.setActiveMessage('s', 'm')
+  const record = store.byMessage.get('m')
+  record.files.set('file', Buffer.from('first'))
+  assert.equal(store.serializeText(),
+    '{"version":2,"counter":1,"activeMessage":{"s":"m"},'
+    + '"byMessage":{"m":{"order":1,"createdAt":0,"files":{"file":"Zmlyc3Q="}}},"redo":{}}')
+  record.files.set('file', Buffer.from('second'))
+  assert.equal(JSON.parse(store.serializeText()).byMessage.m.files.file, Buffer.from('second').toString('base64'))
+  assert.equal(store.serializeText(), JSON.stringify(store.serialize()))
+})
+
 test('prunes oldest message snapshots and redo entries beyond limits', async () => {
   const store = new FileSnapshotStore(undefined, { maxMessages: 2, maxRedo: 1 })
   store.setActiveMessage('s1', 'm1')

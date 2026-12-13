@@ -2,7 +2,7 @@
 /** Compare this checkout to a fixed Git revision, using the same fixtures and runtime. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,6 +15,7 @@ const root = process.cwd()
 const temp = mkdtempSync(join(root, 'node_modules', '.toolbox-bench-'))
 const rounds = 9
 const contextCase = 'assemble prompt context / 30k events'
+const snapshotCase = 'capture burst / 40 snapshot files'
 const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i))
 
 function counts(dir, names) {
@@ -59,10 +60,18 @@ function fixtures() {
   const tree = join(temp, 'tree')
   mkdirSync(tree)
   for (let i = 0; i < 256; i++) writeFileSync(join(tree, `${i}.txt`), `fixture ${i}`)
-  return { catalog: { workspaces, sessions, t: key => key }, rows, events, servers, tree }
+  // Realistic pre-image size: a small source file written once, then recalled.
+  const snapshotDir = join(temp, 'snapshots')
+  mkdirSync(snapshotDir)
+  const snapshotFiles = range(40, i => {
+    const path = join(snapshotDir, `file-${i}.txt`)
+    writeFileSync(path, `pre-image ${i}\n`.repeat(1024))
+    return path
+  })
+  return { catalog: { workspaces, sessions, t: key => key }, rows, events, servers, tree, snapshotFiles }
 }
 
-async function scenarios(dir, { catalog, rows, events, servers, tree }) {
+async function scenarios(dir, { catalog, rows, events, servers, tree, snapshotFiles }) {
   const load = file => import(pathToFileURL(join(dir, 'src', `${file}.js`)))
   const ws = await load('client/workspace-switcher')
   const { computeRecallPlan } = await load('recall-plan')
@@ -74,10 +83,13 @@ async function scenarios(dir, { catalog, rows, events, servers, tree }) {
   const incoming = range(100, () => ({ name: 'Review', provider: 'p', model: 'm', temperature: 0.7, reasoningEffort: '', prompt: 'Rewrite' }))
   const { parseServerJson } = await load('mcp/draft')
   const { scanManifest } = await load('workspace-baseline')
+  const { FileSnapshotStore } = await load('file-snapshots')
   const { WorkspaceBaselineStore } = await load('workspace-baseline-store')
   const entries = (await scanManifest(tree)).entries
   const { workspaces, sessions } = catalog
   let writes = 0
+  let snapshots = 0
+  let snapshotVerified = false
   return {
     'search 8 rows / 1k sessions': () => {
       const resolve = ws.createSearchResolver?.(catalog) ?? (texts => ws.searchResultOwner(texts, catalog))
@@ -102,6 +114,26 @@ async function scenarios(dir, { catalog, rows, events, servers, tree }) {
       return saved
     },
     [contextCase]: () => assembleContext(ctx, { sessionId: 'fixture', config: {} }),
+    [snapshotCase]: async () => {
+      // Each capture must reach the file before the tool writes it, so a burst is
+      // a sequence of whole-document saves rather than one coalesced write.
+      const statePath = join(temp, `${dir === root ? 'current' : 'base'}-snap-${++snapshots}.json`)
+      const store = new FileSnapshotStore(undefined, { statePath, now: () => 0, pruneOnStartup: false })
+      store.setActiveMessage('s', 'm')
+      for (const path of snapshotFiles) assert.equal(await store.capture('s', path), true)
+      // The reference store drains through `saving`; this one also closes.
+      await (store.close?.() ?? store.saving)
+      const bytes = statSync(statePath).size
+      if (!snapshotVerified) {
+        const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+        const files = saved.byMessage.m.files
+        assert.equal(Object.keys(files).length, snapshotFiles.length)
+        const first = Buffer.from(files[snapshotFiles[0]], 'base64')
+        assert.deepStrictEqual(first, readFileSync(snapshotFiles[0]))
+        snapshotVerified = true
+      }
+      return { files: snapshotFiles.length, bytes }
+    },
   }
 }
 
@@ -194,15 +226,17 @@ try {
     assert.deepStrictEqual(await current[name](), expected, name)
     results.push(await compare(name, index => sample([old, current][index][name], expected)))
   }
-  // Keep the original nine-case score comparable. The assembly case exercises
-  // the history path a second time with an in-memory Host and is reported alone.
-  const core = results.filter(item => item.name !== contextCase)
+  // Keep the original nine-case score comparable. The assembly case exercises the
+  // history path a second time with an in-memory Host, and the snapshot burst is a
+  // disk-bound path; both are reported alone.
+  const core = results.filter(item => item.name !== contextCase && item.name !== snapshotCase)
   console.log(JSON.stringify({
     base, node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model, rounds,
     baselineSize: counts(before, git('ls-tree', '-rz', '--name-only', base)),
     currentSize: counts(root, git('ls-files', '-z', '--cached', '--others', '--exclude-standard')),
     geometricMean: Math.exp(core.reduce((sum, result) => sum + Math.log(result.speedup), 0) / core.length),
     results: core, supplemental: results.find(item => item.name === contextCase),
+    snapshotCapture: results.find(item => item.name === snapshotCase),
     browser: args.includes('--browser') ? await browserSearch(before, inputs) : undefined,
   }, null, 2))
 } finally {

@@ -43,6 +43,59 @@ export async function restoreContent(path, content, io = nodeFs) {
 
 const encode = content => (content === null ? null : (Buffer.isBuffer(content) ? content : Buffer.from(content)).toString('base64'))
 
+/** JSON text of a number; a non-finite one serializes as `null`, like JSON.stringify. */
+const numberText = value => (Number.isFinite(value) ? String(value) : 'null')
+
+/** Array-index keys lead in ascending order, then the rest keep insertion order. */
+function propertyOrder(keys) {
+  const indexes = []
+  const others = []
+  for (const key of keys) {
+    if (/^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 4294967295) indexes.push(key)
+    else others.push(key)
+  }
+  indexes.sort((a, b) => Number(a) - Number(b))
+  return indexes.concat(others)
+}
+
+/** One short map (`activeMessage`) as JSON text, matching JSON.stringify of the same object. */
+function mapText(map) {
+  const entries = new Map()
+  for (const [key, value] of map) entries.set(String(key), value)
+  const keys = propertyOrder([...entries.keys()])
+  return `{${keys.map(key => `${JSON.stringify(key)}:${JSON.stringify(entries.get(key))}`).join(',')}}`
+}
+
+/** One short map (`redo` entry ordered `createdAt` then `files`) as JSON text. */
+const redoText = entry => `{"createdAt":${numberText(entry.createdAt)},"files":${filesText(entry)}}`
+
+/** `{"order":…,"createdAt":…,"files":{…}}` as JSON text. */
+const messageText = record => `{"order":${numberText(record.order)},"createdAt":${numberText(record.createdAt)},"files":${filesText(record)}}`
+
+/**
+ * The `files` object as JSON text. Encoding a large pre-image is the expensive
+ * part of a save, and a capture never changes an existing entry, so each path
+ * keeps its fragment until a different value replaces it.
+ */
+function filesText(record) {
+  const cache = record.parts ??= new Map()
+  const parts = []
+  for (const [path, content] of record.files) {
+    // A placeholder marks a read still in progress, and a memory-only pre-image
+    // must never reach the file.
+    if (content === undefined || record.memoryOnly?.has(path)) continue
+    let part = cache.get(path)
+    if (part?.content !== content) {
+      // Base64 uses no character JSON escapes, so its fragment needs no quoting pass.
+      const text = content === null ? 'null' : `"${encode(content)}"`
+      part = { content, text: `${JSON.stringify(path)}:${text}` }
+      cache.set(path, part)
+    }
+    parts.push(part.text)
+  }
+  return `{${parts.join(',')}}`
+}
+
 function encodeFiles(files, skip) {
   const out = Object.create(null)
   for (const [path, content] of files) {
@@ -183,6 +236,22 @@ export class FileSnapshotStore extends JsonStore {
       redo[id] = { createdAt, files: encodeFiles(files) }
     }
     return { version: 2, counter: this.counter, activeMessage: Object.fromEntries(this.activeMessage), byMessage, redo }
+  }
+
+  /**
+   * The same document `serialize()` describes, written in one pass. This is the
+   * hot path: every capture saves, and most of the state is unchanged pre-images
+   * that would otherwise be re-encoded on each save.
+   */
+  serializeText() {
+    const byMessage = new Map()
+    for (const [id, record] of this.byMessage) byMessage.set(id, messageText(record))
+    const redo = new Map()
+    for (const [id, entry] of this.redoBySession) redo.set(id, redoText(entry))
+    const body = map => propertyOrder([...map.keys()])
+      .map(key => `${JSON.stringify(key)}:${map.get(key)}`).join(',')
+    return `{"version":2,"counter":${numberText(this.counter)},"activeMessage":${mapText(this.activeMessage)}`
+      + `,"byMessage":{${body(byMessage)}},"redo":{${body(redo)}}}`
   }
 
   /** Attribute later file changes in `sessionId` to `messageId`. */

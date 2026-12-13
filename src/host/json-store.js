@@ -79,6 +79,15 @@ export class JsonStore {
     return this.saving
   }
 
+  /**
+   * JSON text of this store's state. The default builds an object graph first;
+   * a store with large encoded payloads can override this to emit the text in one
+   * pass and keep an unchanged payload from being encoded again.
+   */
+  serializeText() {
+    return JSON.stringify(this.serialize())
+  }
+
   save() {
     if (this.closed || !this.persisting) return this.saving
     if (this.queued) return this.saving
@@ -88,7 +97,7 @@ export class JsonStore {
       if (this.queued !== write) return
       this.queued = undefined
       if (!this.persisting || this.readFailed) return
-      const data = JSON.stringify(this.serialize())
+      const data = this.serializeText()
       const path = this.statePath
       const tmp = temporaryPath(path)
       await this.io.mkdir(dirname(path), { recursive: true })

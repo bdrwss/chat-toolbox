@@ -1,6 +1,6 @@
 # Chat toolbox performance and regression checks
 
-The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Measurements compare that tree with the rebuilt checkout in this change. The three DSH Web interactions changed by 1.01–1.36×. Search in an isolated Chromium sidebar dropped from 199.6 to 17.8 ms. The nine fixed workloads had a median geometric mean speedup of 24.49×. Handwritten runtime code shrank by 8.41% in lines and the complete JavaScript tree by 1.12%. The results fall short of the targets of a 100× overall speedup and 90% less code.
+The reference is Git commit `5c2ec8d8c91e05b085642f32865af607f7eeaea9`. Measurements compare that tree with the rebuilt checkout in this change. The three DSH Web interactions changed by 1.01–1.36×. Search in an isolated Chromium sidebar dropped from 199.6 to 17.8 ms. The nine fixed workloads had a median geometric mean speedup of 24.49×, and four later re-runs stayed between 23.2× and 25.8×. A burst of forty snapshot captures fell from 61.2 to 42.9 ms. Handwritten runtime code shrank by 8.13% in lines and the complete JavaScript tree by 0.84%. The results fall short of the targets of a 100× overall speedup and 90% less code.
 
 The largest absolute saving in the browser fixture came from indexing session ownership once for all visible results. For ordinary typing the change in median time was 0.3 ms and varied in direction across runs. Treat that result as inconclusive.
 
@@ -15,7 +15,7 @@ npm.cmd run benchmark -- --browser
 
 The [runner](../scripts/benchmark.mjs) extracts a trusted local Git revision into a fresh temporary directory under the checkout's dependency directory. Both implementations load the same dependencies and use the same inputs. It compares return values before timing and checks the final result of every timed batch. It removes its private directory on exit. No DSH profile or model access is required. Omit `--browser` for Node alone. A positional argument selects a different local Git commit. With a clean, rebuilt checkout, `node scripts/benchmark.mjs HEAD --browser` compares two copies of the same code to check measurement noise.
 
-To retain the raw JSON, use `node scripts/benchmark.mjs --browser` and redirect stdout to a separate file outside the checkout. Each `samplesMs` pair contains the reference measurements followed by the checkout measurements. Run three separate times on an otherwise idle machine. Keep the build and dependency versions fixed.
+To retain the raw JSON, use `node scripts/benchmark.mjs --browser` and redirect stdout to a separate file outside the checkout. The scored workloads are in `results`; `supplemental`, `snapshotCapture` and `browser` are reported alone. Each `samplesMs` pair contains the reference measurements followed by the checkout measurements. Run three separate times on an otherwise idle machine. Keep the build and dependency versions fixed.
 
 ## Fixed workloads
 
@@ -43,8 +43,11 @@ The search fixture uses 20 workspaces, 1,000 sessions and eight results. The new
 | --- | ---: | ---: | ---: | ---: |
 | Assemble prompt context from 30,000 events | 1.9990 | 0.0084434 | 236.75× | 194.75–259.18× |
 | Sidebar input to layout with 1,000 sessions | 199.6 | 17.8 | 11.21× | 10.80–11.57× |
+| Capture forty snapshot files in one message | 61.19 | 42.86 | 1.43× | 1.21–1.49× |
 
 The context case uses an in-memory session query over the same conversation. The current conversation only needs a bounded suffix. Including this path in the nine-case score would count the same history workload twice. The browser case loads both switchers in one browser against a synthetic 320 px sidebar. It times input dispatch, the scheduled frame, DOM updates and a layout read. The assertion requires exactly one visible result, `Session 903`. Browser launch, bundling, setup, protocol calls and rendering by the DSH shell are outside that measurement.
+
+The snapshot case captures forty 16 KB files into one message and saves a copy of the whole state document after each capture, because a tool must not write a file before its original is on disk. The reference re-encoded and re-serialized every earlier pre-image on each save. The checkout builds that document in one pass and reuses each unchanged fragment, keeping the output byte for byte the same. The remaining time is the atomic rewrite itself, which grows with the file. Only that row was measured after the change; the other rows exercise code it does not touch.
 
 ## DSH Web interactions
 
@@ -76,14 +79,14 @@ An earlier run used the smoke helper's retry during the timed interval. Its pool
 
 | Group | Files | Lines | Line change | Bytes | Byte change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Handwritten runtime | 106 → 110 | 28,346 → 25,962 | −8.41% | 1,235,248 → 1,157,300 | −6.31% |
+| Handwritten runtime | 106 → 110 | 28,346 → 26,041 | −8.13% | 1,235,248 → 1,160,643 | −6.04% |
 | Generated client | 1 → 1 | 2,760 → 2,621 | −5.04% | 623,116 → 585,718 | −6.00% |
-| Tests | 55 → 56 | 18,483 → 20,086 | +8.67% | 819,552 → 896,217 | +9.35% |
-| Scripts | 5 → 6 | 515 → 725 | +40.78% | 19,518 → 29,935 | +53.37% |
+| Tests | 55 → 56 | 18,483 → 20,121 | +8.86% | 819,552 → 898,309 | +9.61% |
+| Scripts | 5 → 6 | 515 → 759 | +47.38% | 19,518 → 31,767 | +62.76% |
 | Browser drivers | 5 → 5 | 1,403 → 1,534 | +9.34% | 69,768 → 76,707 | +9.95% |
-| **All JavaScript** | **172 → 178** | **51,507 → 50,928** | **−1.12%** | **2,767,202 → 2,745,877** | **−0.77%** |
+| **All JavaScript** | **172 → 178** | **51,507 → 51,076** | **−0.84%** | **2,767,202 → 2,753,144** | **−0.51%** |
 
-The runtime lost 2,384 lines. Regression tests, benchmark tooling and browser checks grew by 1,944 lines in total. After accounting for the generated client, the net reduction was 579 lines. A 90% reduction would leave at most 5,150 lines across the tree. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
+The runtime lost 2,305 lines and the generated client 139. Regression tests, benchmark tooling and browser checks grew by 2,013 lines. The net reduction across the tree was 431 lines. A 90% reduction would leave at most 5,150 lines. The reference tests alone occupied 18,483 lines. The comparison retains the tests and their new regression cases and keeps the existing bundling policy.
 
 The runner counts `.js`, `.mjs` and `.cjs` paths in the reference Git tree and in the current tracked and non-ignored untracked files. It normalizes CRLF to LF, counts physical lines including comments and blank lines, and records UTF-8 bytes. The complete total includes the generated browser bundle, tests, scripts and browser drivers. The runtime subtotal covers handwritten code under `src` plus the two root Host and Remote entries. Package metadata, documentation, images, vendored dependencies under `node_modules` and ignored local tools are outside the JavaScript counts.
 
@@ -101,9 +104,9 @@ npm.cmd run test:e2e:sidebar-footer
 
 | Local check | Reference | Rebuilt checkout |
 | --- | ---: | ---: |
-| Tests passed | 699 / 699 | 800 / 800 |
-| Line coverage | 93.38% | 94.44% |
-| Branch coverage | 80.12% | 82.25% |
-| Function coverage | 88.82% | 89.60% |
+| Tests passed | 699 / 699 | 802 / 802 |
+| Line coverage | 93.38% | 94.46% |
+| Branch coverage | 80.12% | 82.32% |
+| Function coverage | 88.82% | 89.66% |
 
 The checkout passed syntax and lint checks, the build equality test, the three isolated sidebar checks and the coverage floors of 90% lines and 77% branches. The suite checks the merged Host and Remote contract, persistence failures, partial undo, concurrent operations, settings, translations and sidebar remounts. The real Web run exercises a smaller set of actions. Other operating systems, live model routes, real third-party connector traffic, long-running sessions and all possible Host configurations remain outside these results. Tests cannot establish complete behavioral equivalence or the absence of defects.
