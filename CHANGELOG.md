@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Recall plans reuse an append-only suffix index for later user messages, tool activity and assistant output. The index extends only toward older targets a caller actually requests, ignores events before that target, and restarts when the log grows.
 - Sidebar search indexes workspace labels and session titles once per refresh. PromptCraft reads recent history from the end and allocates names in one pass when importing profiles.
 - Snapshot and workspace stores combine pending saves, finish writes on unload, and preserve unreadable state files. Both services share the same Remote definitions for validation and documentation.
 - Snapshot saves assemble the document in one pass, reuse encoded originals and keep numeric file keys in the same order as earlier versions. Recall releases the cached encodings of in-memory originals. After a partial Undo, only files awaiting a retry retain encoded data. Workspace baseline contents stay in memory.

@@ -120,13 +120,17 @@ export function parseReference(reference) {
   return { kind: reference.appearance === 'folder' ? 'folder' : 'file', path }
 }
 
-/** Human prompts and assistant prose only, excluding compaction replacements. */
+function historyContent(event) {
+  if (event === null || typeof event !== 'object') return undefined
+  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return undefined
+  if (event.type === 'user/message' && event.data?.source?.kind === 'user') return event.data.content
+  if (event.type === 'assistant/message') return event.data?.message?.content
+  return undefined
+}
+
+/** Human prompts and assistant prose, excluding compaction replacements. */
 function historyText(event, maxUnits) {
-  if (event === null || typeof event !== 'object') return ''
-  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return ''
-  let content
-  if (event.type === 'user/message' && event.data?.source?.kind === 'user') content = event.data.content
-  else if (event.type === 'assistant/message') content = event.data?.message?.content
+  const content = historyContent(event)
   if (!Array.isArray(content)) return ''
 
   let text = ''
@@ -140,6 +144,17 @@ function historyText(event, maxUnits) {
     if (text.length >= maxUnits) break
   }
   return text
+}
+
+/** Counting a skipped turn does not need to build or join its display text. */
+function historyReadable(event) {
+  const content = historyContent(event)
+  if (!Array.isArray(content)) return false
+  for (const block of content) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    if (block.text.trim() !== '') return true
+  }
+  return false
 }
 
 /**
@@ -169,10 +184,13 @@ function selectHistory(events, limits, omittedLimit) {
   for (let index = list.length - 1; index >= 0; index -= 1) {
     if (full && readable - picked.length >= omittedLimit) break
     const event = list[index]
-    const text = historyText(event, full ? 0 : maxBytes - bytes)
+    if (full) {
+      if (historyReadable(event)) readable += 1
+      continue
+    }
+    const text = historyText(event, maxBytes - bytes)
     if (text === '') continue
     readable += 1
-    if (full) continue
 
     const role = event.type === 'user/message' ? 'user' : 'assistant'
     const size = text.length + 32 > maxBytes - bytes ? Infinity : byteLengthUtf8(text) + 32

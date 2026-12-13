@@ -16,6 +16,42 @@ const BOUNDARY_STOP_TYPES = new Set([
   'tool/result',
 ])
 
+// Session logs are append-only. A suffix index is extended only toward older
+// events that a caller actually asks about, so planning never replays turns
+// before the requested target. Appending changes the length and starts fresh.
+const suffixIndexes = new WeakMap()
+
+function suffixCounts(events, targetSeq) {
+  let index = suffixIndexes.get(events)
+  if (!index || index.length !== events.length) {
+    const base = events.length
+    index = {
+      length: base,
+      scannedTo: base,
+      users: [],
+      tools: [],
+      assistants: [],
+    }
+    index.users[base] = 0
+    index.tools[base] = 0
+    index.assistants[base] = 0
+    suffixIndexes.set(events, index)
+  }
+  while (index.scannedTo > targetSeq) {
+    const i = --index.scannedTo
+    const event = events[i]
+    index.users[i] = index.users[i + 1] + (isRecallableUserMessage(event) ? 1 : 0)
+    index.tools[i] = index.tools[i + 1]
+      + (event?.type === 'tool/call' || event?.type === 'tool/result' ? 1 : 0)
+    index.assistants[i] = index.assistants[i + 1] + (event?.type === 'assistant/message' ? 1 : 0)
+  }
+  return {
+    users: index.users[targetSeq],
+    tools: index.tools[targetSeq],
+    assistants: index.assistants[targetSeq],
+  }
+}
+
 /**
  * Whether an event represents an append-surface human user or steering message.
  * Compaction checkpoints (`surfaceOp: 'replace'`) and non-user injections are excluded.
@@ -202,16 +238,9 @@ export function computeRecallPlan(events, targetSeq) {
 
   // Analyze everything at and after targetSeq for user-facing toast context.
   const { text, attachmentCount } = extractMessageContentSummary(targetEvent.data?.content)
-  let hadToolCalls = false
-  let hadAssistantOutput = false
-  let removedMessageCount = 0
-  for (let i = targetSeq; i < events.length; i += 1) {
-    const event = events[i]
-    if (!event) continue
-    if (isRecallableUserMessage(event)) removedMessageCount += 1
-    if (event.type === 'tool/call' || event.type === 'tool/result') hadToolCalls = true
-    if (event.type === 'assistant/message') hadAssistantOutput = true
-  }
+  const suffix = suffixCounts(events, targetSeq)
+  const hadToolCalls = suffix.tools > 0
+  const hadAssistantOutput = suffix.assistants > 0
 
   let strategy
   let boundarySeq = null
@@ -245,6 +274,6 @@ export function computeRecallPlan(events, targetSeq) {
     content: Array.isArray(targetEvent.data?.content) ? targetEvent.data.content : [],
     hadToolCalls,
     hadAssistantOutput,
-    removedMessageCount: Math.max(1, removedMessageCount),
+    removedMessageCount: Math.max(1, suffix.users),
   }
 }

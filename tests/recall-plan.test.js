@@ -171,6 +171,37 @@ test('preserves standalone compaction checkpoint between completed turn and reca
   assert.equal(plan.boundarySeq, 5) // keeps the replace-surface compaction checkpoint
 })
 
+test('suffix counts survive repeated targets and refresh after the log grows', () => {
+  const events = makeLog([
+    { type: 'turn/start', data: { turn: 1 } },
+    userEvent('m1', 'one'),
+    { type: 'turn/end', data: { turn: 1 } },
+    { type: 'turn/start', data: { turn: 2 } },
+    userEvent('m2', 'two'),
+    { type: 'turn/end', data: { turn: 2 } },
+    { type: 'turn/start', data: { turn: 3 } },
+    userEvent('m3', 'three'),
+    { type: 'turn/end', data: { turn: 3 } },
+    { type: 'turn/start', data: { turn: 4 } },
+    userEvent('m4', 'four'),
+    { type: 'turn/end', data: { turn: 4 } },
+  ])
+  const middle = computeRecallPlan(events, 7)
+  const early = computeRecallPlan(events, 1)
+  const latest = computeRecallPlan(events, 10)
+  assert.deepEqual(computeRecallPlan(events, 7), middle)
+  assert.equal(middle.removedMessageCount, 2)
+  assert.equal(early.removedMessageCount, 4)
+  assert.equal(latest.removedMessageCount, 1)
+
+  const appended = userEvent('late', 'late')
+  appended.seq = events.length
+  events.push(appended)
+  const grown = computeRecallPlan(events, 1)
+  assert.equal(grown.removedMessageCount, early.removedMessageCount + 1)
+  assert.equal(grown.text, 'one')
+})
+
 test('a recent recall never replays events before the last closed turn', () => {
   const events = makeLog([userEvent('old', 'old'), { type: 'turn/end' }, { type: 'session/title' },
     { type: 'turn/start' }, { type: 'step/start' }, userEvent('new', 'new')])
