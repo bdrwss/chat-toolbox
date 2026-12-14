@@ -39,7 +39,7 @@ async function isolate() {
   // Pass only OS/runtime essentials. In particular, never inherit a host profile,
   // account variables, package-manager credentials, proxy settings or NODE_OPTIONS.
   const keep = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PROCESSOR_ARCHITECTURE',
-    'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'LANG', 'LC_ALL', 'E2E_BROWSER', 'E2E_TIMINGS'])
+    'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'LANG', 'LC_ALL', 'E2E_BROWSER', 'E2E_TIMINGS', 'E2E_DEBUG'])
   for (const key of Object.keys(process.env)) if (!keep.has(key.toUpperCase())) delete process.env[key]
   Object.assign(process.env, env, {
     CI: 'true', NO_COLOR: '1', E2E_ARTIFACTS: join(dir, 'artifacts'), npm_config_userconfig: join(home, '.npmrc'),
@@ -173,8 +173,10 @@ export async function runCli(argv, runSmoke) {
           await import(entry)
         }
         console.log('PASS ' + name)
-      } catch {
+      } catch (error) {
         // Keep independent checks running without exposing arbitrary host data.
+        // Set E2E_DEBUG=1 locally to print the underlying error for diagnosis.
+        if (process.env.E2E_DEBUG === '1') console.error('debug:', error?.stack ?? String(error))
         console.error('FAIL during ' + stage)
         process.exitCode = 1
       } finally {
@@ -183,8 +185,9 @@ export async function runCli(argv, runSmoke) {
         server = undefined
       }
     }
-  } catch {
+  } catch (error) {
     // Child output, page errors and assertion values may contain launch data.
+    if (process.env.E2E_DEBUG === '1') console.error('debug:', error?.stack ?? String(error))
     console.error('FAIL during ' + stage)
     process.exitCode = 1
   } finally {
