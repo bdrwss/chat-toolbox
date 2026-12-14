@@ -875,6 +875,7 @@ export default class ChatToolboxService extends TypertRemoteService {
       removedMessageCount: plan.removedMessageCount,
       untracked: fileRestore.untracked,
       cleanedCount: fileRestore.cleanedCount,
+      ...(fileRestore.redo.size && { requiresFileUndo: true }),
       wasPinned,
       ...(workspace === undefined ? {} : { workspaceId: workspace.id }),
     }
@@ -904,8 +905,12 @@ export default class ChatToolboxService extends TypertRemoteService {
     for (const id of ids) this.inFlight.add(id)
     try {
       await this.changeWorkspace(async () => {
-        await this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
-        const failed = await this.snapshots.restoreRedo(request.newSessionId)
+        const failed = await this.snapshots.restoreRedo(request.newSessionId, files => {
+          if (request.requiresFileUndo && !files?.size) {
+            throw failure('undo-failed', 'File undo data has expired', { sessionId: request.originalSessionId })
+          }
+          return this.ctx.workspaceRegistry.unarchiveSession(request.originalSessionId)
+        })
         if (failed.length) {
           for (const item of failed) this.ctx.logger?.warn?.('chat-toolbox: re-applying %s on undo failed: %s', item.path, item.message)
           throw failure('undo-failed', 'Some files could not be restored', { sessionId: request.originalSessionId })

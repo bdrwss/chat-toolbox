@@ -7,6 +7,14 @@ import ChatToolboxService from '../index.js'
 import { PromptEnhancerService } from '../src/enhancer/service.js'
 import TYPERT_REMOTE from '../remote.js'
 
+function provideHostContext(root, register = () => () => {}) {
+  root.provide('typert', { register })
+  for (const name of [
+    'sessions', 'sessionController', 'sessionQuery', 'agents',
+    'agentDefaultModel', 'workspaceRegistry', 'remoteAccess', 'llm',
+  ]) root.provide(name, {})
+}
+
 /**
  * The merge puts two Remote services behind one Loader row. This is the only
  * place that proves it against a real Cordis context: the enhancement service
@@ -17,24 +25,10 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
   const root = new Context()
   const registered = []
   try {
-    root.provide('typert', {
-      register(manifest) {
-        registered.push(manifest)
-        return () => {}
-      },
+    provideHostContext(root, manifest => {
+      registered.push(manifest)
+      return () => {}
     })
-    for (const name of [
-      'sessions',
-      'sessionController',
-      'sessionQuery',
-      'agents',
-      'agentDefaultModel',
-      'workspaceRegistry',
-      'remoteAccess',
-      'llm',
-    ]) {
-      root.provide(name, {})
-    }
 
     await root.plugin(ChatToolboxService, { pruneOnStartup: false, persist: false })
 
@@ -66,19 +60,7 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
 test('a leftover standalone prompt-enhancer install degrades to the toolbox half', async () => {
   const root = new Context()
   try {
-    root.provide('typert', { register: () => () => {} })
-    for (const name of [
-      'sessions',
-      'sessionController',
-      'sessionQuery',
-      'agents',
-      'agentDefaultModel',
-      'workspaceRegistry',
-      'remoteAccess',
-      'llm',
-    ]) {
-      root.provide(name, {})
-    }
+    provideHostContext(root)
     // Simulate the old plugin still owning the service key.
     root.provide('promptEnhancer', {})
     root.promptEnhancer = { legacy: true }
@@ -96,19 +78,7 @@ test('a leftover standalone prompt-enhancer install degrades to the toolbox half
 test('unloading the row disposes both services', async () => {
   const root = new Context()
   try {
-    root.provide('typert', { register: () => () => {} })
-    for (const name of [
-      'sessions',
-      'sessionController',
-      'sessionQuery',
-      'agents',
-      'agentDefaultModel',
-      'workspaceRegistry',
-      'remoteAccess',
-      'llm',
-    ]) {
-      root.provide(name, {})
-    }
+    provideHostContext(root)
     const fiber = root.plugin(ChatToolboxService, { pruneOnStartup: false, persist: false })
     await fiber
     assert.ok(root.promptEnhancer)

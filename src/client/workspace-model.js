@@ -6,6 +6,11 @@ function asArray(value) {
   return Array.isArray(value) ? value : []
 }
 
+/** A Host row must carry a usable id before it can own a Session or a search key. */
+function validWorkspaceId(id) {
+  return typeof id === 'string' && id !== ''
+}
+
 /** One malformed Host row must not take down every selector built on the snapshot. */
 export function workspaceRows(workspaces) {
   return asArray(workspaces).filter(workspace => workspace !== null
@@ -32,8 +37,9 @@ export function workspaceDisplayName(workspaces, id, t) {
 export function currentMainSessionId(sessions) {
   const byId = sessions?.byId
   if (!byId || typeof byId !== 'object') return undefined
-  for (const id in byId) {
-    if (!Object.hasOwn(byId, id)) continue
+  // Object.keys visits own enumerable keys in the same order as for...in
+  // filtered by hasOwn, without touching inherited rows.
+  for (const id of Object.keys(byId)) {
     const summary = byId[id]
     if ((summary?.retainedBy?.mainView ?? 0) > 0) return summary.id
   }
@@ -44,8 +50,10 @@ export function currentMainSessionId(sessions) {
 export function sessionWorkspaceMap(workspaces) {
   const owner = new Map()
   for (const workspace of asArray(workspaces)) {
+    const id = workspace?.workspaceId
+    if (!validWorkspaceId(id)) continue
     for (const sessionId of asArray(workspace?.sessionIds)) {
-      if (!owner.has(sessionId)) owner.set(sessionId, workspace.workspaceId)
+      if (!owner.has(sessionId)) owner.set(sessionId, id)
     }
   }
   return owner
@@ -73,7 +81,7 @@ export function hasUngroupedSessions(workspaces, sessions, archivedIds = [], mem
 export function workspaceOrder(workspaces, sessions, archivedIds = [], membership, mainId) {
   const ids = workspaceRows(workspaces)
     .map(workspace => workspace.workspaceId)
-    .filter(id => typeof id === 'string' && id !== '')
+    .filter(validWorkspaceId)
   if (hasUngroupedSessions(workspaces, sessions, archivedIds, membership, mainId)) ids.push(UNGROUPED_VIEW)
   return ids
 }
@@ -217,10 +225,13 @@ export function rowVisibleForView(rowKey, view, membership) {
 export function createSearchResolver({ workspaces, sessions, t }, membership = sessionWorkspaceMap(workspaces)) {
   const labels = new Map()
   const titles = new Map()
+  // One owner is stored as a bare string; only a genuine conflict allocates a Set.
   function add(index, key, owner) {
     if (typeof key !== 'string' || !key) return
-    if (!index.has(key)) index.set(key, new Set())
-    index.get(key).add(owner)
+    const current = index.get(key)
+    if (current === undefined) index.set(key, owner)
+    else if (current instanceof Set) current.add(owner)
+    else if (current !== owner) index.set(key, new Set([current, owner]))
   }
   function addPath(path, owner) {
     if (typeof path !== 'string') return
@@ -228,27 +239,32 @@ export function createSearchResolver({ workspaces, sessions, t }, membership = s
     add(labels, path.split(/[\\/]/).filter(Boolean).pop(), owner)
   }
   for (const workspace of workspaceRows(workspaces)) {
-    add(labels, normalizeWorkspaceTitle(workspace, t), workspace.workspaceId)
-    add(labels, workspace.title, workspace.workspaceId)
-    addPath(workspace.path, workspace.workspaceId)
+    const id = workspace.workspaceId
+    if (!validWorkspaceId(id)) continue
+    add(labels, normalizeWorkspaceTitle(workspace, t), id)
+    add(labels, workspace.title, id)
+    addPath(workspace.path, id)
   }
   add(labels, t?.('workspace.ungrouped'), UNGROUPED_VIEW)
   for (const [id, summary] of Object.entries(sessions?.byId ?? {})) {
     const grouped = membership.has(id)
     if (!grouped) addPath(summary?.cwd, UNGROUPED_VIEW)
     const owner = grouped ? membership.get(id) : UNGROUPED_VIEW
-    if (owner != null && !summary?.blank && typeof summary?.title === 'string') add(titles, summary.title.trim(), owner)
+    if (validWorkspaceId(owner) && !summary?.blank && typeof summary?.title === 'string') {
+      add(titles, summary.title.trim(), owner)
+    }
   }
 
   return texts => {
     const values = asArray(texts).filter(value => typeof value === 'string').map(value => value.trim())
     let candidates
-    // A unique workspace subtitle wins even if a snippet matches another title.
-    // Intersect ambiguous labels with titles, never mutate the shared sets.
+    // A unique workspace subtitle still wins over a snippet title. Convert
+    // only matched keys to Sets; a later conflicting text empties the result.
     for (const index of [labels, titles]) {
       for (const value of values) {
-        const matches = index.get(value)
-        if (!matches) continue
+        const found = index.get(value)
+        if (found === undefined) continue
+        const matches = found instanceof Set ? found : new Set([found])
         candidates = candidates ? new Set([...candidates].filter(owner => matches.has(owner))) : matches
         if (!candidates.size) return undefined
       }

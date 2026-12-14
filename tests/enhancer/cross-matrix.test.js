@@ -8,46 +8,19 @@ import assert from 'node:assert/strict'
 import { PromptEnhancerService } from '../../src/enhancer/service.js'
 import { readProfileConfig } from '../../src/enhancer/compat.js'
 import { createCustomProfile, modelRouteValue, parseModelRouteValue } from '../../src/enhancer/profiles.js'
+import { matrixHost, textChunks } from './model-fixtures.js'
 
-function streamOf(...chunks) { return (async function* () { for (const c of chunks) yield c })() }
-const textChunks = text => [
-  { type: 'block-start', index: 0, blockType: 'text' },
-  { type: 'text-delta', index: 0, text },
-  { type: 'block-end', index: 0, block: { type: 'text', text } },
-  { type: 'finish', reason: { kind: 'stop' } },
-]
-
-/** 可编程假 LLM：记录每次调用的路由 + 用户消息 */
-function hostStub({ profiles, activeProfile, responses = [textChunks('输出文本')] } = {}) {
-  const calls = []
-  const service = Object.create(PromptEnhancerService.prototype)
-  service.config = PromptEnhancerService.Config({
-    timeoutMs: 5000, maxInputBytes: 32768, maxOutputBytes: 65536, maxOutputTokens: 2048,
-    ...(activeProfile === undefined ? {} : { activeProfile }),
-    ...(profiles === undefined ? {} : { profiles }),
+function hostStub(options) {
+  return matrixHost({
+    route: { provider: 'session-p', model: 'session-m' },
+    efforts: ['off', 'mid', 'max'],
+    responses: [textChunks('输出文本')],
+    capture: (config, options) => ({
+      route: config.provider + '/' + config.model, temperature: config.temperature,
+      effort: options.reasoningEffort, text: options.messages[0].content[0].text,
+    }),
+    ...options,
   })
-  service.lifetime = new AbortController()
-  service.ctx = {
-    agents: { get: () => ({ model: { current: () => ({ provider: 'session-p', model: 'session-m' }) } }) },
-    agentDefaultModel: { currentSelection: () => ({ provider: 'dp', model: 'dm' }) },
-    llm: {
-      prepareCall(config, signal, configure) {
-        signal?.throwIfAborted()
-        const { provider, model, ...controls } = config
-        const prepared = configure(controls, { reasoning: { efforts: [{ id: 'off' }, { id: 'mid' }, { id: 'max' }] } })
-        return {
-          config: { ...prepared, provider, model },
-          stream(options) {
-            const next = responses.length > 1 ? responses.shift() : responses[0]
-            calls.push({ route: `${config.provider}/${config.model}`, temperature: config.temperature, effort: options.reasoningEffort, text: options.messages[0].content[0].text })
-            return streamOf(...next)
-          },
-        }
-      },
-    },
-    logger: { warn() {} },
-  }
-  return { service, calls }
 }
 
 // 三个档位、三个不同渠道，模拟真实多渠道环境
@@ -117,10 +90,8 @@ test('交叉：配置损坏降级链 —— 三种坏形态各自落到可预期
     /expected array/,
   )
   // 模拟宿主构造时捕获该异常的降级路径（index.js 构造函数的 catch 分支）
-  const degraded = Object.create(PromptEnhancerService.prototype)
-  degraded.config = PromptEnhancerService.Config({}) // 等价于 ConfigSchema({}) 出厂默认
-  degraded.lifetime = new AbortController()
-  degraded.ctx = { agents: { get: () => ({ model: { current: () => ({ provider: 'session-p', model: 'session-m' }) } }) }, agentDefaultModel: { currentSelection: () => ({ provider: 'dp', model: 'dm' }) }, llm: { prepareCall(c, s, cfg) { const { provider, model, ...rest } = c; return { config: { ...cfg(rest, { reasoning: { efforts: [{ id: 'off' }] } }), provider, model }, stream: () => streamOf(...textChunks('输出文本')) } } }, logger: { warn() {} } }
+  const { service: degraded } = hostStub({ efforts: ['off'] })
+  degraded.config = PromptEnhancerService.Config({})
   // activeProfile 悬空（默认值 default 无档案）→ resolveEnhancementProfile 回落 default 档 → 会话路由
   const r = await degraded.runEnhancement({ sessionId: 's1', prompt: '草稿' }, new AbortController().signal)
   assert.ok(r.text)

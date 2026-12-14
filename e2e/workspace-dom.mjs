@@ -2,13 +2,9 @@
 /** Isolated Chromium smoke test for the workspace controller (no DSH data). */
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
-import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
+import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
-const browser = await launchBrowser()
-let cdp
-try {
-  cdp = await openPage(browser)
-  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 640, deviceScaleFactor: 1, mobile: false })
+await withIsolatedPage(900, 640, async cdp => {
   await loadBrowserModule(cdp, 'src/client/workspace-switcher.js', 'WorkspaceSwitcherTest')
   const outcome = await evaluate(cdp, async () => {
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -93,8 +89,20 @@ try {
       open(target, point) { calls.push(['menu', target.kind, target.value.workspaceId, point.x]); state.menu = target; for (const fn of listeners.get('menu') ?? []) fn() },
       close() { state.menu = null; for (const fn of listeners.get('menu') ?? []) fn() },
     }
+    // The Host moves main-view retention when it opens a Session. Mirroring that
+    // here is what lets the controller tell 'already showing it' from 'open it',
+    // so the double-open check below exercises the real dedupe.
+    const retain = (id) => {
+      for (const key of Object.keys(state.sessions.byId)) {
+        const next = { ...state.sessions.byId[key] }
+        if (next.retainedBy) delete next.retainedBy
+        state.sessions.byId[key] = next
+      }
+      state.sessions.byId[id] = { ...state.sessions.byId[id], retainedBy: { mainView: 1 } }
+      sessions.set({ ...state.sessions, byId: state.sessions.byId })
+    }
     const uiWorkspace = {
-      openSession(id) { calls.push(['openSession', id]) },
+      openSession(id) { calls.push(['openSession', id]); retain(id) },
       openWorkspace(id) { calls.push(['openWorkspace', id]); return Promise.resolve() },
       startSession(id) { calls.push(['startSession', id]) },
       cancel() { throw new Error('cancel must never be called') },
@@ -152,6 +160,7 @@ try {
       bSession: visible('[data-row-key="session:sb1"]'),
       aSessionHidden: document.querySelector('[data-row-key="session:sa1"]').hasAttribute('data-chat-toolbox-workspace-hidden'),
       aGroupHidden: document.querySelector('.group-a').hasAttribute('data-chat-toolbox-workspace-hidden'),
+      ariaExpanded: name.getAttribute('aria-expanded'),
       moreTargetReady: true,
     }
     const wheel = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, bubbles: true, cancelable: true })
@@ -327,9 +336,6 @@ try {
   }
   console.log('PASS isolated workspace DOM smoke')
   console.log(JSON.stringify({ initial: outcome.initial, widths: measurements.map(item => ({ width: item.width, header: item.header, scrollWidth: item.scrollWidth, clientWidth: item.clientWidth, controls: item.controls.map(control => ({ id: control.id, left: control.left, right: control.right, width: control.width })) })), afterMenu: outcome.afterMenu, afterWheel: outcome.afterWheel, cleaned }, null, 2))
-} finally {
-  cdp?.close()
-  await browser.close()
-}
+})
 
 function TKind() { return 'chatToolboxWorkspaceSwitcher' }

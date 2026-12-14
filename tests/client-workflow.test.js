@@ -21,6 +21,32 @@ function createObservable(initial) {
   }
 }
 
+/** One successful replacement reply; each case supplies only its own differences. */
+function replacedRecall(value = {}) {
+  return {
+    ok: true,
+    value: {
+      mode: 'replaced',
+      originalSessionId: 's-1',
+      newSessionId: 's-2',
+      strategy: 'fork',
+      recalledText: 'Prompt',
+      attachmentCount: 0,
+      hadToolCalls: false,
+      removedMessageCount: 1,
+      ...value,
+    },
+  }
+}
+
+/** Publish the replacement in the catalog; callers keep their own timing. */
+function showReplacement(sessionsList) {
+  sessionsList.set({
+    ids: ['s-1', 's-2'],
+    byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
+  })
+}
+
 function createHarness(options = {}) {
   const log = []
   const sessionsList = createObservable({
@@ -98,19 +124,8 @@ function createHarness(options = {}) {
   }
 
   const remote = {
-    recall: options.recall ?? (async () => ({
-      ok: true,
-      value: {
-        mode: 'replaced',
-        originalSessionId: 's-1',
-        newSessionId: 's-2',
-        strategy: 'fork',
-        recalledText: 'Recalled text',
-        attachmentCount: 0,
-        hadToolCalls: true,
-        removedMessageCount: 2,
-        wasPinned: true,
-      },
+    recall: options.recall ?? (async () => replacedRecall({
+      recalledText: 'Recalled text', hadToolCalls: true, removedMessageCount: 2, wasPinned: true,
     })),
     finalizeArchive: options.finalizeArchive ?? (async (req) => {
       log.push({ op: 'finalizeArchive', sessionId: req.sessionId })
@@ -166,26 +181,11 @@ test('durable recall opens replacement session BEFORE archiving original and bac
   const harness = createHarness({
     recall: async () => {
       // Simulate session catalog arrival shortly after Host creates s-2.
-      setTimeout(() => {
-        harness.sessionsList.set({
-          ids: ['s-1', 's-2'],
-          byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-        })
-      }, 10)
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          recalledText: 'Fix bug in auth',
-          attachmentCount: 1,
-          hadToolCalls: true,
-          removedMessageCount: 2,
-          wasPinned: true,
-        },
-      }
+      setTimeout(() => showReplacement(harness.sessionsList), 10)
+      return replacedRecall({
+        recalledText: 'Fix bug in auth', attachmentCount: 1, hadToolCalls: true,
+        removedMessageCount: 2, wasPinned: true,
+      })
     },
   })
 
@@ -217,10 +217,22 @@ test('durable recall opens replacement session BEFORE archiving original and bac
   harness.controller.dispose()
 })
 
+// The replacement becomes visible during recall, before the Host replies.
+function replacementHarness(value, options) {
+  const harness = createHarness({
+    ...options,
+    async recall() {
+      showReplacement(harness.sessionsList)
+      return replacedRecall(value)
+    },
+  })
+  return harness
+}
+
 function readyHarness(t, options) {
   const harness = createHarness(options)
   t.after(() => harness.controller.dispose())
-  harness.sessionsList.set({ ids: ['s-1', 's-2'], byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } } })
+  showReplacement(harness.sessionsList)
   return harness
 }
 
@@ -336,28 +348,8 @@ test('disposing while waiting for catalog arrival releases the subscription imme
 })
 
 test('preserves non-empty existing draft and lets user replace it explicitly from toast', async () => {
-  const harness = createHarness({
+  const harness = replacementHarness({ recalledText: 'Old sent prompt', wasPinned: false }, {
     initialDraft: 'My unfinished notes',
-    recall: async () => {
-      harness.sessionsList.set({
-        ids: ['s-1', 's-2'],
-        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-      })
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          recalledText: 'Old sent prompt',
-          attachmentCount: 0,
-          hadToolCalls: false,
-          removedMessageCount: 1,
-          wasPinned: false,
-        },
-      }
-    },
   })
 
   await harness.controller.recallMessage('s-1', 4)
@@ -398,27 +390,7 @@ test('replace keeps new input during navigation and reports attachments refused 
 })
 
 test('sending a new message in replacement session expires the undo offer automatically', async () => {
-  const harness = createHarness({
-    recall: async () => {
-      harness.sessionsList.set({
-        ids: ['s-1', 's-2'],
-        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-      })
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          recalledText: 'Prompt',
-          attachmentCount: 0,
-          hadToolCalls: false,
-          removedMessageCount: 1,
-        },
-      }
-    },
-  })
+  const harness = replacementHarness()
 
   await harness.controller.recallMessage('s-1', 2)
   assert.equal(harness.controller.store.getSnapshot().toast.canUndo, true)
@@ -437,28 +409,7 @@ test('sending a new message in replacement session expires the undo offer automa
 })
 
 test('undoRecall restores original session, navigates back, and archives temporary child', async () => {
-  const harness = createHarness({
-    recall: async () => {
-      harness.sessionsList.set({
-        ids: ['s-1', 's-2'],
-        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-      })
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          recalledText: 'Prompt',
-          attachmentCount: 0,
-          hadToolCalls: false,
-          removedMessageCount: 1,
-          wasPinned: true,
-        },
-      }
-    },
-  })
+  const harness = replacementHarness({ wasPinned: true })
 
   await harness.controller.recallMessage('s-1', 2)
   const undone = await harness.controller.undoRecall()
@@ -503,28 +454,7 @@ test('pending recall updates composer in place without switching or archiving', 
 })
 
 test('fork history hydration <= boundarySeq does not expire Undo, while new user message > boundarySeq does', async () => {
-  const harness = createHarness({
-    recall: async () => {
-      harness.sessionsList.set({
-        ids: ['s-1', 's-2'],
-        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-      })
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          boundarySeq: 5,
-          recalledText: 'Prompt 2',
-          attachmentCount: 0,
-          hadToolCalls: false,
-          removedMessageCount: 1,
-        },
-      }
-    },
-  })
+  const harness = replacementHarness({ boundarySeq: 5, recalledText: 'Prompt 2' })
 
   await harness.controller.recallMessage('s-1', 8)
   assert.equal(harness.controller.store.getSnapshot().toast.canUndo, true)
@@ -552,29 +482,9 @@ test('fork history hydration <= boundarySeq does not expire Undo, while new user
 })
 
 test('attachment-only existing draft is preserved instead of silently overwritten and notes untransferred attachments', async () => {
-  const harness = createHarness({
+  const harness = replacementHarness({ boundarySeq: 3, recalledText: 'Old prompt' }, {
     initialDraft: '',
     initialAttachmentIds: ['att-1', 'att-2'],
-    recall: async () => {
-      harness.sessionsList.set({
-        ids: ['s-1', 's-2'],
-        byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-      })
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          boundarySeq: 3,
-          recalledText: 'Old prompt',
-          attachmentCount: 0,
-          hadToolCalls: false,
-          removedMessageCount: 1,
-        },
-      }
-    },
   })
 
   await harness.controller.recallMessage('s-1', 5)
@@ -590,28 +500,14 @@ test('attachment-only existing draft is preserved instead of silently overwritte
 test('recall toast carries cleaned/untracked info and purgeResidues clears listed created files', async () => {
   const harness = createHarness({
     recall: async () => {
-      setTimeout(() => {
-        harness.sessionsList.set({
-          ids: ['s-1', 's-2'],
-          byId: { 's-1': { id: 's-1' }, 's-2': { id: 's-2' } },
-        })
-      }, 10)
-      return {
-        ok: true,
-        value: {
-          mode: 'replaced',
-          originalSessionId: 's-1',
-          newSessionId: 's-2',
-          strategy: 'fork',
-          boundarySeq: 3,
-          recalledText: 'x',
-          attachmentCount: 0,
-          hadToolCalls: true,
-          removedMessageCount: 1,
-          cleanedCount: 2,
-          untracked: { created: ['C:\\ws\\left.png'], modified: ['C:\\ws\\edited.txt'], deleted: [] },
-        },
-      }
+      setTimeout(() => showReplacement(harness.sessionsList), 10)
+      return replacedRecall({
+        boundarySeq: 3,
+        recalledText: 'x',
+        hadToolCalls: true,
+        cleanedCount: 2,
+        untracked: { created: ['C:\\ws\\left.png'], modified: ['C:\\ws\\edited.txt'], deleted: [] },
+      })
     },
   })
 
@@ -631,4 +527,24 @@ test('recall toast carries cleaned/untracked info and purgeResidues clears liste
   assert.deepEqual(logEntry.req.paths, ['C:\\ws\\left.png'])
 
   harness.controller.dispose()
+})
+
+test('a failed navigation after Host undo retries without spending redo twice', async t => {
+  let originalOpens = 0
+  const h = readyHarness(t, {
+    recall: async () => ({ ok: true, value: {
+      mode: 'replaced', originalSessionId: 's-1', newSessionId: 's-2',
+      strategy: 'fork', recalledText: 'x', requiresFileUndo: true,
+    } }),
+    openSession: id => id !== 's-1' || ++originalOpens !== 1,
+  })
+  await h.controller.recallMessage('s-1', 2)
+  assert.equal(h.controller.store.getSnapshot().pendingUndo.requiresFileUndo, true)
+  assert.equal(await h.controller.undoRecall(), false, 'first navigation fails after Host undo')
+  assert.equal(await h.controller.undoRecall(), true, 'retry navigates and restores')
+  const undos = h.log.filter(item => item.op === 'undoRecall')
+  assert.equal(undos.length, 1, 'retry must not consume redo again')
+  assert.equal(undos[0].req.requiresFileUndo, true, 'client echoes the flag to the Host')
+  assert.equal(originalOpens, 2)
+  assert.equal(h.controller.store.getSnapshot().toast.kind, 'restored')
 })

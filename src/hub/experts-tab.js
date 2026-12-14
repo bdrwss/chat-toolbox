@@ -1,6 +1,6 @@
 /** The Host's read-only presets and the plugin's editable expert presets. */
 import React from 'react'
-import { Notice } from '../client/settings-ui.js'
+import { Notice, iconButton } from '../client/settings-ui.js'
 import { ExpertIcon, PresetIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
 import { EXPERT_LIMITS as EXPERT_FIELD_LIMITS } from './fields.js'
@@ -33,10 +33,11 @@ function list({ overview, t, matches, open, add, startSession, push }) {
       push('error', `${t('hubExpertsStartFailed')}: ${String(failure?.message ?? failure)}`)
     }
   }
-  const useButton = (id, disabled) => h('button', {
-    type: 'button', className: 'dsh-mr-btn dsh-ct-hub-btn-use dsh-ct-hub-btn-sm', disabled, onClick: () => use(id),
-  }, t('hubExpertsUse'))
-  const detailButton = (id, kind) => action(t('hubExpertsDetail'), () => open('detail', id, kind))
+  const useButton = (id, disabled) => iconButton('use', t('hubExpertsUse'), {
+    onClick: () => use(id), disabled,
+    className: 'dsh-mr-btn dsh-ct-hub-btn-use dsh-ct-hub-btn-sm',
+  })
+  const detailButton = (id, kind) => action('info', t('hubExpertsDetail'), () => open('detail', id, kind))
   const experts = [], presets = []
   for (const item of overview.experts) {
     if (!matches(item.id, item.name, item.description)) continue
@@ -46,7 +47,8 @@ function list({ overview, t, matches, open, add, startSession, push }) {
       key: item.id, Icon: ExpertIcon, kind: 'expert', name: item.name, subtitle: item.presetId,
       badges, description: item.description, detail: item.detail,
     }, useButton(item.presetId, item.status !== 'registered'), detailButton(item.id, 'expert'),
-    action(t('hubExpertsEdit'), () => open('edit', item.id, 'expert')), action(t('hubExpertsRemove'), () => open('remove', item.id))))
+    action('edit', t('hubExpertsEdit'), () => open('edit', item.id, 'expert')),
+    action('remove', t('hubExpertsRemove'), () => open('remove', item.id))))
   }
   for (const item of overview.presets) {
     const { name, description } = presetDisplay(item, t)

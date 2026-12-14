@@ -273,6 +273,7 @@ export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, 
         type: 'checkbox',
         checked,
         disabled,
+        'aria-describedby': hint === undefined ? undefined : hintId,
         onChange: event => onChange(event.target.checked),
       }),
       h('span', { className: 'dsh-pe-switch-track', 'aria-hidden': true })))
@@ -280,15 +281,17 @@ export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, 
 
 /** Numeric per-document read cap, kept separate from the on/off switch. */
 export function DocumentLimitSelect({ inputId, label, hint, value, choices, disabled, onChange }) {
+  const hintId = `${inputId}-hint`
   return h('div', { className: 'dsh-pe-document-limit' },
     h('div', { className: 'dsh-pe-context-toggle-text' },
       h('label', { htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, label),
-      h('p', { className: 'dsh-pe-hint' }, hint)),
+      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-pe-hint' }, hint)),
     h('select', {
       id: inputId,
       className: 'dsh-pe-document-limit-select',
       value,
       disabled,
+      'aria-describedby': hint === undefined ? undefined : hintId,
       onChange: event => onChange(Number(event.target.value)),
     }, choices.map(choice => h('option', { key: choice, value: choice }, String(choice)))))
 }

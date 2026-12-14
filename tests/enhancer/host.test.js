@@ -3,10 +3,7 @@ import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import { PromptEnhancerService, collectEnhancedText, createHostManifest, markRemote, normalizeEnhancedText, SYSTEM_PROMPT } from '../../src/enhancer/service.js'
 import { validateTypertManifest } from '@deepseek-ai/dsh-typert-loader'
-
-async function* streamOf(...chunks) {
-  for (const chunk of chunks) yield chunk
-}
+import { streamOf, textChunks } from './model-fixtures.js'
 
 // Node 22 flags a test as cancelledByParent when a tracked request's abort
 // cleanup is still pending as the event loop drains. Abort the service lifetime
@@ -17,13 +14,6 @@ async function settleTrackedWork(service) {
   await Promise.allSettled(service.pending)
   assert.equal(service.pending.size, 0)
 }
-
-const textChunks = (text, reason = { kind: 'stop' }) => [
-  { type: 'block-start', index: 0, blockType: 'text' },
-  { type: 'text-delta', index: 0, text },
-  { type: 'block-end', index: 0, block: { type: 'text', text } },
-  { type: 'finish', reason },
-]
 
 const collect = (chunks, maxOutputBytes = 1024) => collectEnhancedText(streamOf(...chunks), { maxOutputBytes })
 

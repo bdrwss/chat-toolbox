@@ -1,49 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMcpConsole } from '../src/mcp/console.js'
-
-const PACKAGE = '@deepseek-ai/dsh-mcp-manager'
-
-function createRow({ id = 'mcp-manager', config = {}, inherited = {}, override = config } = {}) {
-  return {
-    entry: { options: { id, name: PACKAGE, config }, fiber: { state: 'active' } },
-    inherited,
-    override,
-  }
-}
-
-function createFakeEditor(row, { editError, current } = {}) {
-  const calls = []
-  return {
-    documentPath: '/home/.dsh/profiles/desktop/cordis.patch.yml',
-    configuration: () => (row === undefined ? [] : [row]),
-    async edit(entry, change) {
-      calls.push({ entry })
-      if (editError !== undefined) throw editError
-      const next = change(current ?? entry.options.config ?? {}, row?.inherited ?? {})
-      entry.options.config = next
-      if (row !== undefined) row.override = next
-    },
-    calls,
-  }
-}
-
-function createFakeManager({ views = [], probeResult, probeError, restartError } = {}) {
-  const calls = []
-  return {
-    list: () => views,
-    async probe(name, options) {
-      calls.push({ op: 'probe', name, options })
-      if (probeError !== undefined) throw probeError
-      return probeResult ?? { ok: true, toolNames: ['a'], truncated: false, durationMs: 5, closeConfirmed: true }
-    },
-    async restart(name) {
-      calls.push({ op: 'restart', name })
-      if (restartError !== undefined) throw restartError
-    },
-    calls,
-  }
-}
+import { createRow, createEditor as createFakeEditor, createConsoleManager as createFakeManager } from './mcp-fixtures.js'
 
 function createCtx({ manager, editor } = {}) {
   const services = new Map()
@@ -352,6 +310,30 @@ test('save and remove require the configuration editor', async () => {
   const console = createMcpConsole(createCtx({ manager: createFakeManager() }))
   await assert.rejects(console.save({ name: 'x', draft: { transport: 'stdio', command: 'x' } }), error => error.code === 'mcp-unavailable')
   await assert.rejects(console.remove({ name: 'x' }), error => error.code === 'mcp-unavailable')
+})
+
+test('save and overview keep a __proto__ server name and env key', async () => {
+  const row = createRow({ config: { servers: {} } })
+  const console = createMcpConsole(createCtx({ editor: createFakeEditor(row) }))
+  await console.save({
+    name: '__proto__',
+    draft: { transport: 'stdio', command: 'npx', args: [], env: { ['__proto__']: 'v' }, cwd: '', enabled: true },
+  })
+  const servers = row.entry.options.config.servers
+  assert.deepEqual(Object.keys(servers), ['__proto__'])
+  assert.equal(Object.getPrototypeOf(servers), Object.prototype)
+  assert.deepEqual(servers['__proto__'].env, { ['__proto__']: 'v' })
+  assert.deepEqual(
+    console.overview().servers.map(server => [server.name, server.draft.env]),
+    [['__proto__', { ['__proto__']: 'v' }]],
+  )
+
+  const inherited = createRow({
+    config: { servers: { ['__proto__']: { transport: 'stdio', command: 'edited' } } },
+    inherited: { servers: { ['__proto__']: { transport: 'stdio', command: 'base' } } },
+  })
+  await createMcpConsole(createCtx({ editor: createFakeEditor(inherited) })).remove({ name: '__proto__', restore: true })
+  assert.deepEqual(inherited.entry.options.config.servers['__proto__'], { transport: 'stdio', command: 'base' })
 })
 
 test('a servers map stored as a !!js expression is opaque and refused', async () => {

@@ -1461,11 +1461,77 @@ test('failed restores reach the warning list even for a file captured by a tool'
   const host = await createMockHost(t)
   const { snapshots } = host.service
   snapshots.setActiveMessage('s-1', 'm1')
-  snapshots.addOriginal('m1', 'busy', Buffer.from('old'))
-  snapshots.io = { async readFile() { throw new Error('busy') } }
-  const result = await host.service.restoreFilesForRecall(makeEvents([userMsg('m1', 'edit')]), 0)
+  for (const path of ['busy', 'missing']) snapshots.addOriginal('m1', path, Buffer.from('old'))
+  snapshots.io = {
+    async readFile(path) { throw Object.assign(new Error(path), { code: path === 'missing' ? 'ENOENT' : 'EBUSY' }) },
+    async mkdir() {},
+    async writeFile() { throw new Error('busy') },
+  }
+  const result = await host.service.restoreFilesForRecall(makeEvents([userMsg('m1', 'edit')]), 0, 'child')
   assert.deepEqual(result.untracked.modified, ['busy'])
+  assert.deepEqual(result.untracked.deleted, ['missing'])
+  assert.equal(snapshots.peekRedo('child'), undefined)
   assert.ok(snapshots.byMessage.has('m1'))
+})
+
+test('undo leaves later edits alone when a captured path already matched its original', async t => {
+  const dir = await scratch()
+  const { service } = await createMockHost(t, { workspaces: [{ path: dir, sessionIds: ['s'] }] })
+  const { snapshots, baselines } = service
+  const paths = [join(dir, 'unchanged'), join(dir, 'never-created')]
+  const locked = join(dir, 'locked')
+  await writeFile(paths[0], 'original')
+  await writeFile(locked, 'before')
+  snapshots.setActiveMessage('s', 'm')
+  await service.recordBaseline('s', 'm')
+  for (const path of [...paths, locked]) await snapshots.capture('s', path)
+  await writeFile(locked, 'after')
+  const io = snapshots.io
+  snapshots.io = { ...io, async writeFile() { throw new Error('busy') } }
+  const recall = () => service.restoreFilesForRecall(makeEvents([userMsg('m', 'work')]), 0, 'child')
+  assert.deepEqual((await recall()).untracked.modified, [locked])
+  assert.equal(snapshots.peekRedo('child'), undefined)
+  assert.equal(baselines.get('m'), undefined)
+  for (const path of paths) await writeFile(path, 'later edit')
+  snapshots.io = io
+  assert.deepEqual((await recall()).restored, [locked])
+  assert.equal(await readFile(locked, 'utf8'), 'before')
+  await snapshots.restoreRedo('child')
+  assert.equal(await readFile(locked, 'utf8'), 'after')
+  for (const path of paths) assert.equal(await readFile(path, 'utf8'), 'later edit')
+})
+
+test('retry keeps created files distinct, prunes only new directories and supports Undo', async t => {
+  const root = await scratch()
+  const { service } = await createMockHost(t, { workspaces: [{ path: root, sessionIds: ['s'] }] })
+  const { snapshots, baselines } = service
+  const dirs = ['existing', 'new'].map(name => join(root, name))
+  const paths = dirs.map(dir => join(dir, 'output'))
+  await mkdir(dirs[0])
+  snapshots.setActiveMessage('s', 'm')
+  await service.recordBaseline('s', 'm')
+  await snapshots.capture('s', join(root, 'unchanged'))
+  await mkdir(dirs[1])
+  const manual = join(dirs[1], 'removed-by-user')
+  const all = [...paths, manual].sort()
+  for (const path of all) await writeFile(path, 'generated')
+  const io = snapshots.io
+  snapshots.io = { ...io, async unlink() { throw new Error('busy') } }
+  const recall = () => service.restoreFilesForRecall(makeEvents([userMsg('m', 'work')]), 0, 'child')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { untracked, cleanedCount } = await recall()
+    assert.deepEqual(untracked.created.sort(), all)
+    assert.deepEqual([untracked.modified, untracked.deleted], [[], []])
+    assert.equal(baselines.get('m'), undefined)
+    assert.equal(cleanedCount, 0)
+  }
+  snapshots.io = io
+  await unlink(manual)
+  assert.equal((await recall()).cleanedCount, 2)
+  assert.deepEqual(dirs.map(existsSync), [true, false])
+  await snapshots.restoreRedo('child')
+  assert.equal(existsSync(manual), false)
+  for (const path of paths) assert.equal(await readFile(path, 'utf8'), 'generated')
 })
 
 test('recall removes Python __pycache__ bytecode created during the turn', async t => {
@@ -1545,4 +1611,64 @@ test('the baseline mtime guard never deletes a pre-existing file the scan missed
 
   assert.equal(existsSync(oldFile), true, 'old file missed by the baseline must survive the mtime guard')
   assert.equal(existsSync(fresh), false, 'freshly created file is still removed')
+})
+
+test('requiresFileUndo flags a real file recall and refuses an evicted redo', async t => {
+  const dirs = [await scratch('r1-'), await scratch('r2-')]
+  let child = 0
+  const host = await createMockHost(t, {
+    serviceConfig: { maxRedo: 1 },
+    workspaces: dirs.map((path, i) => ({ id: `ws-${i}`, path, sessionIds: [`s-${i + 1}`], async insertSessionBefore() {} })),
+    onCreate: () => ({ sessionId: `s-child-${++child}` }),
+  })
+  const { service } = host
+  for (const [i, dir] of dirs.entries()) {
+    const file = join(dir, 'a.txt')
+    await writeFile(file, 'original')
+    const id = `s-${i + 1}`
+    host.observations.set(id, { events: makeEvents([userMsg('m', 'x')]) })
+    service.snapshots.setActiveMessage(id, 'm')
+    await service.recordBaseline(id, 'm')
+    await service.snapshots.capture(id, file)
+    await writeFile(file, 'edited')
+    const result = await service.recall({ sessionId: id, latest: true })
+    if (i === 0) assert.equal(result.requiresFileUndo, true, 'restored files must be flagged')
+  }
+  assert.equal(service.snapshots.peekRedo('s-child-1'), undefined, 'maxRedo evicted the first redo')
+  await assert.rejects(
+    service.undoRecall({ originalSessionId: 's-1', newSessionId: 's-child-1', requiresFileUndo: true }),
+    { code: 'chatToolbox/undo-failed' },
+  )
+})
+
+test('a partial file restore retries only the failed path and keeps later edits to restored files', async t => {
+  const dir = await scratch('retry-partial-')
+  const host = await createMockHost(t, { workspaces: [{ id: 'ws-1', path: dir, sessionIds: ['s-1'], async insertSessionBefore() {} }] })
+  const { snapshots } = host.service
+  const a = join(dir, 'a.txt')
+  const b = join(dir, 'b.txt')
+  await writeFile(a, 'old')
+  await writeFile(b, 'old')
+  snapshots.setActiveMessage('s-1', 'm')
+  await host.service.recordBaseline('s-1', 'm')
+  await snapshots.capture('s-1', a)
+  await snapshots.capture('s-1', b)
+  await writeFile(a, 'edited')
+  await writeFile(b, 'edited')
+  let busy = true
+  snapshots.io = { ...snapshots.io, async writeFile(path, bytes) {
+    if (busy && path === b) throw new Error('busy')
+    await writeFile(path, bytes)
+  } }
+  const events = makeEvents([userMsg('m', 'work')])
+  const first = await host.service.restoreFilesForRecall(events, 0, 's-child')
+  assert.equal(await readFile(a, 'utf8'), 'old')
+  assert.equal(await readFile(b, 'utf8'), 'edited')
+  assert.ok(first.failed.some(item => item.path === b))
+
+  await writeFile(a, 'new edit')
+  busy = false
+  await host.service.restoreFilesForRecall(events, 0, 's-child')
+  assert.equal(await readFile(b, 'utf8'), 'old', 'the failed file is restored on retry')
+  assert.equal(await readFile(a, 'utf8'), 'new edit', 'a later edit to an already restored file survives')
 })

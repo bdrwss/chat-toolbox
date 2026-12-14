@@ -28,6 +28,7 @@ This repository is a DeepSeek Harness (DSH) plugin package — published on npm 
 | `npm test` | Full suite (`node --test tests/*.test.js tests/enhancer/*.test.js`) |
 | `npm run coverage` | Tests + Node coverage, floors line ≥ 90 / branch ≥ 77 |
 | `npm run test:e2e` | Advisory browser smoke test (needs a running DSH Web instance) |
+| `npm run test:e2e:perf` | Navigation baseline and wheel/navigation gate (isolated Chromium, no DSH) |
 | `npm run release -- <bump>` | Release: build, verify, test, bump, commit, tag, push |
 | `npm run release -- <bump> --dry-run` | Print the plan, change nothing |
 
@@ -88,6 +89,26 @@ Only the tag step publishes anything users install: npm through the `NPM_TOKEN` 
 - **Deadline for the token model**: npm has announced that tokens which bypass 2FA stop being usable for direct publishing in **January 2027**. From then on the publish step must move to **Trusted Publishing (OIDC)** — `id-token: write` permission, `npm publish --provenance`, and the repository registered as a trusted publisher on npmjs.com — and `NPM_TOKEN` should be deleted.
 - A `403 ... You cannot publish over the previously published versions: X.Y.Z` (or `409 ... Cannot publish over previously staged version`) means the version is taken: nothing is broken, ship the next patch. Neither wording proves the version is installable — see rule 5 above before declaring the release done.
 
+## Sidebar styling contract
+
+The activity bar styles the host's own sidebar, whose class names are generated
+at build time, so its selectors are structural. That structure is expressed as
+**attributes maintained by `src/client/sidebar-markers.js`**, not as `:has()` in
+the stylesheet: a `:has()` in ancestor position puts a subtree query in the
+ancestor chain of hundreds of selectors, and the cost is paid on every mutation
+even when no rule matches. Measured in an isolated page it cost 2.8x the flat
+form for identical declarations, and the shipped 4.1.0 sheet spent 73% of its
+style recalc there (`e2e/nav-performance.mjs`).
+
+- One attribute per anchor (`MARKS`) replaces one class-level `:has()`; repeat
+  `[data-ctb-sb]` where the old selector carried two class-level parts, so
+  specificity against host CSS modules is unchanged.
+- Only the account launcher wrapper still uses `:has()`; `tests/client-ui.test.js`
+  fails on any other occurrence.
+- Mark every matching sibling, not the first: `:has()` matched all of them.
+- The marker pass ignores conversation mutations, so streaming chat output never
+  re-runs it. Do not add a per-mutation DOM query here.
+
 ## What CI enforces
 
 | Workflow | Trigger | Checks |
@@ -109,8 +130,8 @@ A red CI run blocks a release: fix the cause rather than skipping the check. The
 - Enhancement host behavior: `src/enhancer/service.js`, `src/enhancer/profiles.js`, `src/enhancer/workflow.js`, `src/enhancer/host/**`
 - Client entry and toolbox UI: `src/client.js`, `src/client-workflow.js`, `src/client/**`
 - Enhancement UI: `src/enhancer/client/**` (mounted by `mountEnhancerSurfaces` in `src/enhancer/client/index.js`)
-- Settings pages: `src/settings-page.js` (toolbox), `src/enhancer/settings-page.js` (PromptCraft), and `src/mcp/page.js` (MCP servers)
-- MCP server management: `src/mcp/draft.js` (entry ↔ draft, validation), `src/mcp/console.js` (Host reads/writes + probe/restart), `src/mcp/page.js` (settings page, section registration, locale)
+- The two settings pages live in `src/settings-page.js` (toolbox) and `src/enhancer/client/settings/page.js` (PromptCraft).
+- `src/hub/page.js` registers the experts, skills and connectors hub. `src/mcp/page.js` renders its Connectors tab, `src/mcp/draft.js` converts and validates drafts, and `src/mcp/console.js` handles Host reads, writes, probes and restarts.
 - Shared Typert helper: `src/vendor/typert-remote-info.js`
 
 The MCP page is scoped to the profile's `@deepseek-ai/dsh-mcp-manager` row: it reads and writes only that row's `servers` map (through `ctx.configEditor`) and delegates connection status, probe, and restart to `ctx.mcpManager`. Both services are optional (`ctx.get`, not `static inject`), the page degrades to read-only without them, and no other plugin's configuration is touched. `src/mcp/draft.js` is shared by both halves, so a field or validation change lands in one place.
@@ -180,4 +201,4 @@ npm.cmd run lint
 npm.cmd test
 ```
 
-For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart. The Plugins list shows one row (`Chat toolbox`); Settings shows three sections (`Chat toolbox`, `PromptCraft`, and `MCP servers`).
+For UI changes, install the working copy into a DSH profile (Plugins → Add plugin, choosing this directory), enable it, and open a new session. A local directory install links this checkout, so the running plugin reads your edits after a rebuild and a DSH restart. The Plugins list shows one row (`Chat toolbox`). Settings shows `Chat toolbox` and `PromptCraft`. Open `Experts · Skills · Connectors` in the sidebar to check the `Connectors` tab. The [project verification skill](.agents/skills/toolbox-check/SKILL.md) lists isolated checks by area.

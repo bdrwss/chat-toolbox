@@ -159,7 +159,7 @@ async function collectChanges(ids, { snapshots, baselines }, warn, signal) {
     }
     return null
   }
-  return { createdFiles, untrackedModified, untrackedDeleted, removedBaselines, additions, resolveAbsence, signal }
+  return { createdFiles, untrackedModified, untrackedDeleted, removedBaselines, additions, resolveAbsence, signal, changesOnly: true }
 }
 
 export async function restoreWorkspace(stores, events, targetSeq, undoSessionId, warn, signal) {
@@ -172,7 +172,9 @@ export async function restoreWorkspace(stores, events, targetSeq, undoSessionId,
   const { createdFiles, untrackedModified, untrackedDeleted, removedBaselines } = changes
   const { restored, failed, redo } = await stores.snapshots.restore(ids, undoSessionId, changes)
   for (const { id, record } of removedBaselines) {
-    if (stores.baselines.get(id) === record && !stores.snapshots.byMessage.has(id)) stores.baselines.delete(id)
+    // After a partial write the retry holds only the failed paths. Replaying
+    // the entire baseline would overwrite later edits to successful paths.
+    if (stores.baselines.get(id) === record && (restored.length || redo.size || !stores.snapshots.byMessage.has(id))) stores.baselines.delete(id)
   }
   const remainingCreated = []
   const pruned = new Set()
@@ -193,7 +195,7 @@ export async function restoreWorkspace(stores, events, targetSeq, undoSessionId,
   for (const item of failed) {
     warn('restore', item)
     if (createdFiles.has(item.path)) continue
-    if (redo.get(item.path) === null) untrackedDeleted.add(item.path)
+    if (item.absent) untrackedDeleted.add(item.path)
     else if (!untrackedDeleted.has(item.path)) untrackedModified.add(item.path)
   }
   return {

@@ -24,6 +24,9 @@ const assistantEvent = (text, extra = {}) => ({
   ...extra,
 })
 
+/** A standard append-only DSH log: seq equals the index, so caching applies. */
+const seqLog = (texts) => texts.map((text, seq) => userEvent(text, { seq }))
+
 /** A filesystem provider double: `resolve` returns the path itself as the key. */
 function fakeFs(entries) {
   return {
@@ -539,4 +542,104 @@ test('assembleContext works with no references, images, or session services at a
     documents: { read: 0, skipped: 0, truncated: [] },
     images: { read: 0, skipped: 0 },
   })
+})
+
+// --- history plan cache regressions (append-only DSH logs only) ---
+
+test('cached history plans never expose writable internal state', () => {
+  const events = seqLog(['a', 'b', 'c'])
+  const limits = { maxMessages: 3, maxBytes: 48000 }
+  const first = planHistory(events, limits)
+  first.messages[0].text = 'mutated'
+  first.messages[1].role = 'mutated'
+  first.omitted = 99
+  const second = planHistory(events, limits)
+  assert.deepEqual(second.messages.map(t => [t.role, t.text]), [['user', 'a'], ['user', 'b'], ['user', 'c']])
+  assert.equal(second.omitted, 0)
+  assert.notStrictEqual(second.messages, first.messages)
+  assert.notStrictEqual(second.messages[0], first.messages[0])
+})
+
+test('history cache validates length, tail identity, and both budgets', () => {
+  const events = seqLog(['a', 'b'])
+  const limits = { maxMessages: 2, maxBytes: 48000 }
+  assert.deepEqual(planHistory(events, limits).messages.map(t => t.text), ['a', 'b'])
+  events.push(userEvent('c', { seq: 2 }))
+  assert.deepEqual(planHistory(events, limits).messages.map(t => t.text), ['b', 'c'])
+  events.pop()
+  assert.deepEqual(planHistory(events, limits).messages.map(t => t.text), ['a', 'b'])
+  events[1] = userEvent('B', { seq: 1 })
+  assert.deepEqual(planHistory(events, limits).messages.map(t => t.text), ['a', 'B'])
+  const byCount = planHistory(events, { maxMessages: 1, maxBytes: 48000 })
+  assert.deepEqual([byCount.messages.map(t => t.text), byCount.omitted], [['B'], 1])
+  const byBytes = planHistory(events, { maxMessages: 2, maxBytes: 30 })
+  assert.deepEqual(byBytes.messages, [{ role: 'user', text: 'B', truncated: true }])
+})
+
+test('plain and seq-less arrays never cache: a non-tail edit is re-read', () => {
+  const plain = [userEvent('a'), userEvent('b')] // both seq: 0, not length - 1
+  assert.deepEqual(planHistory(plain).messages.map(t => t.text), ['a', 'b'])
+  plain[0] = userEvent('A')
+  assert.deepEqual(planHistory(plain).messages.map(t => t.text), ['A', 'b'])
+  const noSeq = plain.map(({ type, data }) => ({ type, data }))
+  assert.deepEqual(planHistory(noSeq).messages.map(t => t.text), ['A', 'b'])
+  noSeq[0] = { ...noSeq[0], data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Z' }] } }
+  assert.deepEqual(planHistory(noSeq).messages.map(t => t.text), ['Z', 'b'])
+})
+
+test('repeated queries and appends reuse exact counts outside the selected window', () => {
+  const events = seqLog(['a', 'b', 'c'])
+  assert.equal(planHistory(events).messages.length, 3)
+  Object.defineProperty(events, 0, { get() { throw new Error('unrelated prefix read') } })
+  assert.equal(planHistory(events).messages.length, 3)
+  // Changing either budget needs a fresh selection but the same exact count.
+  assert.deepEqual(planHistory(events, { maxMessages: 1 }), {
+    messages: [{ role: 'user', text: 'c' }], omitted: 2, bytes: 33,
+  })
+  assert.deepEqual(planHistory(events, { maxMessages: 1, maxBytes: 1 }), {
+    messages: [{ role: 'user', text: 'c', truncated: true }], omitted: 2, bytes: 0,
+  })
+  events.push(userEvent(' ', { seq: 3 }), assistantEvent('d', { seq: 4 }))
+  const plan = planHistory(events, { maxMessages: 2 })
+  assert.deepEqual(plan.messages.map(m => m.text), ['c', 'd'])
+  assert.equal(plan.omitted, 2)
+  events.push(...['e', 'f', 'g'].map((text, i) => userEvent(text, { seq: 5 + i })))
+  assert.equal(planHistory(events, { maxMessages: 1 }).omitted, 6)
+})
+
+test('oversized plans are not retained, including a truncated huge newest turn', () => {
+  const many = seqLog(Array.from({ length: 30 }, (_, i) => `turn ${i}`))
+  const huge = { maxMessages: 100000, maxBytes: 100000000 }
+  assert.equal(planHistory(many, huge).messages.length, 30)
+  many[0] = userEvent('FIRST', { seq: 0 })
+  assert.equal(planHistory(many, huge).messages[0].text, 'FIRST')
+
+  const clipped = seqLog(['older', 'x'.repeat(60000)])
+  const big = { maxMessages: 1, maxBytes: 60000 }
+  assert.equal(planHistory(clipped, big).messages[0].truncated, true)
+  clipped[0] = userEvent('   ', { seq: 0 })
+  assert.equal(planHistory(clipped, big).omitted, 0, 'a fresh scan sees the now-unreadable older turn')
+})
+
+test('chat and reference share the log but cache under separate omitted limits', async () => {
+  const events = seqLog(['old', 'answer', 'latest'])
+  const ctx = fakeCtx({ sessionId: 's', events })
+  const base = { sessionId: 's', config: { historyMaxMessages: 1 } }
+  assert.deepEqual((await assembleContext(ctx, base)).context.conversation, [{ role: 'user', text: 'latest' }])
+  const reference = await assembleContext(ctx, {
+    ...base,
+    references: [ref('{{1}}', 'past', '@[past](dsh-session:s)', 'session')],
+  })
+  assert.equal(reference.context.files[0].truncated, true)
+  assert.deepEqual(ctx.observed, ['s', 's', 's'])
+})
+
+test('repeated production reads reuse the plan without rescanning the prefix', async () => {
+  const events = seqLog(['a', 'b', 'c'])
+  const ctx = fakeCtx({ sessionId: 's', events })
+  const args = { sessionId: 's', config: {} }
+  assert.deepEqual((await assembleContext(ctx, args)).context.conversation.map(t => t.text), ['a', 'b', 'c'])
+  Object.defineProperty(events, 0, { get() { throw new Error('prefix re-read') } })
+  assert.deepEqual((await assembleContext(ctx, args)).context.conversation.map(t => t.text), ['a', 'b', 'c'])
+  assert.deepEqual(ctx.observed, ['s', 's'])
 })

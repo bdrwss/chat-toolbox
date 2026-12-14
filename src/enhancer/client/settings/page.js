@@ -6,7 +6,7 @@ import {
 } from './components.js'
 import { DOCUMENT_LIMITS, documentCharLimit, isDocumentCharChoice } from '../../documents.js'
 import { ruleProfileOptions } from './helpers.js'
-import { CONTEXT_PREFERENCES, preferenceEnabled } from './preferences.js'
+import { CONTEXT_PREFERENCES, preferenceEnabled, preferenceWrite } from './preferences.js'
 import { downloadTextFile } from './transfer.js'
 import { ShortcutPreference } from './shortcut-controls.js'
 import { ChangelogPanel } from './changelog-panel.js'
@@ -19,8 +19,53 @@ const h = React.createElement
 
 export { PENDING_PROFILE_VALUE }
 
+// Receive the complete slot props so a Host refresh (including a locale
+// change) updates the labels even with a stable translation function.
+const ProfilePreferences = React.memo(function ProfilePreferences({ section, value, disabled, write }) {
+  const { t, shortcuts } = section
+  const change = (path, message = 'contextSaved') => next => {
+    void write(preferenceWrite(path, next), t(message), t('saveFailed'))
+  }
+  const limit = documentCharLimit(value.documentMaxChars)
+  const choices = isDocumentCharChoice(limit)
+    ? DOCUMENT_LIMITS.choices
+    : [...DOCUMENT_LIMITS.choices, limit].sort((left, right) => left - right)
+  const shortcut = (commandId, id, name) => {
+    const path = `${name}Enabled`
+    return h(ShortcutPreference, {
+      commandId, shortcuts, t, disabled,
+      inputId: `dsh-pe-${id}-enabled`, titleId: `dsh-pe-${id}-title`, hintId: `dsh-pe-${id}-hint`,
+      title: t(`${name}Title`), hint: t(`${name}Hint`), checked: value[path] !== false,
+      onChange: change(path),
+    })
+  }
+  return h('div', { className: 'dsh-pe-preferences' },
+    h('div', { className: 'dsh-pe-context-card' },
+      h('strong', { className: 'dsh-pe-preferences-title' }, t('contextSourcesTitle')),
+      CONTEXT_PREFERENCES.map(({ path, source, titleKey, hintKey }) => h(ContextToggle, {
+        key: path, inputId: `dsh-pe-${path}`, titleId: `dsh-pe-${path}-title`, hintId: `dsh-pe-${path}-hint`,
+        title: t(titleKey), hint: t(hintKey), disabled,
+        checked: preferenceEnabled(value, source), onChange: change(path),
+      })),
+      h(DocumentLimitSelect, {
+        inputId: 'dsh-pe-document-max-chars', value: limit, choices,
+        label: t('documentMaxCharsTitle'), hint: t('documentMaxCharsHint'),
+        disabled: disabled || !preferenceEnabled(value, 'files'), onChange: change('documentMaxChars'),
+      })),
+    h('div', { className: 'dsh-pe-context-card' },
+      h('strong', { className: 'dsh-pe-preferences-title' }, t('shortcutSection')),
+      h(ContextToggle, {
+        inputId: 'dsh-pe-rule-badge-visible', titleId: 'dsh-pe-rule-badge-visible-title', hintId: 'dsh-pe-rule-badge-visible-hint',
+        title: t('ruleBadgeVisibleTitle'), hint: t('ruleBadgeVisibleHint'), disabled,
+        checked: value.ruleBadgeVisible !== false, onChange: change('ruleBadgeVisible', 'allChangesSaved'),
+      }),
+      shortcut(ENHANCE_SHORTCUT_COMMAND_ID, 'enhance-shortcut', 'enhanceShortcut'),
+      shortcut(RULE_PICKER_SHORTCUT_COMMAND_ID, 'rule-picker-shortcut', 'rulePickerShortcut')))
+})
+
 /** The Prompt enhancement settings section. */
-export function ProfileSettingsPage({ form, navigation, listModels, draftStore, t, preview, shortcuts, changelog }) {
+export function ProfileSettingsPage(section) {
+  const { form, navigation, listModels, draftStore, t, preview, changelog } = section
   const {
     snapshot, value, active, profiles, activeProfile, activeBuiltin, activeExists,
     models, loadModels, busy, notice, error,
@@ -32,18 +77,9 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
   } = useProfileEditor({ form, navigation, draftStore, listModels, t })
   const previewRunner = usePreviewRunner({ preview, t, resetKey: active })
 
-  // Preferences write one field at a time through the same config form.
-  const setPreference = (path, enabled) => {
-    void actions.write([{ op: 'set', path: [path], value: enabled }], t('contextSaved'), t('saveFailed'))
-  }
-  const shortcutOn = value?.enhanceShortcutEnabled !== false
-  const ruleBadgeVisible = value?.ruleBadgeVisible !== false
-  const rulePickerShortcutOn = value?.rulePickerShortcutEnabled !== false
-  const documentChars = documentCharLimit(value?.documentMaxChars)
-  const documentChoices = isDocumentCharChoice(documentChars)
-    ? DOCUMENT_LIMITS.choices
-    : [...DOCUMENT_LIMITS.choices, documentChars].sort((left, right) => left - right)
-
+  // A legal saved ID can equal the usual placeholder. Empty IDs are never valid.
+  const pendingValue = isCreating && (active === PENDING_PROFILE_VALUE || profiles.some(p => p.id === PENDING_PROFILE_VALUE))
+    ? '' : PENDING_PROFILE_VALUE
   const importInput = React.useRef(null)
   const onExport = () => {
     const payload = actions.exportProfiles()
@@ -84,7 +120,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 id: 'dsh-pe-profile-select',
                 className: 'dsh-pe-profile-select',
                 'aria-label': t('profileList'),
-                value: isCreating ? PENDING_PROFILE_VALUE : active,
+                value: isCreating ? pendingValue : active,
                 disabled: busy || !writable,
                 onChange: event => { void actions.selectProfile(event.target.value) },
               },
@@ -94,7 +130,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 value: option.id,
                 'data-builtin': option.builtin ? 'true' : undefined,
               }, option.name)),
-              isCreating ? h('option', { value: PENDING_PROFILE_VALUE }, pendingLabel) : null),
+              isCreating ? h('option', { value: pendingValue }, pendingLabel) : null),
               h('span', { className: 'dsh-pe-select-chevron', 'aria-hidden': true }, h(ChevronDownIcon))),
             h('button', {
               id: 'dsh-pe-export-profiles',
@@ -161,70 +197,6 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
               title: isCreating ? t('previewWhileEditing') : (previewRunner.open ? t('previewClose') : t('previewOpen')),
               onClick: previewRunner.toggle,
             }, h(PlayIcon)))),
-        value !== undefined && value !== null
-          ? h('div', { className: 'dsh-pe-preferences' },
-            h('div', { className: 'dsh-pe-context-card' },
-              h('strong', { className: 'dsh-pe-preferences-title' }, t('contextSourcesTitle')),
-              CONTEXT_PREFERENCES.map(preference => h(ContextToggle, {
-                key: preference.path,
-                inputId: `dsh-pe-${preference.path}`,
-                titleId: `dsh-pe-${preference.path}-title`,
-                hintId: `dsh-pe-${preference.path}-hint`,
-                title: t(preference.titleKey),
-                hint: t(preference.hintKey),
-                checked: preferenceEnabled(value, preference.source),
-                disabled: busy || !writable,
-                onChange: enabled => setPreference(preference.path, enabled),
-              }))),
-              h(DocumentLimitSelect, {
-                inputId: 'dsh-pe-document-max-chars',
-                label: t('documentMaxCharsTitle'),
-                hint: t('documentMaxCharsHint'),
-                value: documentChars,
-                choices: documentChoices,
-                disabled: busy || !writable || !preferenceEnabled(value, 'files'),
-                onChange: chars => setPreference('documentMaxChars', chars),
-              }),
-            h('div', { className: 'dsh-pe-context-card' },
-              h(ContextToggle, {
-                inputId: 'dsh-pe-rule-badge-visible',
-                titleId: 'dsh-pe-rule-badge-visible-title',
-                hintId: 'dsh-pe-rule-badge-visible-hint',
-                title: t('ruleBadgeVisibleTitle'),
-                hint: t('ruleBadgeVisibleHint'),
-                checked: ruleBadgeVisible,
-                disabled: busy || !writable,
-                onChange: visible => {
-                  void actions.write([{ op: 'set', path: ['ruleBadgeVisible'], value: visible }], t('allChangesSaved'), t('saveFailed'))
-                },
-              }),
-              h(ShortcutPreference, {
-                commandId: ENHANCE_SHORTCUT_COMMAND_ID,
-                shortcuts,
-                t,
-                inputId: 'dsh-pe-enhance-shortcut-enabled',
-                titleId: 'dsh-pe-enhance-shortcut-title',
-                hintId: 'dsh-pe-enhance-shortcut-hint',
-                title: t('enhanceShortcutTitle'),
-                hint: t('enhanceShortcutHint'),
-                checked: shortcutOn,
-                disabled: busy || !writable,
-                onChange: enabled => setPreference('enhanceShortcutEnabled', enabled),
-              }),
-              h(ShortcutPreference, {
-                commandId: RULE_PICKER_SHORTCUT_COMMAND_ID,
-                shortcuts,
-                t,
-                inputId: 'dsh-pe-rule-picker-shortcut-enabled',
-                titleId: 'dsh-pe-rule-picker-shortcut-title',
-                hintId: 'dsh-pe-rule-picker-shortcut-hint',
-                title: t('rulePickerShortcutTitle'),
-                hint: t('rulePickerShortcutHint'),
-                checked: rulePickerShortcutOn,
-                disabled: busy || !writable,
-                onChange: enabled => setPreference('rulePickerShortcutEnabled', enabled),
-              })))
-          : null,
         showModelStatus ? h('div', { className: 'dsh-pe-model-status' },
           models.status === 'loading' ? h('span', { className: 'dsh-pe-hint' }, t('modelsLoading')) : null,
           models.status === 'error' ? h(React.Fragment, null,
@@ -240,10 +212,15 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
             h('p', { className: 'dsh-pe-hint dsh-pe-hint-warn' }, t('invalidActiveHint')))
           : !detailsOpen
             ? null
-            : isCreating
-              ? h(CustomEditor, {
-                t, draft, writable, busy, dirty: true, isCreating: true,
-                validation: draft === undefined ? null : validation,
+            : !isCreating && activeBuiltin !== undefined
+              ? h(DefaultEditor, {
+                t, rule: activeBuiltin, promptOpen,
+                setPromptOpen: actions.togglePrompt,
+                onDuplicate: actions.duplicateBuiltin,
+                duplicateDisabled: addDisabled,
+              })
+              : h(CustomEditor, {
+                t, draft, writable, busy, dirty: isCreating || dirty, isCreating, validation,
                 routes: models.routes, modelsStatus: models.status,
                 promptOpen,
                 onUpdate: actions.updateDraft,
@@ -251,27 +228,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
                 onDiscard: actions.discard,
                 onCancelCreate: actions.cancelCreate,
                 onTogglePrompt: actions.togglePrompt,
-              })
-              : activeBuiltin !== undefined
-                ? h(DefaultEditor, {
-                  t,
-                  rule: activeBuiltin,
-                  promptOpen,
-                  setPromptOpen: actions.togglePrompt,
-                  onDuplicate: actions.duplicateBuiltin,
-                  duplicateDisabled: addDisabled,
-                })
-                : h(CustomEditor, {
-                  t, draft, writable, busy, dirty, isCreating: false,
-                  validation: draft === undefined ? null : validation,
-                  routes: models.routes, modelsStatus: models.status,
-                  promptOpen,
-                  onUpdate: actions.updateDraft,
-                  onSave: () => { void actions.save() },
-                  onDiscard: actions.discard,
-                  onCancelCreate: actions.cancelCreate,
-                  onTogglePrompt: actions.togglePrompt,
-                })),
+              })),
         previewRunner.open ? h(ProfilePreviewPanel, {
           t,
           sample: previewRunner.sample,
@@ -285,6 +242,7 @@ export function ProfileSettingsPage({ form, navigation, listModels, draftStore, 
         readOnlyNotice ? h(Notice, { kind: 'warn' }, t('readOnly')) : null,
         error !== undefined ? h(Notice, { kind: 'error' }, error) : null,
         notice !== undefined ? h(Notice, { kind: 'ok' }, notice.text) : null) : null,
+      value === null ? null : h(ProfilePreferences, { section, value, disabled: busy || !writable, write: actions.write }),
       h(ChangelogPanel, { changelog, t }))
 
   return h('div', { className: 'dsh-pe-settings-page', 'aria-busy': busy }, body)

@@ -6,49 +6,8 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PromptEnhancerService, SYSTEM_PROMPT } from '../../src/enhancer/service.js'
-
-function streamOf(...chunks) { return (async function* () { for (const c of chunks) yield c })() }
-
-const textChunks = (text, reason = { kind: 'stop' }) => [
-  { type: 'block-start', index: 0, blockType: 'text' },
-  { type: 'text-delta', index: 0, text },
-  { type: 'block-end', index: 0, block: { type: 'text', text } },
-  { type: 'finish', reason },
-]
-
-/** 构造一个可编程的假 LLM：脚本化的响应序列 + 捕获每次调用 */
-function hostStub({ responses = [textChunks('润色后的提示词')], profiles, activeProfile } = {}) {
-  const calls = []
-  const service = Object.create(PromptEnhancerService.prototype)
-  service.config = PromptEnhancerService.Config({
-    timeoutMs: 5000, maxInputBytes: 32768, maxOutputBytes: 65536, maxOutputTokens: 2048,
-    ...(activeProfile === undefined ? {} : { activeProfile }),
-    ...(profiles === undefined ? {} : { profiles }),
-  })
-  service.lifetime = new AbortController()
-  service.ctx = {
-    agents: { get: () => ({ model: { current: () => ({ provider: 'p', model: 'm' }) } }) },
-    agentDefaultModel: { currentSelection: () => ({ provider: 'dp', model: 'dm' }) },
-    llm: {
-      prepareCall(config, signal, configure) {
-        signal?.throwIfAborted()
-        const { provider, model, ...controls } = config
-        const prepared = configure(controls, { reasoning: { efforts: [{ id: 'off' }, { id: 'max' }] } })
-        return {
-          config: { ...prepared, provider, model },
-          stream(options) {
-            const next = responses.length > 1 ? responses.shift() : responses[0]
-            calls.push(options)
-            return streamOf(...(typeof next === 'function' ? next() : next))
-          },
-        }
-      },
-    },
-    logger: { warn() {} },
-  }
-  return { service, calls }
-}
+import { SYSTEM_PROMPT } from '../../src/enhancer/service.js'
+import { matrixHost as hostStub, textChunks } from './model-fixtures.js'
 
 const customProfile = {
   id: 'custom-1', name: '自定义档', provider: 'our-free-model',
@@ -223,29 +182,29 @@ test('场景矩阵：自定义档位 → 指令含用户提示词 + 协议；默
   assert.doesNotMatch(defSent, /Mandatory Input\/Output & Chip Preservation Protocol/)
 })
 
-test('场景矩阵：用户中途取消（AbortSignal）→ 立即中止', async () => {
-  const { service } = hostStub({
-    responses: [() => (async function* () {
-      yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'text-delta', index: 0, text: '部分' }
-      await new Promise(() => {}) // 挂住，等 abort
-    })()],
-  })
+for (const [mode, name] of [
+  ['cancel', '场景矩阵：用户中途取消（AbortSignal）→ 立即中止'],
+  ['timeout', '场景矩阵：超时 → timeout 错误码'],
+  ['unload', 'unload drains a tracked request even when the provider ignores abort'],
+]) test(name, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let stalled = false
+  const { service, calls } = hostStub({ responses: [async function* () {
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: '部分' }
+    stalled = true
+    await new Promise(() => {})
+  }] })
   const controller = new AbortController()
-  const work = service.runEnhancement({ sessionId: 's1', prompt: '草稿' }, controller.signal)
-  controller.abort(new Error('user cancelled'))
-  await assert.rejects(work, () => true)
-})
-
-test('场景矩阵：超时 → timeout 错误码', async () => {
-  const { service } = hostStub({
-    responses: [() => (async function* () {
-      // 超时触发 abort，模拟流因 abort 中断
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Prompt enhancement timed out' } } }
-      await new Promise(() => {})
-    })()],
-  })
-  service.config = PromptEnhancerService.Config({ timeoutMs: 80, maxInputBytes: 32768, maxOutputBytes: 65536, maxOutputTokens: 2048 })
-  const work = service.runEnhancement({ sessionId: 's1', prompt: '草稿' }, new AbortController().signal)
-  await assert.rejects(work, e => ['promptEnhancer/timeout', 'promptEnhancer/failed'].includes(e.code))
+  const work = service.enhance({ sessionId: 's1', prompt: '草稿' }, controller.signal)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(stalled, true)
+  assert.equal(service.pending.size, 1)
+  const reason = new Error(mode)
+  if (mode === 'timeout') t.mock.timers.tick(service.config.timeoutMs)
+  else (mode === 'cancel' ? controller : service.lifetime).abort(reason)
+  assert.equal(calls[0].signal.aborted, true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(service.pending.size, 0)
+  await assert.rejects(work, error => mode === 'timeout' ? error.code === 'promptEnhancer/timeout' : error === reason)
 })

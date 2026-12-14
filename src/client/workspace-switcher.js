@@ -15,7 +15,7 @@
 import React from 'react'
 import { elementOf } from './utils.js'
 import {
-  UNGROUPED_VIEW, createSearchResolver, hasUngroupedSessions, navigationTarget,
+  UNGROUPED_VIEW, createSearchResolver, currentMainSessionId, hasUngroupedSessions, navigationTarget,
   nextWorkspaceId, normalizeWorkspaceTitle, reconcileWorkspaceView, rowVisibleForView,
   sessionWorkspaceMap, workspaceDisplayName, workspaceOrder, workspaceRows,
 } from './workspace-model.js'
@@ -46,9 +46,22 @@ export const HEADER_SELECTOR = '[data-sidebar-workspace-header]'
 export const ROW_KEY_SELECTOR = '[data-row-key]'
 export const PROJECT_ROW_SELECTOR = '[data-row-key^="workspace:"]'
 
+/** Pixel-equivalent travel that counts as one step. */
 const WHEEL_STEP = 48
-const WHEEL_COOLDOWN_MS = 260
+/**
+ * A real mouse notch is 100px on Chromium/Windows, 3 lines or 1 page
+ * elsewhere. A two-finger trackpad delta stays well below 64px per event, so
+ * this boundary separates a deliberate notch from a fine delta without
+ * identifying the device.
+ */
+const WHEEL_NOTCH_MIN = 64
+/** Silence that ends a fine-delta gesture. */
 const WHEEL_RESET_MS = 180
+/** Two steps this close together belong to one scroll gesture. */
+const WHEEL_BURST_MS = 240
+/** Floor and ceiling for how long the newest step of a gesture waits. */
+const WHEEL_SETTLE_MS = 90
+const WHEEL_SETTLE_MAX_MS = 180
 
 const FOLDER_ICON = React.createElement('svg', {
   viewBox: '0 0 16 16', width: 16, height: 16, fill: 'none', 'aria-hidden': true,
@@ -69,22 +82,71 @@ export function WorkspaceSwitcherIcon({ icon }) {
   return icon?.key === WORKSPACE_CURRENT_ICON_KEY ? CHECK_ICON : FOLDER_ICON
 }
 
-/** Pure wheel state machine; returns a direction only after one full step. */
-export function wheelDirection(state, deltaY, now = Date.now()) {
-  if (!Number.isFinite(deltaY) || deltaY === 0) {
-    return { direction: 0, accumulated: 0, resetAt: now + WHEEL_RESET_MS }
+/**
+ * Pure wheel state machine. Returns one direction per accepted step and never
+ * swallows a discrete notch.
+ *
+ * A mouse notch is one deliberate step and always yields a direction, however
+ * fast the notches arrive: 4.1.0 dropped every notch inside a 260ms lock, which
+ * is why six quick notches moved twice. A fine delta (trackpad, high-resolution
+ * wheel) accumulates to one step per gesture instead, so a decaying momentum
+ * tail cannot ratchet through the remaining Workspaces. Reversing direction
+ * discards travel that belongs to the other way, so a reverse notch is
+ * immediate.
+ *
+ * The previous return value is the next call's state; deltaMode follows
+ * WheelEvent and is normalized here so the machine stays pure.
+ */
+export function wheelDirection(state, deltaY, now = Date.now(), deltaMode = 0) {
+  const previous = state ?? {}
+  const raw = Number(deltaY)
+  if (!Number.isFinite(raw) || raw === 0) {
+    return { direction: 0, accumulated: 0, lastAt: now, burst: 0 }
   }
-  if (now < (state?.lockedUntil ?? 0)) return { direction: 0, accumulated: 0 }
-  const accumulated = (state?.accumulated ?? 0) + deltaY
-  if (Math.abs(accumulated) < WHEEL_STEP) {
-    return { direction: 0, accumulated, resetAt: now + WHEEL_RESET_MS }
+  // DOM_DELTA_LINE (1) and DOM_DELTA_PAGE (2) need a pixel-equivalent step;
+  // Chromium/Windows normally reports pixels (0).
+  const mode = Number(deltaMode)
+  const delta = mode === 1 ? raw * 16 : mode === 2 ? raw * 400 : raw
+  const notch = mode !== 0 || Math.abs(delta) >= WHEEL_NOTCH_MIN
+  const continuing = now - (previous.lastAt ?? 0) <= WHEEL_RESET_MS
+  const burst = continuing ? previous.burst ?? 0 : 0
+  let accumulated = continuing ? previous.accumulated ?? 0 : 0
+  // Residue from the other direction would otherwise cancel a deliberate reversal.
+  if (accumulated !== 0 && Math.sign(delta) !== Math.sign(accumulated)) accumulated = 0
+  if (notch) {
+    return { direction: Math.sign(delta), accumulated: 0, lastAt: now, burst: burst + 1 }
   }
-  return {
-    direction: accumulated > 0 ? 1 : -1,
-    accumulated: 0,
-    lockedUntil: now + WHEEL_COOLDOWN_MS,
-    resetAt: now + WHEEL_RESET_MS,
+  accumulated += delta
+  // One step per fine gesture: momentum keeps arriving after the fingers lift,
+  // and the burst counter is what stops it from ratcheting.
+  if (Math.abs(accumulated) < WHEEL_STEP || burst > 0) {
+    return { direction: 0, accumulated, lastAt: now, burst }
   }
+  return { direction: Math.sign(accumulated), accumulated: 0, lastAt: now, burst: burst + 1 }
+}
+
+/** Value equality for the sync signature: snapshots are replaced, not edited. */
+function sameSignature(next, previous) {
+  if (next === previous) return true
+  if (!Array.isArray(next) || !Array.isArray(previous) || next.length !== previous.length) return false
+  for (let index = 0; index < next.length; index++) if (next[index] !== previous[index]) return false
+  return true
+}
+
+/** A write that does not change the value still invalidates style: skip it. */
+function setAttributeIfChanged(node, name, value) {
+  if (!node || node.getAttribute?.(name) === value) return false
+  node.setAttribute(name, value)
+  return true
+}
+
+
+/** `aria-expanded` carries the literal text 'true'; absence means collapsed. */
+function setExpanded(node, on) {
+  if (!node) return false
+  return on
+    ? setAttributeIfChanged(node, 'aria-expanded', 'true')
+    : (node.hasAttribute?.('aria-expanded') ? (node.removeAttribute('aria-expanded'), true) : false)
 }
 
 function observableSnapshot(source) {
@@ -130,9 +192,13 @@ export function createWorkspaceSwitcher(options) {
   let plusButton = null
   let observer = null
   let scheduled = false
-  let wheel = { accumulated: 0, lockedUntil: 0, resetAt: 0 }
-  let wheelResetTimer = null
+  let wheel = { accumulated: 0, lastAt: 0, burst: 0 }
   let lastSignature = ''
+  // Two cached derivations of the current snapshot. A store replaces its array
+  // when the catalog changes, so identity plus length is enough to invalidate
+  // them without rebuilding the map on every mutation.
+  let rowsMemo = { source: undefined, rows: [] }
+  let membershipMemo = { source: undefined, length: -1, map: new Map() }
   let tooltipTimer = null
   let tooltipNode = null
   let tooltipAnchor = null
@@ -160,27 +226,101 @@ export function createWorkspaceSwitcher(options) {
     } catch { /* unsupported shell: keep the stock 264px floor */ }
     return undefined
   }
-  const currentWorkspace = () => workspaceRows(getWorkspaces()).find(item => item.workspaceId === viewState.view)
+  const workspaceRowsOf = source => {
+    if (rowsMemo.source !== source) rowsMemo = { source, rows: workspaceRows(source) }
+    return rowsMemo.rows
+  }
+  const membershipOf = source => {
+    const length = Array.isArray(source) ? source.length : -1
+    if (membershipMemo.source !== source || membershipMemo.length !== length) {
+      membershipMemo = { source, length, map: sessionWorkspaceMap(source) }
+    }
+    return membershipMemo.map
+  }
+  const currentWorkspace = () => workspaceRowsOf(getWorkspaces()).find(item => item.workspaceId === viewState.view)
   const currentTitle = () => workspaceDisplayName(getWorkspaces(), viewState.view, t)
 
   let navigation = 0
+  let inFlight = null
+  let inFlightKey = null
+  let pendingNavigation = null
+  let lastSwitchAt = 0
+
+  function releasePendingView() {
+    if (viewState.pendingView === undefined) return
+    viewState = { ...viewState, pendingView: undefined, pendingSince: 0 }
+  }
+
+  /**
+   * Drop a switch that has not been handed to the host yet. An issued
+   * navigation cannot be recalled: the host owns it from that point.
+   */
+  function cancelPendingNavigation({ release = true } = {}) {
+    if (pendingNavigation !== null) {
+      if (pendingNavigation.timer !== null) clearTimeout(pendingNavigation.timer)
+      pendingNavigation = null
+    }
+    if (release) releasePendingView()
+  }
+
+  const navigationBusy = () => pendingNavigation !== null || inFlight !== null
+
+  /**
+   * Selection is immediate; only the expensive history navigation waits, and
+   * only while a scroll gesture is still running. A single notch passes 0 and
+   * reaches the host in the same task.
+   */
+  function scheduleNavigation(view, settle) {
+    cancelPendingNavigation({ release: false })
+    if (!(settle > 0)) {
+      void navigateTo(view)
+      return
+    }
+    const timer = setTimeout(() => {
+      pendingNavigation = null
+      if (!disposed) void navigateTo(view)
+    }, settle)
+    pendingNavigation = { view, timer }
+  }
+
   async function navigateTo(view) {
     const attempt = ++navigation
     const target = navigationTarget(view, {
       workspaces: getWorkspaces(), sessions: getSessions(), archivedIds: getArchivedIds(),
     })
-    viewState = { ...viewState, pendingView: target ? view : undefined, pendingSince: target ? Date.now() : 0 }
-    if (!target) return
+    if (!target) {
+      if (viewState.pendingView === view) releasePendingView()
+      return
+    }
+    // Already the main Session: opening it again would only re-read history.
+    if (target.kind === 'session' && target.sessionId === currentMainSessionId(getSessions())) {
+      if (!navigationBusy() && viewState.pendingView === view) releasePendingView()
+      return
+    }
+    // The same target already loading must not start a second read of the same
+    // persisted log. A different target still supersedes it: the host decides
+    // which one lands last.
+    const key = target.kind === 'session' ? 'session:' + target.sessionId : 'workspace:' + target.workspaceId
+    if (inFlightKey === key) return
+    viewState = { ...viewState, pendingView: view, pendingSince: Date.now() }
+    inFlightKey = key
+    const call = target.kind === 'session'
+      ? Promise.resolve(uiWorkspace?.openSession?.(target.sessionId))
+      : Promise.resolve(uiWorkspace?.openWorkspace?.(target.workspaceId))
+    inFlight = call.then(() => undefined, () => undefined)
     try {
-      const opened = target.kind === 'session'
-        ? await uiWorkspace?.openSession?.(target.sessionId)
-        : await uiWorkspace?.openWorkspace?.(target.workspaceId)
+      const opened = await call
       if (opened === false) throw new Error('Navigation declined')
     } catch (error) {
       if (disposed || attempt !== navigation) return
       // Keep the selection usable for a manual retry.
       retryView = view
       onError('workspace switch navigation failed', error)
+    } finally {
+      if (attempt === navigation) {
+        inFlight = null
+        inFlightKey = null
+      }
     }
   }
 
@@ -191,16 +331,31 @@ export function createWorkspaceSwitcher(options) {
     flashTimer = setTimeout(() => nameButton?.removeAttribute('data-switching'), 180)
   }
 
-  function activate(view, order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds())) {
+  function activate(view, order = workspaceOrder(getWorkspaces(), getSessions(), getArchivedIds()), immediate = false) {
     if (!order.includes(view)) return
     if (view === viewState.view && view !== retryView) {
+      // Scrolling back onto the current account cancels a switch that is
+      // still waiting, so an intermediate Workspace never loads.
+      cancelPendingNavigation()
       contextMenus?.close?.()
       return
     }
     retryView = undefined
-    viewState = { ...viewState, view, order }
+    const now = Date.now()
+    const gap = now - lastSwitchAt
+    // Only wheel steps define a gesture: an explicit menu choice must not make
+    // the next notch look like part of one.
+    const gesture = !immediate && gap <= WHEEL_BURST_MS
+    if (!immediate) lastSwitchAt = now
+    // A gesture merge must outlast the gap it is merging: 1.3x the observed
+    // interval, floored at 90ms so slow input cannot feel delayed and capped
+    // at 180ms so a deliberate 200ms rhythm still reaches the host each step.
+    const settle = gesture ? Math.min(WHEEL_SETTLE_MAX_MS, Math.max(WHEEL_SETTLE_MS, Math.round(gap * 1.3))) : 0
+    // The title, the selection and the row visibility are local state and land
+    // on the next frame; the host navigation may be merged behind the gesture.
+    viewState = { ...viewState, view, order, pendingView: view, pendingSince: now }
     if (getMenuTarget()?.kind === WORKSPACE_MENU_KIND) contextMenus?.close?.()
-    void navigateTo(view)
+    scheduleNavigation(view, settle)
     flashName()
     scheduleSync()
   }
@@ -219,21 +374,20 @@ export function createWorkspaceSwitcher(options) {
     if (Math.abs(Number(event.deltaX ?? 0)) > Math.abs(Number(event.deltaY ?? 0))) return
     const rawDelta = Number(event.deltaY ?? 0)
     if (!Number.isFinite(rawDelta) || rawDelta === 0) return
-    // DOM_DELTA_LINE (1) and DOM_DELTA_PAGE (2) need a pixel-equivalent step;
-    // Chromium/Windows normally reports pixels (0).
-    const deltaY = event.deltaMode === 1 ? rawDelta * 16 : event.deltaMode === 2 ? rawDelta * 400 : rawDelta
     event.preventDefault()
     event.stopPropagation()
-    const result = wheelDirection(wheel, deltaY, Date.now())
-    wheel = { ...wheel, ...result }
-    if (wheelResetTimer !== null) clearTimeout(wheelResetTimer)
-    wheelResetTimer = setTimeout(() => { wheel.accumulated = 0 }, WHEEL_RESET_MS)
-    if (result.direction !== 0) cycle(result.direction)
+    // No timer: the machine measures the gap between events itself, so a
+    // pending reset cannot swallow the notch that follows it.
+    wheel = wheelDirection(wheel, rawDelta, Date.now(), event.deltaMode ?? 0)
+    if (wheel.direction !== 0) cycle(wheel.direction)
   }
 
   function openSwitcherMenu() {
     if (!contextMenus || typeof contextMenus.open !== 'function' || !nameButton) return
     const rect = nameButton.getBoundingClientRect()
+    // Reflect the open state now: the chevron must answer the click, not the
+    // next reconciliation frame.
+    setExpanded(nameButton, true)
     contextMenus.open(
       { kind: WORKSPACE_MENU_KIND, value: { workspaceId: viewState.view } },
       { x: rect.left, y: rect.bottom },
@@ -261,10 +415,11 @@ export function createWorkspaceSwitcher(options) {
 
   function syncActionButton(button, kind, allowed, label, original) {
     if (!button) return
-    button.style.display = allowed ? '' : 'none'
+    const display = allowed ? '' : 'none'
+    if (button.style.display !== display) button.style.display = display
     if (!allowed) return
-    button.setAttribute('aria-label', label)
-    button.setAttribute('data-tooltip', label)
+    setAttributeIfChanged(button, 'aria-label', label)
+    setAttributeIfChanged(button, 'data-tooltip', label)
     if (kind === 'more') {
       const active = getMenuTarget()
       const expanded = active?.kind === 'workspace' && active.value?.workspaceId === viewState.view
@@ -485,16 +640,16 @@ export function createWorkspaceSwitcher(options) {
     const store = layoutStore()
     if (!store) return
     const width = Number(observableSnapshot(store)?.layoutInfo?.sidebar)
+    if (!Number.isFinite(width) || width >= minSidebarWidth) {
+      lastRaisedLayoutWidth = undefined
+      return
+    }
     // Zero is the explicit collapsed state. Drawer mode sizes the overlay to
     // the viewport and must not be forced to a desktop drag width either.
     const frame = doc.querySelector?.('[data-sidebar-collapsed], [data-sidebar-drawer]')
     if (width === 0
       || frame?.hasAttribute?.('data-sidebar-collapsed')
       || frame?.hasAttribute?.('data-sidebar-drawer')) return
-    if (!Number.isFinite(width) || width >= minSidebarWidth) {
-      lastRaisedLayoutWidth = undefined
-      return
-    }
     // During a drag the stock store clamps at 264. Raise once at the crossing
     // point; subsequent pointer deltas have the 300px base and can widen again.
     if (lastRaisedLayoutWidth === width) return
@@ -509,23 +664,40 @@ export function createWorkspaceSwitcher(options) {
     const workspaces = snapshot.items ?? []
     const sessions = getSessions()
     const archivedIds = snapshot.archivedSessionIds ?? []
-    const membership = sessionWorkspaceMap(workspaces)
+    const membership = membershipOf(workspaces)
+    // A pending selection is only authoritative while a navigation of ours is
+    // running. Once the host has moved the main Session somewhere else with
+    // nothing in flight (a superseded open landing late, for example), the
+    // snapshot wins so the title and the list cannot stay out of step.
+    if (!navigationBusy() && viewState.pendingView !== undefined) {
+      const observed = currentMainSessionId(sessions)
+      if (observed !== undefined && observed !== viewState.lastMainId
+        && (membership.get(observed) ?? UNGROUPED_VIEW) !== viewState.pendingView) {
+        releasePendingView()
+      }
+    }
     viewState = reconcileWorkspaceView(viewState, workspaces, sessions, undefined, archivedIds, membership)
     const menu = getMenuTarget()
     const searchQuery = doc.querySelector?.(`${HEADER_SELECTOR} input[type="text"]`)?.value?.trim() ?? ''
-    const signature = searchQuery ? '' : JSON.stringify([
+    // Identity comparison instead of serializing the whole catalog on every
+    // mutation. A store that replaces its snapshot arrays changes the
+    // reference; a length check covers an in-place append.
+    const signature = searchQuery ? '' : [
       viewState.view,
       viewState.lastMainId,
-      workspaceRows(workspaces).map(item => [item.workspaceId, item.title, item.path, item.sessionIds]),
+      workspaces,
+      workspaceRowsOf(workspaces).length,
       archivedIds,
-      snapshot.pinnedSessionIds ?? [],
+      snapshot.pinnedSessionIds,
       sessions.ids,
       menu?.kind,
       menu?.value?.workspaceId,
-    ])
+    ]
     // Search ownership can change on a title, cwd or blank-state update
     // without the catalog IDs changing. Re-resolve only while searching.
-    if (!force && !searchQuery && signature === lastSignature && root?.isConnected) return
+    if (!force && !searchQuery && sameSignature(signature, lastSignature)) {
+      if (root?.isConnected) return
+    }
     lastSignature = signature
     const nextHeader = doc.querySelector?.(HEADER_SELECTOR)
     if (!nextHeader || !ensureHeader(nextHeader)) {
@@ -540,15 +712,17 @@ export function createWorkspaceSwitcher(options) {
     const buttons = [...(project?.querySelectorAll?.('button') ?? [])]
     const more = buttons.find(button => button.hasAttribute?.('data-context-menu-trigger')) ?? buttons[0]
     const title = workspaceDisplayName(workspaces, viewState.view, t)
-    doc.documentElement?.setAttribute?.(VIEW_ATTR, viewState.view)
+    // Document-level attributes invalidate the whole tree, so the view flag and
+    // the button labels are only written when they actually change.
+    if (doc.documentElement?.getAttribute?.(VIEW_ATTR) !== viewState.view) {
+      doc.documentElement?.setAttribute?.(VIEW_ATTR, viewState.view)
+    }
     if (nameButton) {
       const name = nameButton.querySelector('.dsh-mr-ws-name')
       if (name && name.textContent !== title) name.textContent = title
-      nameButton.setAttribute('aria-label', `${t('workspace.switch')}: ${title}`)
-      nameButton.setAttribute('data-tooltip', currentWorkspace()?.path ?? title)
-      const open = menu?.kind === WORKSPACE_MENU_KIND
-      if (open) nameButton.setAttribute('aria-expanded', 'true')
-      else nameButton.removeAttribute('aria-expanded')
+      setAttributeIfChanged(nameButton, 'aria-label', `${t('workspace.switch')}: ${title}`)
+      setAttributeIfChanged(nameButton, 'data-tooltip', currentWorkspace()?.path ?? title)
+      setExpanded(nameButton, menu?.kind === WORKSPACE_MENU_KIND)
     }
     syncActionButton(
       moreButton, 'more', accessAllowed('workspace/rename') || accessAllowed('workspace/delete') || Boolean(more),
@@ -591,12 +765,12 @@ export function createWorkspaceSwitcher(options) {
           icon: {
             key: workspace.workspaceId === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
           },
-          run: () => activate(workspace.workspaceId),
+          run: () => activate(workspace.workspaceId, undefined, true),
         })).concat(hasUngroupedSessions(getWorkspaces(), getSessions(), getArchivedIds()) ? [{
         id: `workspace:${UNGROUPED_VIEW}`,
         label: t('workspace.ungrouped'),
         icon: { key: viewState.view === UNGROUPED_VIEW ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY },
-        run: () => activate(UNGROUPED_VIEW),
+        run: () => activate(UNGROUPED_VIEW, undefined, true),
       }] : []),
     })
   } catch (error) {
@@ -616,6 +790,13 @@ export function createWorkspaceSwitcher(options) {
     scheduleSync()
   }
   doc.addEventListener?.('input', onSearchInput, true)
+  // A pointer press on any Workspace or Session row is a deliberate choice:
+  // a wheel switch still waiting behind the gesture must not follow it.
+  const onSelectIntent = (event) => {
+    if (!elementOf(event.target)?.closest?.('[data-row-key]')) return
+    cancelPendingNavigation()
+  }
+  doc.addEventListener?.('pointerdown', onSelectIntent, true)
   const unsubscribeWorkspaces = workspaces?.list?.subscribe?.(() => {
     if (getWorkspaces().length === 0) clearRowFilters()
     scheduleSync()
@@ -667,8 +848,9 @@ export function createWorkspaceSwitcher(options) {
   return function dispose() {
     if (disposed) return
     disposed = true
-    if (wheelResetTimer !== null) clearTimeout(wheelResetTimer)
+    cancelPendingNavigation({ release: false })
     if (flashTimer !== null) clearTimeout(flashTimer)
+    doc.removeEventListener?.('pointerdown', onSelectIntent, true)
     unsubscribeWorkspaces?.()
     unsubscribeSessions?.()
     unsubscribeMenus?.()

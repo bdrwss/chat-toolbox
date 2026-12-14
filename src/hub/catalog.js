@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CopyButton } from '../client/copy-button.js'
 import { ConfirmDialog, Modal } from '../client/dialog.js'
-import { Notice, SkeletonLines, Spinner } from '../client/settings-ui.js'
+import { Notice, SkeletonLines, iconButton } from '../client/settings-ui.js'
 import { ToastViewport, useToasts } from '../client/toast.js'
 import { hasNamedRows } from '../client/utils.js'
 import { callHubRemote } from './remote-call.js'
@@ -14,7 +14,10 @@ const button = (label, onClick, className = '', disabled) => h('button', {
   type: 'button', className: `dsh-mr-btn${className}`, onClick, disabled,
 }, label)
 
-export const action = (label, onClick, disabled) => button(label, onClick, ' dsh-ct-hub-btn-sm', disabled)
+/** Icon-only card action. The label stays the native button's accessible name. */
+export const action = (icon, label, onClick, disabled) => iconButton(icon, label, {
+  onClick, disabled, className: 'dsh-mr-btn dsh-ct-hub-btn-sm',
+})
 
 export function section(title, cards, empty, add) {
   return h('section', { className: 'dsh-ct-hub-section' },
@@ -31,7 +34,7 @@ export function card({ key, Icon, kind, name, subtitle, badges, description, det
       h('span', { className: `dsh-ct-hub-avatar${kind ? ` dsh-ct-hub-avatar-${kind}` : ''}`, 'aria-hidden': true }, h(Icon)),
       h('div', { className: 'dsh-ct-hub-item-text' },
         h('h4', { className: 'dsh-ct-hub-item-name' }, name),
-        subtitle === undefined ? null : h('span', { className: 'dsh-ct-hub-item-id' }, subtitle))),
+        subtitle === undefined ? null : h('span', { className: 'dsh-ct-hub-item-id', title: subtitle }, subtitle))),
     badges,
     description === undefined ? null : h('p', { className: 'dsh-ct-hub-item-desc' }, description),
     detail === undefined ? null : h('p', { className: 'dsh-ct-hub-item-desc' }, detail),
@@ -97,7 +100,12 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
   const [query, setQuery] = useState('')
+  const searchRef = useRef(null)
   const label = (key, params) => t(spec.prefix + key, params)
+  const clearSearch = () => {
+    setQuery('')
+    searchRef.current?.focus?.()
+  }
 
   // Update the live reference before the next render. A stale click or reply
   // cannot act on a reopened dialog, even when its mode and key are identical.
@@ -134,7 +142,10 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     }
   }
 
-  const add = primary => button(label('New'), () => open('create'), primary ? ' dsh-mr-btn-primary' : '', spec.disableCreate(overview))
+  const add = primary => iconButton('add', label('New'), {
+    onClick: () => open('create'), disabled: spec.disableCreate(overview),
+    className: primary ? 'dsh-mr-btn dsh-mr-btn-primary' : 'dsh-mr-btn',
+  })
 
   // Dialog edits leave the catalog intact, including its cards and event handlers.
   const list = useMemo(() => {
@@ -229,10 +240,12 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
 
   return h('div', { className: 'dsh-ct-hub-tab' },
     h('div', { className: 'dsh-ct-hub-toolbar' },
-      h('input', { className: 'dsh-ct-hub-search', type: 'search', value: query, placeholder: label('Search'),
+      h('input', { ref: searchRef, className: 'dsh-ct-hub-search', type: 'search', value: query, placeholder: label('Search'),
         'aria-label': label('Search'), onChange: event => setQuery(event.target.value) }),
-      query === '' ? null : action(t('hubSearchClear'), () => setQuery('')), add(true),
-      button(loading ? h(React.Fragment, null, h(Spinner), t('hubRefreshing')) : t('hubRefresh'), () => host.reload?.(), '', loading)),
+      query === '' ? null : action('clear', t('hubSearchClear'), clearSearch), add(true),
+      iconButton(loading ? 'busy' : 'refresh', loading ? t('hubRefreshing') : t('hubRefresh'), {
+        onClick: () => host.reload?.(), disabled: loading,
+      })),
     spec.notice?.(overview, t),
     error === undefined ? null : h(Notice, { kind: 'error' }, `${label('LoadFailed')}: ${error}`),
     overview === undefined && loading ? placeholders(t) : list,

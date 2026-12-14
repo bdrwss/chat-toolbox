@@ -8,16 +8,12 @@
  * Isolated: no DSH profile, account, or network access is touched.
  */
 import assert from 'node:assert/strict'
-import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
+import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
-const browser = await launchBrowser()
-let cdp
-try {
-  cdp = await openPage(browser)
-  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 820, deviceScaleFactor: 1, mobile: false })
+await withIsolatedPage(900, 820, async cdp => {
   await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
+  await loadBrowserModule(cdp, 'src/client/sidebar-markers.js', 'SidebarMarkersTest')
   await loadBrowserModule(cdp, 'src/client/guards.js', 'Guards')
-
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
     const style = document.createElement('style')
@@ -105,7 +101,11 @@ try {
 
     // The plugin's SB_FOOT_LANE selector targets the wrapper div containing
     // the footer slot; give it the lane's expected styles by matching that
-    // structure: .footerActions is that wrapper.
+    // structure: .footerActions is that wrapper. The stylesheet matches on the
+    // markers the real module maintains, so run its pass over this fixture.
+    let markState = { previous: new Map(), agentMode: undefined }
+    const mark = () => { markState = globalThis.SidebarMarkersTest.applySidebarMarks(document, markState).state }
+    mark()
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
 
     const box = (sel) => {
@@ -156,11 +156,16 @@ try {
 
   const tooltip = await evaluate(cdp, async () => {
     const dispose = globalThis.Guards.mountFootActionTooltipPlacement()
+    let markState = { previous: new Map(), agentMode: undefined }
+    const mark = () => { markState = globalThis.SidebarMarkersTest.applySidebarMarks(document, markState).state }
+    mark()
     const row = document.createElement('div')
     row.innerHTML = `<div data-slot="sidebar.session.action"><button>New</button>
       <div><button aria-label="Import" aria-describedby="tip"><svg></svg></button></div></div>`
     document.documentElement.style.setProperty('--dsh-mr-dock-count', '2')
     document.querySelector('.root').append(row)
+    // The row is new since the last pass: refresh the markers before measuring.
+    mark()
     const button = row.querySelector('[aria-label]')
     const rect = button.getBoundingClientRect.bind(button)
     const action = [rect().width, rect().height, getComputedStyle(button).borderWidth, button.firstElementChild.getBoundingClientRect().width]
@@ -227,7 +232,4 @@ try {
     action: [36, 36, '0px', 18], initial: 6, left: 12, streamReads: 0, focused: 6, dock: [40, 6], released: 790, hovered: 6,
     ambiguous: [790, 790], resumed: 6, detached: 790, below: 6, disposed: 790, menuStyle: '',
   })
-} finally {
-  cdp?.close()
-  await browser.close()
-}
+})

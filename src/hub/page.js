@@ -13,10 +13,10 @@ import { DIALOG_STYLES } from '../client/dialog.js'
 import { SETTINGS_STYLES } from '../client/settings-ui.js'
 import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
 import { useRemoteKey } from '../client/utils.js'
-import { McpSettingsPage } from '../mcp/page.js'
+import { McpSectionIcon, McpSettingsPage } from '../mcp/page.js'
 import { ExpertsTab } from './experts-tab.js'
 import { SkillsTab } from './skills-tab.js'
-import { HubPanelIcon } from './icons.js'
+import { ExpertIcon, HubPanelIcon, SkillIcon } from './icons.js'
 import { callHubRemote } from './remote-call.js'
 import { HUB_STYLES } from './styles.js'
 
@@ -28,9 +28,9 @@ export const HUB_PANEL_ID = 'chat-toolbox-hub'
 /** Launcher order among the sidebar's global panels (Plugins 0, automation 10). */
 const HUB_PANEL_ORDER = 20
 const TABS = Object.freeze([
-  { id: 'experts', label: 'hubTabExperts' },
-  { id: 'skills', label: 'hubTabSkills' },
-  { id: 'connectors', label: 'hubTabConnectors' },
+  { id: 'experts', label: 'hubTabExperts', Icon: ExpertIcon },
+  { id: 'skills', label: 'hubTabSkills', Icon: SkillIcon },
+  { id: 'connectors', label: 'hubTabConnectors', Icon: McpSectionIcon },
 ])
 
 const noopSubscribe = () => () => {}
@@ -112,8 +112,8 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
     h('style', null, SETTINGS_STYLES, HUB_STYLES, DIALOG_STYLES, TOAST_STYLES),
     h('header', { className: 'dsh-ct-hub-head' },
       h('h2', null, t('hubTitle')),
-      h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle')),
-      description === '' ? null : h('p', { className: 'dsh-ct-hub-summary' }, description)),
+      description === '' ? h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle'))
+        : h('p', { className: 'dsh-ct-hub-summary' }, description)),
     h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel') },
       // One pill behind the buttons, moved by a whole column plus the grid gap.
       h('span', {
@@ -133,7 +133,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
         tabIndex: tab === entry.id ? 0 : -1,
         onClick: () => { setTab(entry.id) },
         onKeyDown: event => moveTab(event, index),
-      }, t(entry.label)))),
+      }, h(entry.Icon, { size: 15 }), t(entry.label)))),
     h('div', { className: 'dsh-ct-hub-body' },
       TABS.map(entry => h('div', {
         key: entry.id,

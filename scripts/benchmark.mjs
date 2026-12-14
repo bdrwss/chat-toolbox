@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-/** Compare this checkout to a fixed Git revision, using the same fixtures and runtime. */
+/** Compare to a trusted local Git revision or source archive with identical fixtures. */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { sourceFiles } from './source-files.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
@@ -9,8 +11,12 @@ import { pathToFileURL } from 'node:url'
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
 const args = process.argv.slice(2)
-const revision = args.find(arg => arg !== '--browser' && arg !== '--catalog') ?? '5c2ec8d8c91e05b085642f32865af607f7eeaea9'
-const base = git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim()
+const targets = args.filter(arg => !['--browser', '--catalog', '--logs'].includes(arg))
+assert.ok(targets.length <= 1, 'Choose one Git revision or --archive=path/to/source.tar')
+const revision = targets[0] ?? '5c2ec8d8c91e05b085642f32865af607f7eeaea9'
+const source = revision.startsWith('--archive=') ? readFileSync(revision.slice('--archive='.length)) : undefined
+const base = source ? `sha256:${createHash('sha256').update(source).digest('hex')}`
+  : git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim()
 const root = process.cwd()
 const temp = mkdtempSync(join(root, 'node_modules', '.toolbox-bench-'))
 const rounds = 9
@@ -19,9 +25,12 @@ const snapshotCase = 'capture burst / 40 snapshot files'
 const manifestCase = '8 sequential manifest saves / 2k files'
 const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i))
 
-function counts(dir, names) {
+function counts(dir) {
   const stats = {}
-  for (const path of names.split('\0')) {
+  const names = source ? sourceFiles(dir) : (dir === root
+    ? git('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    : git('ls-tree', '-rz', '--name-only', base)).split('\0')
+  for (const path of names) {
     if (!/\.[cm]?js$/.test(path)) continue
     let text
     try { text = readFileSync(join(dir, path), 'utf8').replaceAll('\r\n', '\n') } catch (error) {
@@ -182,6 +191,42 @@ async function compare(name, measure) {
   return { name, baselineMs, currentMs, speedup: baselineMs / currentMs, samplesMs: times }
 }
 
+// Repeated lookups on an unchanged array can hide the cost of building an
+// index. Each log below is queried exactly once in the timed interval.
+async function logPlans(before, events) {
+  const variants = await Promise.all([before, root].map(async dir => {
+    const { computeRecallPlan } = await import(pathToFileURL(join(dir, 'src/recall-plan.js')))
+    const { planHistory } = await import(pathToFileURL(join(dir, 'src/enhancer/host/context.js')))
+    return {
+      recall: log => computeRecallPlan(log, 15002),
+      history: log => planHistory(log, { maxMessages: 24, maxBytes: 48000 }),
+    }
+  }))
+  const tail = events.slice(-6)
+  const results = []
+  for (const key of ['recall', 'history']) {
+    const expected = variants[0][key](events)
+    for (const phase of ['first query', 'one turn appended']) {
+      results.push(await compare(`${key} / ${phase}`, index => {
+        const run = variants[index][key]
+        const logs = range(16, () => {
+          if (phase === 'first query') return events.slice()
+          const log = events.slice(0, -tail.length)
+          run(log)
+          log.push(...tail)
+          return log
+        })
+        const start = performance.now()
+        const plans = logs.map(run)
+        const ms = (performance.now() - start) / logs.length
+        for (const plan of plans) assert.deepStrictEqual(plan, expected)
+        return ms
+      }))
+    }
+  }
+  return results
+}
+
 // Isolate the work done for twelve form changes. Exclude mounting, opening,
 // finding the controls and unmounting. The renderer has no layout or paint.
 async function catalogEdits(before) {
@@ -275,7 +320,8 @@ try {
   const before = join(temp, 'original')
   mkdirSync(before)
   const archive = join(temp, 'base.tar')
-  git('archive', '--format=tar', '-o', archive, base)
+  if (source) writeFileSync(archive, source)
+  else git('archive', '--format=tar', '-o', archive, base)
   execFileSync('tar', ['-xf', archive, '-C', before])
   const inputs = fixtures()
   const [old, current] = await Promise.all([before, root].map(dir => scenarios(dir, inputs)))
@@ -289,14 +335,14 @@ try {
   const core = results.filter(item => ![contextCase, snapshotCase, manifestCase].includes(item.name))
   console.log(JSON.stringify({
     base, node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model, rounds,
-    baselineSize: counts(before, git('ls-tree', '-rz', '--name-only', base)),
-    currentSize: counts(root, git('ls-files', '-z', '--cached', '--others', '--exclude-standard')),
+    baselineSize: counts(before), currentSize: counts(root),
     geometricMean: Math.exp(core.reduce((sum, result) => sum + Math.log(result.speedup), 0) / core.length),
     results: core, supplemental: results.find(item => item.name === contextCase),
     snapshotCapture: results.find(item => item.name === snapshotCase),
     manifestSaves: results.find(item => item.name === manifestCase),
     browser: args.includes('--browser') ? await browserSearch(before, inputs) : undefined,
     catalog: args.includes('--catalog') ? await catalogEdits(before) : undefined,
+    logPlans: args.includes('--logs') ? await logPlans(before, inputs.events) : undefined,
   }, null, 2))
 } finally {
   rmSync(temp, { recursive: true, force: true })

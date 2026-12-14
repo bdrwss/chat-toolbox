@@ -35,9 +35,11 @@ if (run.status !== 0) {
   process.exit(run.status ?? 1)
 }
 
-const match = /all files\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)/.exec(output)
-if (match === null) {
-  console.error('✗ could not read the coverage summary from the test output')
+// A checkout under node_modules can produce an empty report with a 100% total.
+const report = output.slice(Math.max(0, output.lastIndexOf('start of coverage report')))
+const match = /all files\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)/.exec(report)
+if (!match || !/\.[cm]?js\s*\|\s*\d/.test(report)) {
+  console.error('✗ coverage requires both a summary and measured JavaScript files')
   process.exit(1)
 }
 const line = Number(match[1])

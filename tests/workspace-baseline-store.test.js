@@ -188,3 +188,36 @@ test('does not persist without a state path', async () => {
   assert.ok(store.get('m1'))
   await store.saving
 })
+
+test('mkdir runs only when the parent is absent, and recreating it keeps every baseline', async () => {
+  const fs = await import('node:fs/promises')
+  const parent = join(await scratch(), 'states')
+  const statePath = join(parent, 'store.json')
+  let calls = 0
+  const store = new WorkspaceBaselineStore({ ...fs, mkdir(...args) { calls++; return fs.mkdir(...args) } }, { statePath })
+  for (const [id, text, expected] of [['a', 'one', 1], ['b', 'two', 1], ['c', 'three', 2]]) {
+    if (id === 'c') await fs.rename(parent, `${parent}-previous`)
+    store.set(id, record('/ws', { [id]: text }))
+    await store.saving
+    assert.equal(calls, expected)
+    assert.deepEqual(JSON.parse(await readFile(statePath, 'utf8')), JSON.parse(JSON.stringify(store.serialize())))
+  }
+  const { baselines } = JSON.parse(await readFile(statePath, 'utf8'))
+  assert.deepEqual(Object.keys(baselines), ['a', 'b', 'c'])
+  assert.deepEqual(Object.values(baselines).map(({ entries }, i) => entries['abc'[i]][1]), [3, 3, 5])
+})
+
+for (const code of ['EACCES', 'EEXIST']) test(`temporary write failure ${code} is reported once without retrying`, async () => {
+  const errors = [], attempts = [], removed = []
+  const io = {
+    async writeFile(path) { attempts.push(path); throw Object.assign(new Error(code), { code }) },
+    async unlink(path) { removed.push(path) }, async mkdir() {},
+  }
+  const store = new WorkspaceBaselineStore(io, { onError: error => errors.push(error.code) })
+  store.statePath = 'fixture-only'
+  store.set('m', record('/ws', { a: 'x' }))
+  await store.close()
+  assert.equal(attempts.length, 1)
+  if (code === 'EEXIST') assert.deepEqual(removed, [], 'preserve the other writer’s file')
+  assert.deepEqual(errors, [code])
+})

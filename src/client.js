@@ -22,47 +22,10 @@ import {
 } from './client/guards.js'
 import { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY } from './client/panel-menu.js'
 import { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD } from './client/panel-pins.js'
+import { mountSidebarEntryDock } from './client/sidebar-entry.js'
+import { mountSidebarMarkers } from './client/sidebar-markers.js'
 import {
-  DOCK_COUNT_VAR,
-  DOCK_MENU_KIND,
-  DOCK_MENU_LABEL_CLASS,
-  DOCK_MENU_PIN_ATTR,
-  DOCK_MENU_ROW_ATTR,
-  DOCK_MENU_STYLES,
-  DOCK_STATE_ATTR,
-  DOCKED_VALUE,
-  DOCK_HOST_ATTR,
-  FOOTER_SLOT,
-  MENU_VALUE,
-  STATUS_COUNT_VAR,
-  STATUS_DOCK_ATTR,
-  UPDATE_ACTIVE_ATTR,
-  UPDATE_ICON_ATTR,
-  desktopUpdateCopy,
-  desktopUpdateFaceOf,
-  dockButtonOf,
-  dockLabelOf,
-  dockRowAlignment,
-  dockVisible,
-  footerOccupantOf,
-  mountSidebarEntryDock,
-  setUpdatePresentationActive,
-  settingsStatusButtons,
-} from './client/sidebar-entry.js'
-import {
-  WORKSPACE_MENU_ICON_KEY,
-  WORKSPACE_CURRENT_ICON_KEY,
-  WorkspaceSwitcherIcon,
-  createWorkspaceSwitcher,
-  workspaceOrder,
-  nextWorkspaceId,
-  reconcileWorkspaceView,
-  recentSessionForWorkspace,
-  recentUngroupedSession,
-  navigationTarget,
-  rowVisibleForView,
-  searchResultOwner,
-  wheelDirection,
+  WORKSPACE_MENU_ICON_KEY, WORKSPACE_CURRENT_ICON_KEY, WorkspaceSwitcherIcon, createWorkspaceSwitcher,
 } from './client/workspace-switcher.js'
 import { mountStylesheet } from './client/stylesheet.js'
 import {
@@ -113,6 +76,7 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
+export { mountSidebarMarkers, MARKS, AGENT_ATTR, MARKER_ATTR, sidebarMarks } from './client/sidebar-markers.js'
 export {
   WORKSPACE_MENU_KIND,
   WORKSPACE_MENU_ID,
@@ -159,7 +123,7 @@ export {
   mountSidebarEntryDock,
   setUpdatePresentationActive,
   settingsStatusButtons,
-}
+} from './client/sidebar-entry.js'
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
 export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
@@ -357,7 +321,9 @@ export async function apply(ctx) {
         activityBarEnabled = undefined
         unmountBar()
         if (enabled && typeof document !== 'undefined' && document.head) {
-          for (const mount of [mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement]) {
+          // Markers first: the bar's selectors are attribute-based, and the
+          // titles guard reads the same anchors.
+          for (const mount of [mountSidebarMarkers, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement]) {
             barDisposers.push(mount())
           }
           const style = document.createElement('style')

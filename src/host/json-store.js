@@ -117,9 +117,14 @@ export class JsonStore {
       const data = this.serializeText()
       const path = this.statePath
       const tmp = temporaryPath(path)
-      await this.io.mkdir(dirname(path), { recursive: true })
       try {
-        await this.io.writeFile(tmp, data, createOnly)
+        // Most captures share an existing directory. Retry only a missing
+        // parent on create, never a failed rename or an exclusive collision.
+        try { await this.io.writeFile(tmp, data, createOnly) } catch (error) {
+          if (error?.code !== 'ENOENT') throw error
+          await this.io.mkdir(dirname(path), { recursive: true })
+          await this.io.writeFile(tmp, data, createOnly)
+        }
         await this.io.rename(tmp, path)
       } catch (error) {
         if (error?.code !== 'EEXIST') {

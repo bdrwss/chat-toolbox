@@ -209,6 +209,64 @@ test('a recent recall never replays events before the last closed turn', () => {
   assert.equal(computeRecallPlan(events, 5).boundarySeq, 2)
 })
 
+function replaceWithGetter(events, index, getter) {
+  Object.defineProperty(events, index, { configurable: true, get: getter, set: () => {} })
+}
+function suffixLog(tail = []) {
+  return makeLog([{ type: 'turn/start', data: { turn: 1 } }, userEvent('t', 'target'), ...tail])
+}
+function appendTo(events, event) {
+  event.seq = events.length
+  events.push(event)
+  return event
+}
+
+test('appended tool/assistant events refresh flags; earlier tail is not rescanned', () => {
+  const events = suffixLog([
+    { type: 'tool/call', data: {} },
+    { type: 'assistant/message', data: {} },
+  ])
+  let reads = 0
+  const tool = events[2], assistant = events[3]
+  replaceWithGetter(events, 2, () => { reads += 1; return tool })
+  replaceWithGetter(events, 3, () => { reads += 1; return assistant })
+  let plan = computeRecallPlan(events, 1)
+  assert.equal(plan.hadToolCalls, true)
+  assert.equal(plan.hadAssistantOutput, true)
+  assert.equal(reads, 2)
+  appendTo(events, { type: 'tool/result', data: {} })
+  plan = computeRecallPlan(events, 1)
+  assert.equal(plan.hadToolCalls, true)
+  assert.equal(reads, 2) // append rescans only the new tail
+  appendTo(events, userEvent('late', 'late'))
+  plan = computeRecallPlan(events, 1)
+  assert.equal(plan.removedMessageCount, 2)
+  assert.equal(reads, 2) // unchanged request returns the cached object
+})
+
+test('truncating the log rebuilds suffix counts', () => {
+  const events = suffixLog([userEvent('u2', 'two'), userEvent('u3', 'three'), userEvent('u4', 'four')])
+  assert.equal(computeRecallPlan(events, 1).removedMessageCount, 4)
+  events.length = 3
+  const plan = computeRecallPlan(events, 1)
+  assert.equal(plan.removedMessageCount, 2)
+  assert.equal(plan.text, 'target')
+})
+
+test('a throwing suffix getter never pollutes the cache', () => {
+  for (const prime of [false, true]) {
+    const events = suffixLog([{ type: 'tool/call', data: {} }])
+    if (prime) computeRecallPlan(events, 1) // cache exists before the append throws
+    const late = appendTo(events, userEvent('late', 'late'))
+    replaceWithGetter(events, 3, () => { throw new Error('boom') })
+    assert.throws(() => computeRecallPlan(events, 1), /boom/)
+    replaceWithGetter(events, 3, () => late)
+    const plan = computeRecallPlan(events, 1)
+    assert.equal(plan.hadToolCalls, true)
+    assert.equal(plan.removedMessageCount, 2)
+  }
+})
+
 test('helper extractors locate latest recall target, message by id, title, model, preset, and attachments', () => {
   const events = makeLog([
     { type: 'agent-preset/selected', data: { agentPreset: 'cordis' } },

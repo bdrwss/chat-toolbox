@@ -267,6 +267,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
   const { signal } = lifetime
   let toastSeq = 0
   let undoWatcherCleanup = null
+  let appliedUndo = null
   const listeners = new Set()
 
   let state = {
@@ -291,6 +292,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
   }
 
   const clearUndoWatcher = () => {
+    appliedUndo = null
     if (undoWatcherCleanup !== null) {
       const cleanup = undoWatcherCleanup
       undoWatcherCleanup = null
@@ -459,6 +461,7 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
         originalSessionId: value.originalSessionId,
         newSessionId,
         restorePinned: Boolean(value.wasPinned),
+        ...(value.requiresFileUndo === true && { requiresFileUndo: true }),
       }
       setState({ pendingUndo: undoRecord, toast: null })
       watchReplacementForNewInput(newSessionId, value.boundarySeq ?? null)
@@ -520,9 +523,14 @@ export function createRecallController({ remote, sessions, workspaces, uiWorkspa
     const current = () => !signal.aborted && state.pendingUndo === pendingUndo
     setState({ undoing: true })
     try {
-      const response = await remote.undoRecall({ ...pendingUndo })
-      if (!current()) return false
-      if (!response?.ok) return showFailure(mapRecallErrorKey(response?.error), true)
+      // A successful Host call consumes the file data. If opening the session
+      // fails afterwards, retry navigation alone for this exact undo offer.
+      if (appliedUndo !== pendingUndo) {
+        const response = await remote.undoRecall({ ...pendingUndo })
+        if (!current()) return false
+        if (!response?.ok) return showFailure(mapRecallErrorKey(response?.error), true)
+        appliedUndo = pendingUndo
+      }
       const id = pendingUndo.originalSessionId
       const [listed, visible] = await Promise.all([
         waitForSessionInList(sessions, id, { signal }),

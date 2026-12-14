@@ -877,7 +877,7 @@ test('DOCK_MENU_STYLES hides the pin glyph until the row is hovered', () => {
 
 test('SIDEBAR_ACTIVITY_BAR_STYLES pins the footer lane above the avatar with icon-only occupants', () => {
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*calc\(52px \+ var\(--dsh-mr-status-count, 0\) \* 40px\);[^}]*width:\s*40px;/s)
+  assert.match(css, /\[data-ctb-sb-footlane\]\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*calc\(52px \+ var\(--dsh-mr-status-count, 0\) \* 40px\);[^}]*width:\s*40px;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state='menu'\]\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\s*\{\s*display:\s*flex;\s*flex-direction:\s*row;\s*flex-wrap:\s*nowrap;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
@@ -887,7 +887,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES pins the footer lane above the avatar with ico
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] > \.dshRemoteSidebarEntry,[\s\S]*?\.dshRemoteSidebarEntry\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*margin:\s*0;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\] button > span:not\(:first-child\),[\s\S]*?\.dshRemoteSidebarLabel,[\s\S]*?\.dshRemoteExitLink\s*\{\s*display:\s*none;/s)
   assert.match(css, /inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
-  assert.match(css, /\[data-sidebar-collapsed='true'\][^{}]* > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
+  assert.match(css, /\[data-sidebar-collapsed='true'\][^{}]* > div\[data-ctb-sb-railfoot\]\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
     'the collapsed settings footer restores a vertical flex stack')
 })
 

@@ -13,7 +13,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog, DIALOG_STYLES, Modal } from '../client/dialog.js'
-import { Details, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SkeletonLines, Spinner, Switch } from '../client/settings-ui.js'
+import { Details, iconButton, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SkeletonLines, Switch } from '../client/settings-ui.js'
 import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
 import { hasNamedRows, remoteValueOf, useRemoteKey } from '../client/utils.js'
 import {
@@ -33,6 +33,7 @@ import {
   validateDraft,
 } from './draft.js'
 import { CopyButton } from '../client/copy-button.js'
+import { localeColumns } from '../client/locale-columns.js'
 
 const POLL_MS = 3000
 
@@ -48,287 +49,146 @@ export function McpSectionIcon({ size = 16 }) {
     h('path', { d: 'M11 4.75h1.4M11 11.25h1.4', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }))
 }
 
-export const mcpSettingsZh = {
-  mcpTitle: 'MCP 服务',
-  mcpSubtitle: '管理 MCP 服务器的连接、启停与工具命名空间',
-  mcpAbout: '功能说明',
-  mcpDescription: '这里管理当前 profile 的 MCP 服务器：每个服务器的连接状态、启用与停用、连接测试与重启，以及它提供的工具命名空间（mcp__名称__工具）。写入会保存到 profile 的 cordis.patch.yml 的 mcp-manager 行；插件自己注册的服务器只读，继承来的服务器可以停用或恢复继承值，但不能删除。修改一个已连接的服务器会重建它，工具在重新连接完成前短暂不可用。',
-  mcpAdd: '添加服务',
-  mcpRefresh: '刷新',
-  mcpRefreshing: '刷新中…',
-  mcpSearch: '搜索名称、命令或地址',
-  mcpNoMatch: '没有匹配的 MCP 服务。',
-  mcpClearSearch: '清空',
-  mcpExportJson: '复制 JSON',
-  mcpCopied: '已复制',
-  mcpCopyFailed: '复制失败，请手动选择文本后按 Ctrl+C。',
-  mcpImported: '已从 JSON 添加 {count} 个服务。',
-  mcpImportPartial: '已保存 {count} 个服务；其余没有保存。',
-  mcpTabForm: '表单',
-  mcpTabJson: 'JSON',
-  mcpJsonHint: '粘贴常见的 mcpServers 配置，可以一次添加多个服务；保存前会逐项检查。',
-  mcpJsonEditHint: '这个服务只接受一项配置。改完后切回「表单」检查，再保存。',
-  mcpImportRun: '导入并添加',
-  mcpImporting: '导入中…',
-  mcpJsonApply: '应用到表单',
-  mcpImportReady: '配置有效，可以添加 {count} 个服务。',
-  mcpImportJsonSyntax: 'JSON 格式有误：{detail}',
-  mcpImportShape: '没有找到服务列表。请粘贴包含 mcpServers 的 JSON，或单个「名称: 配置」对象。',
-  mcpImportNoEntries: '服务列表是空的；请先添加至少一项。',
-  mcpImportEntryShape: '这一项不是有效的服务配置对象。',
-  mcpImportUnsupportedTransport: '不支持的传输方式「{transport}」；目前只支持 stdio 和 HTTP（streamable-http）。',
-  mcpImportArgsShape: 'args 必须是由字符串、数字或布尔值组成的数组，例如 ["-y", "包名"]。',
-  mcpImportPairsShape: '{field} 必须是“名称: 值”的 JSON 对象。',
-  mcpImportPairValue: '{field} 的值只能是字符串、数字或布尔值。',
-  mcpImportSingleOnly: '编辑时只能放一个服务；添加多个服务请用「添加服务」的 JSON 标签页。',
-  mcpImportEmpty: '先粘贴要导入的 JSON。',
-  mcpLoading: '正在读取 MCP 服务…',
-  mcpEmpty: '还没有 MCP 服务。添加一个 stdio 或 HTTP 服务器后，它的工具会以 mcp__名称__工具 的形式出现。',
-  mcpUnavailableManager: '当前 DSH 没有可用的 MCP 管理器（@deepseek-ai/dsh-mcp-manager），服务状态与测试/重启不可用。',
-  mcpUnavailableEditor: '当前 DSH 不提供配置编辑器，MCP 设置只读。',
-  mcpUnavailableEntry: '没有找到 MCP 管理器的配置行（mcp-manager）。',
-  mcpSave: '保存',
-  mcpSaving: '保存中…',
-  mcpCancel: '取消',
-  mcpEdit: '编辑',
-  mcpDelete: '删除',
-  mcpDeleteConfirm: '确认删除',
-  mcpRestore: '恢复继承',
-  mcpRestoreConfirm: '确认恢复',
-  mcpProbe: '测试连接',
-  mcpProbing: '测试中…',
-  mcpRestart: '重启',
-  mcpRestarting: '重启中…',
-  mcpSaved: '已保存；该服务会重建，工具在重新连接后可用。',
-  mcpRemoved: '已删除。',
-  mcpRestored: '已恢复为继承配置。',
-  mcpSaveFailed: '保存失败',
-  mcpDeleteFailed: '删除失败',
-  mcpProbeFailed: '测试失败',
-  mcpRestartFailed: '重启失败',
-  mcpLoadFailed: '读取 MCP 服务失败',
-  mcpBadgeUser: '用户添加',
-  mcpBadgeInherited: '继承',
-  mcpBadgeOverridden: '已覆盖',
-  mcpBadgeRegistered: '插件注册',
-  mcpBadgeRetained: '清理未完成',
-  mcpRegisteredHint: '由插件注册，设置中不可编辑；可以测试连接或重启。',
-  mcpRetainedHint: '该条目已被移除，但连接没有完全关闭；重启 DSH 后清理。',
-  mcpTools: '工具命名空间',
-  mcpStatusConnected: '已连接 · {count} 个工具',
-  mcpStatusConnecting: '连接中…',
-  mcpStatusReconnecting: '重连中 · 第 {attempt}/{max} 次',
-  mcpStatusWaiting: '等待凭据',
-  mcpStatusDisabled: '已停用',
-  mcpStatusFailed: '失败 · {reason}',
-  mcpStatusClosed: '已关闭',
-  mcpStatusUnknown: '未知（管理器未启用）',
-  mcpReasonGaveUp: '重连次数用尽',
-  mcpReasonReconnectDisabled: '连接丢失且未开启重连',
-  mcpReasonUnclosed: '连接未完全关闭',
-  mcpReasonLoad: '加载失败',
-  mcpReasonCleanup: '清理未完成',
-  mcpReasonOther: '未知原因',
-  mcpLastError: '最近错误：{message}',
-  mcpNewTitle: '添加 MCP 服务',
-  mcpEditTitle: '编辑 {name}',
-  mcpFieldName: '名称',
-  mcpFieldNameHint: '字母、数字、下划线和连字符，1–32 个字符；同时是工具命名空间 mcp__名称__工具 的一部分。',
-  mcpFieldNameAuto: '留空时自动使用「{name}」。',
-  mcpFieldTransport: '传输方式',
-  mcpTransportStdio: 'stdio（本地进程）',
-  mcpTransportHttp: 'HTTP（远程服务）',
-  mcpFieldCommand: '命令',
-  mcpFieldArgs: '参数',
-  mcpFieldArgsHint: '每行一个参数。',
-  mcpFieldEnv: '环境变量',
-  mcpFieldEnvHint: '每行一个 KEY=VALUE。',
-  mcpFieldCwd: '工作目录',
-  mcpFieldUrl: '服务地址',
-  mcpFieldHeaders: '请求头',
-  mcpFieldHeadersHint: '每行一个 Header: value。',
-  mcpFieldEnabled: '启用',
-  mcpFieldEnabledHint: '关闭后保留条目，但不再连接，也不再提供工具。',
-  mcpAdvanced: '高级',
-  mcpFieldStartupTimeout: '启动超时（毫秒）',
-  mcpFieldToolTimeout: '工具调用超时（毫秒）',
-  mcpFieldCloseTimeout: '关闭超时（毫秒）',
-  mcpFieldReconnect: '断线重连',
-  mcpFieldReconnectInitial: '首次重连延迟（毫秒）',
-  mcpFieldReconnectMax: '最大重连延迟（毫秒）',
-  mcpFieldReconnectAttempts: '最多重连次数',
-  mcpExpressionHint: '字段以 !!js 开头时保存为表达式（例如 !!js process.env.MCP_TOKEN），否则保存为字面值。',
-  mcpSecretsHint: 'env 与 headers 的值会明文保存在 profile 配置里；优先使用 ${credential:参考名} 模板。',
-  mcpProbeOk: '连接成功 · {count} 个工具 · {ms} ms',
-  mcpProbeOkServer: '连接成功 · {server} {version} · {count} 个工具 · {ms} ms',
-  mcpProbeFail: '测试失败（{stage}）· {message} · {ms} ms',
-  mcpProbeStageConnect: '连接',
-  mcpProbeStageList: '列工具',
-  mcpProbeTruncated: '工具列表已截断',
-  mcpProbeCleanup: '关闭未确认或清理失败：{message}',
-  mcpProbeUnconfirmed: '关闭未确认',
-  mcpSummary: '{total} 个服务 · {connected} 已连接 · {disabled} 已停用',
-  mcpDocument: '保存位置：{path}',
-  mcpErrorNameRequired: '请输入名称',
-  mcpErrorNamePattern: '名称只能包含字母、数字、下划线和连字符（1–32 个字符）',
-  mcpErrorNameTaken: '已有同名服务',
-  mcpErrorCommandRequired: 'stdio 服务需要命令',
-  mcpErrorCommandLooksLikeUrl: '这里要填本地启动命令，不是网址。请切换到 HTTP，并把网址填到「服务地址」。',
-  mcpUseHttp: '改用 HTTP',
-  mcpErrorUrlRequired: 'HTTP 服务需要地址',
-  mcpErrorUrlScheme: '地址必须以 http:// 或 https:// 开头',
-  mcpErrorTimer: '请输入 1–2147483647 之间的整数',
-  mcpErrorArgsInvalid: '参数必须是文本行',
-  mcpErrorPairs: '有格式不正确的行，请按“每行一个”填写',
-  mcpErrorFieldInvalid: '请检查标红的字段',
-  mcpDeleteTitle: '删除服务「{name}」？',
-  mcpDeleteMessage: '删除后它会断开连接，工具不再可用。此操作无法撤销。',
-  mcpRestoreTitle: '恢复「{name}」的继承配置？',
-  mcpRestoreMessage: '你在本机对它的修改会被丢弃，恢复为继承来的配置。',
-  mcpCloseDialog: '关闭弹窗',
-  mcpCloseToast: '关闭提示',
-}
-
-export const mcpSettingsEn = {
-  mcpTitle: 'MCP servers',
-  mcpSubtitle: 'Manage MCP servers, their connections, and tool namespaces',
-  mcpAbout: 'About these settings',
-  mcpDescription: 'This page manages the MCP servers of the current profile: connection state, enable/disable, connection test and restart, and the tool namespace each server provides (mcp__name__tool). Writes are saved to the mcp-manager row of the profile cordis.patch.yml. Servers registered by a plugin are read-only; inherited servers can be disabled or restored to their inherited entry but not deleted. Changing a connected server rebuilds it, so its tools are briefly unavailable until it reconnects.',
-  mcpAdd: 'Add server',
-  mcpRefresh: 'Refresh',
-  mcpRefreshing: 'Refreshing…',
-  mcpSearch: 'Search by name, command, or URL',
-  mcpNoMatch: 'No matching MCP servers.',
-  mcpClearSearch: 'Clear',
-  mcpExportJson: 'Copy JSON',
-  mcpCopied: 'Copied',
-  mcpCopyFailed: 'Copy failed; select the text and press Ctrl+C.',
-  mcpImported: 'Added {count} server(s) from JSON.',
-  mcpImportPartial: 'Saved {count} server(s); the rest were not saved.',
-  mcpTabForm: 'Form',
-  mcpTabJson: 'JSON',
-  mcpJsonHint: 'Paste a common mcpServers document to add several servers at once; every entry is checked before saving.',
-  mcpJsonEditHint: 'Exactly one server entry is accepted here. Apply it to the form to review, then save.',
-  mcpImportRun: 'Import and add',
-  mcpImporting: 'Importing…',
-  mcpJsonApply: 'Apply to form',
-  mcpImportReady: 'Valid configuration: {count} server(s) can be added.',
-  mcpImportJsonSyntax: 'Invalid JSON: {detail}',
-  mcpImportShape: 'No server map found. Paste a document containing mcpServers, or a single name → entry object.',
-  mcpImportNoEntries: 'The server map is empty; add at least one entry.',
-  mcpImportEntryShape: 'This entry is not a server configuration object.',
-  mcpImportUnsupportedTransport: 'Unsupported transport “{transport}”; only stdio and HTTP (streamable-http) are supported.',
-  mcpImportArgsShape: 'args must be an array of strings, numbers, or booleans, for example ["-y", "package"].',
-  mcpImportPairsShape: '{field} must be a JSON object of name: value pairs.',
-  mcpImportPairValue: '{field} values may only be strings, numbers, or booleans.',
-  mcpImportSingleOnly: 'Editing accepts one server only; use Add server → JSON to import several.',
-  mcpImportEmpty: 'Paste the JSON to import first.',
-  mcpLoading: 'Loading MCP servers…',
-  mcpEmpty: 'No MCP servers yet. Add a stdio or HTTP server and its tools appear as mcp__name__tool.',
-  mcpUnavailableManager: 'This DSH build has no MCP manager (@deepseek-ai/dsh-mcp-manager); status, test, and restart are unavailable.',
-  mcpUnavailableEditor: 'This DSH build provides no configuration editor, so MCP settings are read-only.',
-  mcpUnavailableEntry: 'No mcp-manager configuration row was found.',
-  mcpSave: 'Save',
-  mcpSaving: 'Saving…',
-  mcpCancel: 'Cancel',
-  mcpEdit: 'Edit',
-  mcpDelete: 'Delete',
-  mcpDeleteConfirm: 'Confirm delete',
-  mcpRestore: 'Restore inherited',
-  mcpRestoreConfirm: 'Confirm restore',
-  mcpProbe: 'Test connection',
-  mcpProbing: 'Testing…',
-  mcpRestart: 'Restart',
-  mcpRestarting: 'Restarting…',
-  mcpSaved: 'Saved; the server is rebuilt and its tools return once it reconnects.',
-  mcpRemoved: 'Deleted.',
-  mcpRestored: 'Restored to the inherited configuration.',
-  mcpSaveFailed: 'Save failed',
-  mcpDeleteFailed: 'Delete failed',
-  mcpProbeFailed: 'Test failed',
-  mcpRestartFailed: 'Restart failed',
-  mcpLoadFailed: 'Could not read the MCP servers',
-  mcpBadgeUser: 'Added here',
-  mcpBadgeInherited: 'Inherited',
-  mcpBadgeOverridden: 'Overridden',
-  mcpBadgeRegistered: 'Plugin-registered',
-  mcpBadgeRetained: 'Cleanup pending',
-  mcpRegisteredHint: 'Registered by a plugin and not editable here; you can test or restart it.',
-  mcpRetainedHint: 'This entry was removed but its connection did not close; restart DSH to clean it up.',
-  mcpTools: 'Tool namespace',
-  mcpStatusConnected: 'Connected · {count} tools',
-  mcpStatusConnecting: 'Connecting…',
-  mcpStatusReconnecting: 'Reconnecting · attempt {attempt}/{max}',
-  mcpStatusWaiting: 'Waiting for credentials',
-  mcpStatusDisabled: 'Disabled',
-  mcpStatusFailed: 'Failed · {reason}',
-  mcpStatusClosed: 'Closed',
-  mcpStatusUnknown: 'Unknown (manager unavailable)',
-  mcpReasonGaveUp: 'reconnect budget exhausted',
-  mcpReasonReconnectDisabled: 'connection lost with reconnect off',
-  mcpReasonUnclosed: 'connection did not close',
-  mcpReasonLoad: 'load failed',
-  mcpReasonCleanup: 'cleanup incomplete',
-  mcpReasonOther: 'unknown reason',
-  mcpLastError: 'Last error: {message}',
-  mcpNewTitle: 'Add an MCP server',
-  mcpEditTitle: 'Edit {name}',
-  mcpFieldName: 'Name',
-  mcpFieldNameHint: 'Letters, digits, underscores, and hyphens, 1–32 characters; also part of the tool namespace mcp__name__tool.',
-  mcpFieldNameAuto: 'Leave blank to use “{name}”.',
-  mcpFieldTransport: 'Transport',
-  mcpTransportStdio: 'stdio (local process)',
-  mcpTransportHttp: 'HTTP (remote service)',
-  mcpFieldCommand: 'Command',
-  mcpFieldArgs: 'Arguments',
-  mcpFieldArgsHint: 'One argument per line.',
-  mcpFieldEnv: 'Environment',
-  mcpFieldEnvHint: 'One KEY=VALUE per line.',
-  mcpFieldCwd: 'Working directory',
-  mcpFieldUrl: 'Endpoint URL',
-  mcpFieldHeaders: 'Headers',
-  mcpFieldHeadersHint: 'One Header: value per line.',
-  mcpFieldEnabled: 'Enabled',
-  mcpFieldEnabledHint: 'Off keeps the entry but stops connecting and withdraws its tools.',
-  mcpAdvanced: 'Advanced',
-  mcpFieldStartupTimeout: 'Startup timeout (ms)',
-  mcpFieldToolTimeout: 'Tool call timeout (ms)',
-  mcpFieldCloseTimeout: 'Close timeout (ms)',
-  mcpFieldReconnect: 'Reconnect',
-  mcpFieldReconnectInitial: 'First retry delay (ms)',
-  mcpFieldReconnectMax: 'Maximum retry delay (ms)',
-  mcpFieldReconnectAttempts: 'Maximum attempts',
-  mcpExpressionHint: 'A value starting with !!js is saved as an expression (for example !!js process.env.MCP_TOKEN); anything else is a literal.',
-  mcpSecretsHint: 'env and header values are stored in the profile in plain text; prefer ${credential:name} templates.',
-  mcpProbeOk: 'Connected · {count} tools · {ms} ms',
-  mcpProbeOkServer: 'Connected · {server} {version} · {count} tools · {ms} ms',
-  mcpProbeFail: 'Test failed ({stage}) · {message} · {ms} ms',
-  mcpProbeStageConnect: 'connect',
-  mcpProbeStageList: 'list tools',
-  mcpProbeTruncated: 'The tool list was truncated',
-  mcpProbeCleanup: 'Closure unconfirmed or cleanup failed: {message}',
-  mcpProbeUnconfirmed: 'Closure was not confirmed',
-  mcpSummary: '{total} servers · {connected} connected · {disabled} disabled',
-  mcpDocument: 'Saved to: {path}',
-  mcpErrorNameRequired: 'Enter a name',
-  mcpErrorNamePattern: 'Use letters, digits, underscores, and hyphens only (1–32 characters)',
-  mcpErrorNameTaken: 'A server with this name already exists',
-  mcpErrorCommandRequired: 'A stdio server needs a command',
-  mcpErrorCommandLooksLikeUrl: 'This field starts a local process, not a URL. Switch to HTTP and paste the URL into Endpoint URL.',
-  mcpUseHttp: 'Use HTTP instead',
-  mcpErrorUrlRequired: 'An HTTP server needs a URL',
-  mcpErrorUrlScheme: 'The URL must start with http:// or https://',
-  mcpErrorTimer: 'Enter an integer from 1 to 2147483647',
-  mcpErrorArgsInvalid: 'Arguments must be text lines',
-  mcpErrorPairs: 'Some lines are malformed; use one entry per line',
-  mcpErrorFieldInvalid: 'Check the highlighted fields',
-  mcpDeleteTitle: 'Delete the server “{name}”?',
-  mcpDeleteMessage: 'It disconnects and its tools stop being available. This cannot be undone.',
-  mcpRestoreTitle: 'Restore the inherited entry for “{name}”?',
-  mcpRestoreMessage: 'Your local changes to it are discarded and the inherited entry comes back.',
-  mcpCloseDialog: 'Close dialog',
-  mcpCloseToast: 'Dismiss notification',
-}
+export const [mcpSettingsZh, mcpSettingsEn] = localeColumns({
+  mcpTitle: ['MCP 服务', 'MCP servers'],
+  mcpSubtitle: ['管理 MCP 服务器的连接、启停与工具命名空间', 'Manage MCP servers, their connections, and tool namespaces'],
+  mcpAbout: ['功能说明', 'About these settings'],
+  mcpDescription: ['这里管理当前 profile 的 MCP 服务器：每个服务器的连接状态、启用与停用、连接测试与重启，以及它提供的工具命名空间（mcp__名称__工具）。写入会保存到 profile 的 cordis.patch.yml 的 mcp-manager 行；插件自己注册的服务器只读，继承来的服务器可以停用或恢复继承值，但不能删除。修改一个已连接的服务器会重建它，工具在重新连接完成前短暂不可用。', 'This page manages the MCP servers of the current profile: connection state, enable/disable, connection test and restart, and the tool namespace each server provides (mcp__name__tool). Writes are saved to the mcp-manager row of the profile cordis.patch.yml. Servers registered by a plugin are read-only; inherited servers can be disabled or restored to their inherited entry but not deleted. Changing a connected server rebuilds it, so its tools are briefly unavailable until it reconnects.'],
+  mcpAdd: ['添加服务', 'Add server'],
+  mcpRefresh: ['刷新', 'Refresh'],
+  mcpRefreshing: ['刷新中…', 'Refreshing…'],
+  mcpSearch: ['搜索名称、命令或地址', 'Search by name, command, or URL'],
+  mcpNoMatch: ['没有匹配的 MCP 服务。', 'No matching MCP servers.'],
+  mcpClearSearch: ['清空', 'Clear'],
+  mcpExportJson: ['复制 JSON', 'Copy JSON'],
+  mcpCopied: ['已复制', 'Copied'],
+  mcpCopyFailed: ['复制失败，请手动选择文本后按 Ctrl+C。', 'Copy failed; select the text and press Ctrl+C.'],
+  mcpImported: ['已从 JSON 添加 {count} 个服务。', 'Added {count} server(s) from JSON.'],
+  mcpImportPartial: ['已保存 {count} 个服务；其余没有保存。', 'Saved {count} server(s); the rest were not saved.'],
+  mcpTabForm: ['表单', 'Form'],
+  mcpTabJson: ['JSON', 'JSON'],
+  mcpJsonHint: ['粘贴常见的 mcpServers 配置，可以一次添加多个服务；保存前会逐项检查。', 'Paste a common mcpServers document to add several servers at once; every entry is checked before saving.'],
+  mcpJsonEditHint: ['这个服务只接受一项配置。改完后切回「表单」检查，再保存。', 'Exactly one server entry is accepted here. Apply it to the form to review, then save.'],
+  mcpImportRun: ['导入并添加', 'Import and add'],
+  mcpImporting: ['导入中…', 'Importing…'],
+  mcpJsonApply: ['应用到表单', 'Apply to form'],
+  mcpImportReady: ['配置有效，可以添加 {count} 个服务。', 'Valid configuration: {count} server(s) can be added.'],
+  mcpImportJsonSyntax: ['JSON 格式有误：{detail}', 'Invalid JSON: {detail}'],
+  mcpImportShape: ['没有找到服务列表。请粘贴包含 mcpServers 的 JSON，或单个「名称: 配置」对象。', 'No server map found. Paste a document containing mcpServers, or a single name → entry object.'],
+  mcpImportNoEntries: ['服务列表是空的；请先添加至少一项。', 'The server map is empty; add at least one entry.'],
+  mcpImportEntryShape: ['这一项不是有效的服务配置对象。', 'This entry is not a server configuration object.'],
+  mcpImportUnsupportedTransport: ['不支持的传输方式「{transport}」；目前只支持 stdio 和 HTTP（streamable-http）。', 'Unsupported transport “{transport}”; only stdio and HTTP (streamable-http) are supported.'],
+  mcpImportArgsShape: ['args 必须是由字符串、数字或布尔值组成的数组，例如 ["-y", "包名"]。', 'args must be an array of strings, numbers, or booleans, for example ["-y", "package"].'],
+  mcpImportPairsShape: ['{field} 必须是“名称: 值”的 JSON 对象。', '{field} must be a JSON object of name: value pairs.'],
+  mcpImportPairValue: ['{field} 的值只能是字符串、数字或布尔值。', '{field} values may only be strings, numbers, or booleans.'],
+  mcpImportSingleOnly: ['编辑时只能放一个服务；添加多个服务请用「添加服务」的 JSON 标签页。', 'Editing accepts one server only; use Add server → JSON to import several.'],
+  mcpImportEmpty: ['先粘贴要导入的 JSON。', 'Paste the JSON to import first.'],
+  mcpLoading: ['正在读取 MCP 服务…', 'Loading MCP servers…'],
+  mcpEmpty: ['还没有 MCP 服务。添加一个 stdio 或 HTTP 服务器后，它的工具会以 mcp__名称__工具 的形式出现。', 'No MCP servers yet. Add a stdio or HTTP server and its tools appear as mcp__name__tool.'],
+  mcpUnavailableManager: ['当前 DSH 没有可用的 MCP 管理器（@deepseek-ai/dsh-mcp-manager），服务状态与测试/重启不可用。', 'This DSH build has no MCP manager (@deepseek-ai/dsh-mcp-manager); status, test, and restart are unavailable.'],
+  mcpUnavailableEditor: ['当前 DSH 不提供配置编辑器，MCP 设置只读。', 'This DSH build provides no configuration editor, so MCP settings are read-only.'],
+  mcpUnavailableEntry: ['没有找到 MCP 管理器的配置行（mcp-manager）。', 'No mcp-manager configuration row was found.'],
+  mcpSave: ['保存', 'Save'],
+  mcpSaving: ['保存中…', 'Saving…'],
+  mcpCancel: ['取消', 'Cancel'],
+  mcpEdit: ['编辑', 'Edit'],
+  mcpDelete: ['删除', 'Delete'],
+  mcpDeleteConfirm: ['确认删除', 'Confirm delete'],
+  mcpRestore: ['恢复继承', 'Restore inherited'],
+  mcpRestoreConfirm: ['确认恢复', 'Confirm restore'],
+  mcpProbe: ['测试连接', 'Test connection'],
+  mcpProbing: ['测试中…', 'Testing…'],
+  mcpRestart: ['重启', 'Restart'],
+  mcpRestarting: ['重启中…', 'Restarting…'],
+  mcpSaved: ['已保存；该服务会重建，工具在重新连接后可用。', 'Saved; the server is rebuilt and its tools return once it reconnects.'],
+  mcpRemoved: ['已删除。', 'Deleted.'],
+  mcpRestored: ['已恢复为继承配置。', 'Restored to the inherited configuration.'],
+  mcpSaveFailed: ['保存失败', 'Save failed'],
+  mcpDeleteFailed: ['删除失败', 'Delete failed'],
+  mcpProbeFailed: ['测试失败', 'Test failed'],
+  mcpRestartFailed: ['重启失败', 'Restart failed'],
+  mcpLoadFailed: ['读取 MCP 服务失败', 'Could not read the MCP servers'],
+  mcpBadgeUser: ['用户添加', 'Added here'],
+  mcpBadgeInherited: ['继承', 'Inherited'],
+  mcpBadgeOverridden: ['已覆盖', 'Overridden'],
+  mcpBadgeRegistered: ['插件注册', 'Plugin-registered'],
+  mcpBadgeRetained: ['清理未完成', 'Cleanup pending'],
+  mcpRegisteredHint: ['由插件注册，设置中不可编辑；可以测试连接或重启。', 'Registered by a plugin and not editable here; you can test or restart it.'],
+  mcpRetainedHint: ['该条目已被移除，但连接没有完全关闭；重启 DSH 后清理。', 'This entry was removed but its connection did not close; restart DSH to clean it up.'],
+  mcpTools: ['工具命名空间', 'Tool namespace'],
+  mcpStatusConnected: ['已连接 · {count} 个工具', 'Connected · {count} tools'],
+  mcpStatusConnecting: ['连接中…', 'Connecting…'],
+  mcpStatusReconnecting: ['重连中 · 第 {attempt}/{max} 次', 'Reconnecting · attempt {attempt}/{max}'],
+  mcpStatusWaiting: ['等待凭据', 'Waiting for credentials'],
+  mcpStatusDisabled: ['已停用', 'Disabled'],
+  mcpStatusFailed: ['失败 · {reason}', 'Failed · {reason}'],
+  mcpStatusClosed: ['已关闭', 'Closed'],
+  mcpStatusUnknown: ['未知（管理器未启用）', 'Unknown (manager unavailable)'],
+  mcpReasonGaveUp: ['重连次数用尽', 'reconnect budget exhausted'],
+  mcpReasonReconnectDisabled: ['连接丢失且未开启重连', 'connection lost with reconnect off'],
+  mcpReasonUnclosed: ['连接未完全关闭', 'connection did not close'],
+  mcpReasonLoad: ['加载失败', 'load failed'],
+  mcpReasonCleanup: ['清理未完成', 'cleanup incomplete'],
+  mcpReasonOther: ['未知原因', 'unknown reason'],
+  mcpLastError: ['最近错误：{message}', 'Last error: {message}'],
+  mcpNewTitle: ['添加 MCP 服务', 'Add an MCP server'],
+  mcpEditTitle: ['编辑 {name}', 'Edit {name}'],
+  mcpFieldName: ['名称', 'Name'],
+  mcpFieldNameHint: ['字母、数字、下划线和连字符，1–32 个字符；同时是工具命名空间 mcp__名称__工具 的一部分。', 'Letters, digits, underscores, and hyphens, 1–32 characters; also part of the tool namespace mcp__name__tool.'],
+  mcpFieldNameAuto: ['留空时自动使用「{name}」。', 'Leave blank to use “{name}”.'],
+  mcpFieldTransport: ['传输方式', 'Transport'],
+  mcpTransportStdio: ['stdio（本地进程）', 'stdio (local process)'],
+  mcpTransportHttp: ['HTTP（远程服务）', 'HTTP (remote service)'],
+  mcpFieldCommand: ['命令', 'Command'],
+  mcpFieldArgs: ['参数', 'Arguments'],
+  mcpFieldArgsHint: ['每行一个参数。', 'One argument per line.'],
+  mcpFieldEnv: ['环境变量', 'Environment'],
+  mcpFieldEnvHint: ['每行一个 KEY=VALUE。', 'One KEY=VALUE per line.'],
+  mcpFieldCwd: ['工作目录', 'Working directory'],
+  mcpFieldUrl: ['服务地址', 'Endpoint URL'],
+  mcpFieldHeaders: ['请求头', 'Headers'],
+  mcpFieldHeadersHint: ['每行一个 Header: value。', 'One Header: value per line.'],
+  mcpFieldEnabled: ['启用', 'Enabled'],
+  mcpFieldEnabledHint: ['关闭后保留条目，但不再连接，也不再提供工具。', 'Off keeps the entry but stops connecting and withdraws its tools.'],
+  mcpAdvanced: ['高级', 'Advanced'],
+  mcpFieldStartupTimeout: ['启动超时（毫秒）', 'Startup timeout (ms)'],
+  mcpFieldToolTimeout: ['工具调用超时（毫秒）', 'Tool call timeout (ms)'],
+  mcpFieldCloseTimeout: ['关闭超时（毫秒）', 'Close timeout (ms)'],
+  mcpFieldReconnect: ['断线重连', 'Reconnect'],
+  mcpFieldReconnectInitial: ['首次重连延迟（毫秒）', 'First retry delay (ms)'],
+  mcpFieldReconnectMax: ['最大重连延迟（毫秒）', 'Maximum retry delay (ms)'],
+  mcpFieldReconnectAttempts: ['最多重连次数', 'Maximum attempts'],
+  mcpExpressionHint: ['字段以 !!js 开头时保存为表达式（例如 !!js process.env.MCP_TOKEN），否则保存为字面值。', 'A value starting with !!js is saved as an expression (for example !!js process.env.MCP_TOKEN); anything else is a literal.'],
+  mcpSecretsHint: ['env 与 headers 的值会明文保存在 profile 配置里；优先使用 ${credential:参考名} 模板。', 'env and header values are stored in the profile in plain text; prefer ${credential:name} templates.'],
+  mcpProbeOk: ['连接成功 · {count} 个工具 · {ms} ms', 'Connected · {count} tools · {ms} ms'],
+  mcpProbeOkServer: ['连接成功 · {server} {version} · {count} 个工具 · {ms} ms', 'Connected · {server} {version} · {count} tools · {ms} ms'],
+  mcpProbeFail: ['测试失败（{stage}）· {message} · {ms} ms', 'Test failed ({stage}) · {message} · {ms} ms'],
+  mcpProbeStageConnect: ['连接', 'connect'],
+  mcpProbeStageList: ['列工具', 'list tools'],
+  mcpProbeTruncated: ['工具列表已截断', 'The tool list was truncated'],
+  mcpProbeCleanup: ['关闭未确认或清理失败：{message}', 'Closure unconfirmed or cleanup failed: {message}'],
+  mcpProbeUnconfirmed: ['关闭未确认', 'Closure was not confirmed'],
+  mcpSummary: ['{total} 个服务 · {connected} 已连接 · {disabled} 已停用', '{total} servers · {connected} connected · {disabled} disabled'],
+  mcpDocument: ['保存位置：{path}', 'Saved to: {path}'],
+  mcpErrorNameRequired: ['请输入名称', 'Enter a name'],
+  mcpErrorNamePattern: ['名称只能包含字母、数字、下划线和连字符（1–32 个字符）', 'Use letters, digits, underscores, and hyphens only (1–32 characters)'],
+  mcpErrorNameTaken: ['已有同名服务', 'A server with this name already exists'],
+  mcpErrorCommandRequired: ['stdio 服务需要命令', 'A stdio server needs a command'],
+  mcpErrorCommandLooksLikeUrl: ['这里要填本地启动命令，不是网址。请切换到 HTTP，并把网址填到「服务地址」。', 'This field starts a local process, not a URL. Switch to HTTP and paste the URL into Endpoint URL.'],
+  mcpUseHttp: ['改用 HTTP', 'Use HTTP instead'],
+  mcpErrorUrlRequired: ['HTTP 服务需要地址', 'An HTTP server needs a URL'],
+  mcpErrorUrlScheme: ['地址必须以 http:// 或 https:// 开头', 'The URL must start with http:// or https://'],
+  mcpErrorTimer: ['请输入 1–2147483647 之间的整数', 'Enter an integer from 1 to 2147483647'],
+  mcpErrorArgsInvalid: ['参数必须是文本行', 'Arguments must be text lines'],
+  mcpErrorPairs: ['有格式不正确的行，请按“每行一个”填写', 'Some lines are malformed; use one entry per line'],
+  mcpErrorFieldInvalid: ['请检查标红的字段', 'Check the highlighted fields'],
+  mcpDeleteTitle: ['删除服务「{name}」？', 'Delete the server “{name}”?'],
+  mcpDeleteMessage: ['删除后它会断开连接，工具不再可用。此操作无法撤销。', 'It disconnects and its tools stop being available. This cannot be undone.'],
+  mcpRestoreTitle: ['恢复「{name}」的继承配置？', 'Restore the inherited entry for “{name}”?'],
+  mcpRestoreMessage: ['你在本机对它的修改会被丢弃，恢复为继承来的配置。', 'Your local changes to it are discarded and the inherited entry comes back.'],
+  mcpCloseDialog: ['关闭弹窗', 'Close dialog'],
+  mcpCloseToast: ['关闭提示', 'Dismiss notification'],
+})
 
 // ---------------------------------------------------------------------------
 // Draft <-> editor text
@@ -527,6 +387,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
   const [confirm, setConfirm] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [query, setQuery] = useState('')
+  const searchRef = useRef(null)
   // The hub owns one toast list for all tabs; a page mounted on its own keeps its own.
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
@@ -703,23 +564,22 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
     unavailableKey === undefined ? null : h(Notice, { kind: 'warn' }, t(unavailableKey)),
     h('div', { className: 'dsh-mcp-toolbar' },
       servers.length === 0 ? null : h('input', {
-        className: 'dsh-ct-hub-search dsh-mcp-search',
+        ref: searchRef, className: 'dsh-ct-hub-search dsh-mcp-search',
         type: 'search',
         value: query,
         placeholder: t('mcpSearch'),
         'aria-label': t('mcpSearch'),
         onChange: event => setQuery(event.target.value),
       }),
-      h('button', {
-        type: 'button',
-        className: 'dsh-mr-btn dsh-mr-btn-primary',
-        disabled: !writable,
+      iconButton('add', t('mcpAdd'), {
         onClick: () => { setEditorRequest({ mode: 'add' }) },
-      }, t('mcpAdd')),
-      h('button', {
-        type: 'button', className: 'dsh-mr-btn', disabled: refreshing,
+        disabled: !writable,
+        className: 'dsh-mr-btn dsh-mr-btn-primary',
+      }),
+      iconButton(refreshing ? 'busy' : 'refresh', refreshing ? t('mcpRefreshing') : t('mcpRefresh'), {
+        disabled: refreshing,
         onClick: () => { void refreshAll() },
-      }, refreshing ? h(React.Fragment, null, h(Spinner), t('mcpRefreshing')) : t('mcpRefresh')),
+      }),
       exported !== undefined
         ? h(CopyButton, {
           text: exported,
@@ -729,7 +589,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
           onError: () => { push('error', t('mcpCopyFailed')) },
         })
         : null,
-      overview?.documentPath === undefined ? null : h('span', { className: 'dsh-mcp-document' }, t('mcpDocument', { path: overview.documentPath }))),
+      overview?.documentPath === undefined ? null : h('span', { className: 'dsh-mcp-document', title: overview.documentPath }, t('mcpDocument', { path: overview.documentPath }))),
     overview === undefined
       ? (loadError === undefined
         ? h(React.Fragment, null,
@@ -741,19 +601,11 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       : servers.length === 0
         ? h('div', { className: 'dsh-mcp-empty' },
           h('p', null, t('mcpEmpty')),
-          writable
-            ? h('button', {
-              type: 'button', className: 'dsh-mr-btn',
-              onClick: () => { setEditorRequest({ mode: 'add' }) },
-            }, t('mcpAdd'))
-            : null)
+          writable ? iconButton('add', t('mcpAdd'), { onClick: () => setEditorRequest({ mode: 'add' }) }) : null)
         : visibleServers.length === 0
           ? h('div', { className: 'dsh-mcp-empty' },
             h('p', null, t('mcpNoMatch')),
-            h('button', {
-              type: 'button', className: 'dsh-mr-btn',
-              onClick: () => { setQuery('') },
-            }, t('mcpClearSearch')))
+            iconButton('clear', t('mcpClearSearch'), { onClick: () => { setQuery(''); searchRef.current?.focus() } }))
           : h('ul', { className: 'dsh-mcp-list' }, visibleServers.map(server => h(ServerCard, {
             key: server.name,
             t,
@@ -908,20 +760,19 @@ function ServerCard({
     view.source === 'retained' ? h('p', { className: 'dsh-mcp-hint' }, t('mcpRetainedHint')) : null,
     probe === undefined ? null : h(ProbeResult, { t, result: probe }),
     h('div', { className: 'dsh-mcp-actions' },
-      h('button', {
-        type: 'button', className: 'dsh-mr-btn', disabled: working || probe?.pending === true,
+      iconButton(probe?.pending === true ? 'busy' : 'probe', probe?.pending === true ? t('mcpProbing') : t('mcpProbe'), {
+        disabled: working || probe?.pending === true,
         onClick: onProbe,
-      }, probe?.pending === true ? t('mcpProbing') : t('mcpProbe')),
-      h('button', { type: 'button', className: 'dsh-mr-btn', disabled: working, onClick: onRestart },
-        busy === 'restart' ? t('mcpRestarting') : t('mcpRestart')),
-      canEdit ? h('button', { type: 'button', className: 'dsh-mr-btn', disabled: working, onClick: onEdit }, t('mcpEdit')) : null,
+      }),
+      iconButton(busy === 'restart' ? 'busy' : 'restart', busy === 'restart' ? t('mcpRestarting') : t('mcpRestart'), {
+        disabled: working,
+        onClick: onRestart,
+      }),
       canEdit
-        ? h('button', {
-          type: 'button',
-          className: 'dsh-mr-btn',
-          disabled: working,
-          onClick: onRemove,
-        }, t(removeKey))
+        ? iconButton('edit', t('mcpEdit'), { disabled: working, onClick: onEdit })
+        : null,
+      canEdit
+        ? iconButton(isInherited ? 'reset' : 'remove', t(removeKey), { disabled: working, onClick: onRemove })
         : null))
 }
 
@@ -1283,11 +1134,11 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
 
 export const MCP_STYLES = `
 .dsh-mcp-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:760px;height:100%;min-height:0;box-sizing:border-box;color:var(--dsw-alias-label-primary);container-type:inline-size}
-.dsh-mcp-page-embedded{max-width:none;height:auto;min-height:unset;container-type:normal}
+.dsh-mcp-page-embedded{max-width:none;height:auto;min-height:unset}
 .dsh-mcp-page-embedded .dsh-mcp-list{flex:none;overflow:visible}
 .dsh-mcp-embedded-summary{margin:0;flex:none}
-.dsh-mcp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none}
-.dsh-mcp-search{flex:1 1 220px;max-width:340px}
+.dsh-mcp-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
+.dsh-mcp-search{flex:1 1 150px}
 .dsh-mcp-view-switch{flex:none}
 .dsh-mcp-url-hint{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 35%,var(--dsw-alias-border-l2));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 8%,transparent);color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 78%,var(--dsw-alias-label-primary,#111827));font-size:12px;line-height:18px}
 .dsh-mcp-url-hint p{margin:0}
@@ -1295,17 +1146,15 @@ export const MCP_STYLES = `
 .dsh-mcp-textarea.dsh-mcp-json-text{min-height:320px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:18px}
 .dsh-mcp-import-issues{display:flex;flex-direction:column;gap:2px}
 .dsh-mcp-import-issues p{margin:0;overflow-wrap:anywhere}
-/* Inside the hub the whole tab scrolls, so the toolbar stays in reach. */
-.dsh-mcp-page-embedded .dsh-mcp-toolbar{position:sticky;top:0;z-index:2;margin:-8px 0;padding:8px 0;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 88%,transparent);backdrop-filter:blur(10px)}
-.dsh-mcp-document{margin-left:auto;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;overflow-wrap:anywhere}
-.dsh-mcp-list{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.dsh-mcp-empty{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:0;padding:18px 16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;flex:none}
-.dsh-mcp-empty p{margin:0}
+.dsh-mcp-document{min-width:0;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dsh-mcp-list{display:grid;align-content:start;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;padding:0;list-style:none;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.dsh-mcp-empty{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;flex:none}
+.dsh-mcp-empty p{margin:0;overflow-wrap:anywhere}
 .dsh-mcp-page>.dsh-mr-notice{flex:none}
-.dsh-mcp-card{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:12px 16px}
+.dsh-mcp-card{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:16px 16px 10px}
 .dsh-mcp-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .dsh-mcp-card-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.dsh-mcp-name{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:20px;font-weight:600}
+.dsh-mcp-name{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:20px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
 .dsh-mcp-badge{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:18px}
 .dsh-mcp-transport{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;text-transform:uppercase;letter-spacing:.04em}
 .dsh-mcp-status{display:flex;align-items:center;gap:6px;margin:6px 0 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
@@ -1316,11 +1165,12 @@ export const MCP_STYLES = `
 .dsh-mcp-card-waiting-credentials .dsh-mcp-dot{background:var(--dsw-alias-state-warn-primary,#d97706)}
 .dsh-mcp-card-connecting .dsh-mcp-dot,.dsh-mcp-card-reconnecting .dsh-mcp-dot,.dsh-mcp-card-waiting-credentials .dsh-mcp-dot{animation:dsh-ct-pulse 1.4s ease-in-out infinite}
 @keyframes dsh-ct-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.8)}}
-.dsh-mcp-meta{margin:4px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dsh-mcp-meta{margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dsh-mcp-hint{margin:6px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
 .dsh-mcp-error-detail{margin:4px 0 0;color:var(--dsw-alias-state-error-primary,#dc2626);font-size:12px;line-height:18px;overflow-wrap:anywhere}
-.dsh-mcp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:.5px solid var(--dsw-alias-border-l2)}
-.dsh-mcp-actions .dsh-mr-btn{height:28px;padding:0 10px;font-size:12px}
+.dsh-mcp-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:auto;padding-top:16px;position:relative}
+.dsh-mcp-actions::before{content:'';position:absolute;top:9px;left:0;right:0;border-top:1px solid var(--dsw-alias-border-l2)}
+.dsh-mcp-actions button:nth-child(2){margin-inline-end:auto}
 .dsh-mcp-probe{margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:18px}
 .dsh-mcp-probe p{margin:0}
 .dsh-mcp-probe-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
@@ -1341,9 +1191,11 @@ export const MCP_STYLES = `
 .dsh-mcp-inline{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
 .dsh-mcp-inline .dsh-mcp-hint{margin:0}
 .dsh-ct-dialog-body .dsh-mcp-editor{padding:0;border:0;border-radius:0;background:transparent}
-@container (max-width:520px){
+@container (max-width:300px){.dsh-mcp-search{flex-basis:100%}}
+@container (max-width:630px){
+  .dsh-mcp-list{grid-template-columns:minmax(0,1fr)}
   .dsh-mcp-grid{grid-template-columns:1fr}
-  .dsh-mcp-document{margin-left:0;width:100%}
+  .dsh-mcp-document{margin-inline-start:0;width:100%}
 }
 @media(prefers-reduced-motion:reduce){
   .dsh-mcp-input,.dsh-mcp-textarea{transition:none}

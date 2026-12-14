@@ -120,21 +120,19 @@ export function parseReference(reference) {
   return { kind: reference.appearance === 'folder' ? 'folder' : 'file', path }
 }
 
-function historyContent(event) {
-  if (event === null || typeof event !== 'object') return undefined
-  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return undefined
-  if (event.type === 'user/message' && event.data?.source?.kind === 'user') return event.data.content
-  if (event.type === 'assistant/message') return event.data?.message?.content
-  return undefined
-}
-
 /** Human prompts and assistant prose, excluding compaction replacements. */
 function historyText(event, maxUnits) {
-  const content = historyContent(event)
+  if (event === null || typeof event !== 'object') return ''
+  const human = event.type === 'user/message'
+  if (!human && event.type !== 'assistant/message') return ''
+  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return ''
+  if (human && event.data?.source?.kind !== 'user') return ''
+  const content = human ? event.data.content : event.data?.message?.content
   if (!Array.isArray(content)) return ''
 
   let text = ''
-  for (const block of content) {
+  for (let i = 0; i < content.length; i++) {
+    const block = content[i]
     if (block?.type !== 'text' || typeof block.text !== 'string') continue
     const part = block.text.trim()
     if (part === '') continue
@@ -144,17 +142,6 @@ function historyText(event, maxUnits) {
     if (text.length >= maxUnits) break
   }
   return text
-}
-
-/** Counting a skipped turn does not need to build or join its display text. */
-function historyReadable(event) {
-  const content = historyContent(event)
-  if (!Array.isArray(content)) return false
-  for (const block of content) {
-    if (block?.type !== 'text' || typeof block.text !== 'string') continue
-    if (block.text.trim() !== '') return true
-  }
-  return false
 }
 
 /**
@@ -167,8 +154,10 @@ export function planHistory(events, limits = {}) {
   return selectHistory(events, limits, Infinity)
 }
 
-// The public planner reports the exact count. A referenced transcript only
-// needs evidence of one omitted turn, and the current chat needs no count.
+// DSH session events are append-only. Retain one bounded selection per live
+// log. Never expose its mutable message objects or hold the log open.
+const historyPlans = new WeakMap()
+
 function selectHistory(events, limits, omittedLimit) {
   const maxMessages = Number.isInteger(limits.maxMessages) && limits.maxMessages > 0
     ? limits.maxMessages
@@ -177,21 +166,40 @@ function selectHistory(events, limits, omittedLimit) {
     ? limits.maxBytes
     : CONTEXT_LIMITS.maxHistoryBytes
   const list = Array.isArray(events) ? events : []
+  const length = list.length
+  const tail = list[length - 1]
+  if (tail?.seq !== length - 1 || maxMessages > CONTEXT_LIMITS.maxMessages || maxBytes > CONTEXT_LIMITS.maxHistoryBytes) {
+    return scanHistory(list, maxMessages, maxBytes, omittedLimit)
+  }
+  let entry = historyPlans.get(list)
+  if (!entry || entry.length !== length || entry.tail !== tail || entry.maxMessages !== maxMessages
+    || entry.maxBytes !== maxBytes || entry.omittedLimit !== omittedLimit) {
+    // The count of readable turns is independent of both selection budgets.
+    const prefix = omittedLimit === Infinity && entry?.omittedLimit === Infinity && entry.length <= length
+      && list[entry.length - 1] === entry.tail ? entry : undefined
+    const plan = scanHistory(list, maxMessages, maxBytes, omittedLimit, prefix)
+    entry = { length, tail, maxMessages, maxBytes, omittedLimit, plan }
+    historyPlans.set(list, entry)
+  }
+  const { messages, omitted, bytes } = entry.plan
+  return { messages: messages.map(turn => ({ ...turn })), omitted, bytes }
+}
+
+// The public planner reports the exact count. A referenced transcript only
+// needs evidence of one omitted turn, and the current chat needs no count.
+function scanHistory(list, maxMessages, maxBytes, omittedLimit, prefix) {
   const picked = []
   let bytes = 0
-  let readable = 0
-  let full = false
-  for (let index = list.length - 1; index >= 0; index -= 1) {
-    if (full && readable - picked.length >= omittedLimit) break
-    const event = list[index]
-    if (full) {
-      if (historyReadable(event)) readable += 1
-      continue
-    }
+  // A previous exact count covers all readable turns before the boundary.
+  // Still select across it when the appended turns do not fill the budget.
+  const boundary = prefix?.length ?? 0
+  let readable = prefix ? prefix.plan.messages.length + prefix.plan.omitted : 0
+  let index = list.length
+  while (index > 0 && picked.length < maxMessages) {
+    const event = list[--index]
     const text = historyText(event, maxBytes - bytes)
     if (text === '') continue
-    readable += 1
-
+    if (index >= boundary) readable += 1
     const role = event.type === 'user/message' ? 'user' : 'assistant'
     const size = text.length + 32 > maxBytes - bytes ? Infinity : byteLengthUtf8(text) + 32
     if (bytes + size > maxBytes) {
@@ -200,12 +208,14 @@ function selectHistory(events, limits, omittedLimit) {
         const cut = truncateUtf8(text, maxBytes)
         if (cut !== '') picked.push({ role, text: cut, truncated: true })
       }
-      full = true
-      continue
+      break
     }
     picked.push({ role, text })
     bytes += size
-    full = picked.length === maxMessages
+  }
+  const stopAt = picked.length + omittedLimit
+  while (index > boundary && readable < stopAt) {
+    if (historyText(list[--index], 0) !== '') readable += 1
   }
   return { messages: picked.reverse(), omitted: readable - picked.length, bytes }
 }

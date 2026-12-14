@@ -6,6 +6,7 @@
 
 import { CHAT_BUBBLE_MASK } from '../icons.js'
 import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, STATUS_COUNT_VAR, FOOTER_SLOT, MENU_VALUE, STATUS_DOCK_ATTR, DOCK_HOST_ATTR, UPDATE_ACTIVE_ATTR } from '../sidebar-entry.js'
+import { AGENT_ATTR, MARKER_ATTR, MARKS } from '../sidebar-markers.js'
 
 /* Sidebar shell selectors. The expanded column is the one carrying
    [data-sidebar-scrollport]; the collapsed rail is the same root without it.
@@ -20,19 +21,20 @@ import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, STATUS_COUNT_VAR, FOOTER_SLOT, MENU_VA
    instead, while ds-bot's shared SettingsShell (.bt-settings-row) stays mounted
    in both modes — so never guard on .bt-settings-row, or the activity bar
    disappears upon exiting DS Bot mode. */
-const NOT_DS_BOT_GUARD = `:not(:has(.bt-title-toggle, .bt-leftcol, .bt-foot-account, [data-bt-layout], [data-bt-motion]))`
-const NOT_DS_BOT_HTML = `html${NOT_DS_BOT_GUARD}`
+const NOT_DS_BOT_HTML = `html[${AGENT_ATTR}]`
 const SB_ROOT = `[data-slot='sidebar'] > div`
-const SB_WIDE = `${NOT_DS_BOT_HTML} ${SB_ROOT}:has([data-sidebar-scrollport])`
-const SB_REGION = `${SB_WIDE} > div:has(> [data-sidebar-scrollport])`
+/* The wide column is the root that carries the scroll region. */
+const SB_WIDE = `${NOT_DS_BOT_HTML} ${SB_ROOT}[${MARKS.wide}]`
+const SB_REGION = `${SB_WIDE} > div[${MARKS.region}]`
 const SB_NAV = `${SB_WIDE} [data-sidebar-scrollport] > nav`
 /* The brand row is the one holding both the brand slot and the collapse toggle;
-   anchoring on the brand keeps macOS's window-drag top strip out of it. */
-const SB_LOGO_ROW = `${SB_WIDE} > div:has(> button[data-sidebar-toggle]):has([data-slot='sidebar.brand.name'])`
+   anchoring on the brand keeps macOS's window-drag top strip out of it. The
+   second attribute spends the class-level :has() the old selector carried. */
+const SB_LOGO_ROW = `${SB_WIDE} > div[${MARKS.logo}][${MARKER_ATTR}]`
 const SB_TOGGLE = `${SB_LOGO_ROW} > button[data-sidebar-toggle]`
-const SB_NEW_SESSION = `${SB_WIDE} > div:has(> [data-slot='sidebar.session.action'])`
+const SB_NEW_SESSION = `${SB_WIDE} > div[${MARKS.sessionAction}]`
 const SB_NEW_SESSION_BUTTON = `${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child`
-const SB_SETTINGS = `${SB_WIDE} > div > div:has(> [data-slot='sidebar.settings'])`
+const SB_SETTINGS = `${SB_WIDE} > div > div[${MARKS.settings}]`
 /* The toggle itself, in either sidebar state: it is the same button either way. */
 const SB_TOGGLE_ANY = `[data-slot='sidebar'] [data-sidebar-toggle]`
 /* Windows' native caption layout deliberately removes the whole sidebar track
@@ -41,26 +43,26 @@ const SB_TOGGLE_ANY = `[data-slot='sidebar'] [data-sidebar-toggle]`
    own handlers, while the centre column gives back the rail's width. Drawer
    mode is excluded because its sidebar is an overlay rather than a rail, and
    DS Bot mode is excluded because DS Bot owns the collapsed frame and sidebar. */
-const SB_RAIL_FRAME = `html[data-windows-titlebar]${NOT_DS_BOT_GUARD} [data-sidebar-collapsed='true']:not([data-sidebar-drawer])`
-const SB_RAIL_COLUMN = `${SB_RAIL_FRAME} > div:has(> [data-slot='sidebar'])`
-const SB_RAIL_CENTER = `${SB_RAIL_FRAME} > div:has(> div [data-slot='main'])`
-const SB_RAIL = `${SB_RAIL_COLUMN} > [data-slot='sidebar'] > div:not(:has([data-sidebar-scrollport]))`
-const SB_RAIL_NEW_SESSION = `${SB_RAIL} > div:has(> [data-slot='sidebar.session.action'])`
+const SB_RAIL_FRAME = `html[data-windows-titlebar][${AGENT_ATTR}] [data-sidebar-collapsed='true']:not([data-sidebar-drawer])`
+const SB_RAIL_COLUMN = `${SB_RAIL_FRAME} > div[${MARKS.railColumn}]`
+const SB_RAIL_CENTER = `${SB_RAIL_FRAME} > div[${MARKS.railCenter}]`
+const SB_RAIL = `${SB_RAIL_COLUMN} > [data-slot='sidebar'] > div[${MARKS.rail}]`
+const SB_RAIL_NEW_SESSION = `${SB_RAIL} > div[${MARKS.railSessionAction}]`
 const SB_RAIL_NEW_SESSION_BUTTON = `${SB_RAIL_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child`
-const SB_RAIL_LOGO_ROW = `${SB_RAIL} > div:has(> button[data-sidebar-toggle])`
+const SB_RAIL_LOGO_ROW = `${SB_RAIL} > div[${MARKS.railLogo}]`
 const SB_RAIL_TOGGLE = `${SB_RAIL_LOGO_ROW} > button[data-sidebar-toggle]`
-const SB_RAIL_REGION = `${SB_RAIL} > div:has(> div > nav)`
+const SB_RAIL_REGION = `${SB_RAIL} > div[${MARKS.railRegion}]`
 const SB_RAIL_NAV = `${SB_RAIL_REGION} > div > nav`
-const SB_RAIL_FOOT = `${SB_RAIL} > div:has(> div > [data-slot='sidebar.settings'])`
-const SB_RAIL_SETTINGS = `${SB_RAIL_FOOT} > div:has(> [data-slot='sidebar.settings'])`
+const SB_RAIL_FOOT = `${SB_RAIL} > div[${MARKS.railFoot}]`
+const SB_RAIL_SETTINGS = `${SB_RAIL_FOOT} > div[${MARKS.railSettings}]`
 /* DS Bot's "Back to DS Bot" footer action, guarded to the expanded sidebar or the collapsed rail. */
 const SB_RETURN = `:is(${SB_WIDE}, ${SB_RAIL}) button.bt-return`
 const ACTIVITY_NAV_SELECTOR = `${SB_NAV}, ${SB_RAIL_NAV}`
 /* Sidebar footer dock: the footer lane (sidebar.footer.action occupants) and
    its per-occupant wrapper, in the expanded column and on the Windows rail. */
-const SB_FOOT_LANE = `${SB_WIDE} > div > div:has(> [data-slot='${FOOTER_SLOT}'])`
+const SB_FOOT_LANE = `${SB_WIDE} > div > div[${MARKS.footerLane}]`
 const SB_FOOT_OCC = `${SB_FOOT_LANE} > [data-slot='${FOOTER_SLOT}']`
-const SB_FOOT_RAIL_LANE = `${SB_RAIL_FOOT} > div:has(> [data-slot='${FOOTER_SLOT}'])`
+const SB_FOOT_RAIL_LANE = `${SB_RAIL_FOOT} > div[${MARKS.railFooterLane}]`
 const SB_FOOT_RAIL_OCC = `${SB_FOOT_RAIL_LANE} > [data-slot='${FOOTER_SLOT}']`
 /* The collapsed rail is the same 46px activity-bar band as the expanded
    column, not a wider 56px strip: one width and one icon centre in both
@@ -99,7 +101,7 @@ export const SIDEBAR_SNAP_ATTR = 'data-mr-sidebar-snap'
 /* The same compact contract also applies to non-Windows collapsed rails.
    These selectors intentionally set visual metrics only: the existing rail
    width, padding and anchor geometry stay owned by the rules above. */
-const SB_COMPACT_ROOT = `${NOT_DS_BOT_HTML} [data-sidebar-collapsed='true']:not([data-sidebar-drawer]) [data-slot='sidebar'] > div:not(:has([data-sidebar-scrollport]))`
+const SB_COMPACT_ROOT = `${NOT_DS_BOT_HTML} [data-sidebar-collapsed='true']:not([data-sidebar-drawer]) [data-slot='sidebar'] > div[${MARKS.compact}]`
 const SB_COMPACT_NAV = `${SB_COMPACT_ROOT} nav`
 const SB_COMPACT_SETTINGS = `${SB_COMPACT_ROOT} [data-slot='sidebar.settings']`
 const SB_COMPACT_FOOT = `${SB_COMPACT_ROOT} [data-slot='${FOOTER_SLOT}']`
@@ -143,7 +145,7 @@ ${SB_COMPACT_SETTINGS} button[aria-disabled]`
 const STATUS_SOURCE = `${SB_SETTINGS} button[${STATUS_DOCK_ATTR}],
 ${SB_RAIL_SETTINGS} button[${STATUS_DOCK_ATTR}],
 ${SB_COMPACT_SETTINGS} button[${STATUS_DOCK_ATTR}]`
-const SB_SNAP_BASE = `html[${SIDEBAR_SNAP_ATTR}]${NOT_DS_BOT_GUARD}:not([data-platform='darwin'])`
+const SB_SNAP_BASE = `html[${SIDEBAR_SNAP_ATTR}][${AGENT_ATTR}]:not([data-platform='darwin'])`
 const SB_SNAP_FRAME = `${SB_SNAP_BASE} [data-animating]:not([data-sidebar-drawer])`
 const SB_SNAP_SHELL = `${SB_SNAP_FRAME} [data-slot='sidebar'] > div`
 
@@ -195,8 +197,7 @@ ${NOT_DS_BOT_HTML} [data-side][data-mr-session-tip] {
    DS Bot mode replaces the activity bar with its own team view and puts its
    sidebar switch (.bt-title-toggle) at the caption's left edge, so there the
    host's own offset must stand: skip the pin whenever DS Bot mode is active. */
-html[data-windows-titlebar]${NOT_DS_BOT_GUARD},
-html[data-windows-titlebar]${NOT_DS_BOT_GUARD}:has([data-sidebar-collapsed='true']) {
+html[data-windows-titlebar][${AGENT_ATTR}] {
   --dsh-windows-menu-start: 6px !important;
 }
 
@@ -276,7 +277,7 @@ ${SB_REGION} > span[aria-hidden='true'] {
    into the icon column and the workspace list keeps the full height. Its own
    size/scroll-state containment must go too, or it becomes the navigation's
    containing block in the region's place. */
-${NOT_DS_BOT_HTML} [data-slot='sidebar'] > div [data-sidebar-scrollport]:has([data-slot='sidebar.workspaces']) {
+${NOT_DS_BOT_HTML} [data-slot='sidebar'] > div [data-sidebar-scrollport][${MARKS.scrollport}] {
   grid-template-rows: 8px 0 2px minmax(0, 1fr);
   align-content: stretch;
   container-type: normal;
@@ -348,8 +349,8 @@ ${SB_NAV} button > span:not(:first-child) {
   display: none;
 }
 
-${SB_NAV} > div:has(button[aria-current='page'])::before,
-${SB_RAIL_NAV} > div:has(button[aria-current='page'])::before {
+${SB_NAV} > div[${MARKS.current}]::before,
+${SB_RAIL_NAV} > div[${MARKS.current}]::before {
   content: '';
   position: absolute;
   inset-block: 9px;
@@ -432,7 +433,7 @@ ${ACCOUNT_LAUNCHER_ROOTS} {
    sidebar flow below the full-height workspace region, i.e. off screen. Pin them
    into the column just above the account button, and push the additive session
    actions (import) up one slot to make room. */
-${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settings'])) {
+${SB_WIDE} > div > div[${MARKS.returnLane}][${MARKER_ATTR}] {
   position: absolute;
   z-index: 2;
   inset-block-end: ${aboveDock(52)};
@@ -447,7 +448,7 @@ ${SB_WIDE} > div > div:has(button.bt-return):not(:has([data-slot='sidebar.settin
   padding: 0;
 }
 
-${SB_WIDE}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
+${SB_WIDE}[${MARKS.hasReturn}] > div[${MARKS.sessionAction}] {
   inset-block-end: ${aboveDock(92)};
 }
 
@@ -562,7 +563,7 @@ ${SB_RETURN} > .bt-mark {
   height: 18px !important;
 }
 
-${NOT_DS_BOT_HTML} [data-slot='sidebar'] [data-sidebar-scrollport] > div:has(> [data-slot='sidebar.workspaces']) {
+${NOT_DS_BOT_HTML} [data-slot='sidebar'] [data-sidebar-scrollport] > div[${MARKS.workspaces}] {
   height: 100%;
   min-height: 0;
 }
@@ -677,7 +678,7 @@ ${SB_RAIL_NEW_SESSION} {
   margin: 0 0 ${aboveDock(52)};
 }
 
-${SB_RAIL}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action']) {
+${SB_RAIL}[${MARKS.hasReturn}] > div[${MARKS.railSessionAction}] {
   margin-bottom: ${aboveDock(92)};
 }
 

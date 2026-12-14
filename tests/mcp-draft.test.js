@@ -347,6 +347,57 @@ test('JSON import converts mixed scalars once and reports unrecognized transport
   assert.equal(servers[2].errors[0].code, 'mcpImportUnsupportedTransport')
 })
 
+test('parseServerJson keeps the raw transport and URL for an unsupported type and rejects alias impostors', () => {
+  const unsupported = parseServerJson(JSON.stringify({ mcpServers: {
+    sse: { type: 'sse', url: 'https://example.invalid/sse', headers: { Authorization: 'token' } },
+  } }))
+  const entry = unsupported.servers[0]
+  assert.equal(entry.draft.transport, 'sse')
+  assert.equal(entry.draft.url, 'https://example.invalid/sse')
+  assert.deepEqual(entry.draft.headers, { Authorization: 'token' })
+  assert.deepEqual(entry.errors.map(issue => issue.code), ['mcpImportUnsupportedTransport'])
+
+  // A non-string alias must not be coerced into a known transport name.
+  const impostor = parseServerJson(JSON.stringify({ mcpServers: {
+    bad: { transport: ['http'], url: 'https://example.invalid/mcp' },
+  } }))
+  assert.deepEqual(impostor.servers[0].errors.map(issue => issue.code), ['mcpImportUnsupportedTransport'])
+
+  // Import-shape errors keep their order ahead of the shared field errors.
+  const ordered = parseServerJson(JSON.stringify({ mcpServers: { broken: { args: '-y' } } }))
+  assert.deepEqual(ordered.servers[0].errors.map(issue => issue.code), ['mcpImportArgsShape', 'mcpErrorCommandRequired'])
+})
+
+test('parseServerJson survives pathological transports without blocking the good entry', () => {
+  const { servers } = parseServerJson(JSON.stringify({ mcpServers: {
+    badObject: { transport: { toString: null }, url: 'https://bad.invalid/mcp' },
+    badArray: { transport: [{ toString: 0 }], url: 'https://bad.invalid/mcp' },
+    badString: { transport: 'constructor', command: 'x' },
+    good: { command: 'npx', args: ['-y', 'pkg'] },
+  } }))
+  assert.deepEqual(servers.map(entry => entry.errors.map(issue => issue.code)), [
+    ['mcpImportUnsupportedTransport'],
+    ['mcpImportUnsupportedTransport'],
+    ['mcpImportUnsupportedTransport'],
+    [],
+  ])
+  assert.deepEqual(servers.slice(0, 3).map(entry => entry.errors[0].params.transport), ['[object]', '[array]', 'constructor'])
+  assert.deepEqual(servers[3].draft, {
+    transport: 'stdio', enabled: true, command: 'npx', args: ['-y', 'pkg'], env: {}, cwd: '',
+  })
+  assert.ok(!JSON.stringify(servers).includes('toString'), 'object contents must not leak into the report')
+})
+
+test('parseServerJson reports each name problem once with the form codes', () => {
+  const result = parseServerJson(JSON.stringify({ mcpServers: {
+    '': { command: 'x' },
+    'Bad Name': { command: 'y' },
+  } }))
+  const byName = Object.fromEntries(result.servers.map(entry => [entry.name, entry.errors.map(issue => issue.code)]))
+  assert.deepEqual(byName[''], ['mcpErrorNameRequired'])
+  assert.deepEqual(byName['Bad Name'], ['mcpErrorNamePattern'])
+})
+
 test('JSON export uses the common shape and parses back to the same drafts', () => {
   const stdio = normalizeEntry({ command: 'npx', args: ['-y', 'pkg'], env: { TOKEN: 'x' }, enabled: false })
   const http = normalizeEntry({ transport: 'streamable-http', url: 'https://example.invalid/mcp' })
@@ -416,6 +467,32 @@ test('suggestServerName avoids existing names and can keep the edited name free'
   const shortened3 = `${'a'.repeat(30)}-3`
   assert.equal(uniqueServerName('a'.repeat(40), ['a'.repeat(32)]), shortened2)
   assert.equal(uniqueServerName('a'.repeat(40), ['a'.repeat(32), shortened2]), shortened3)
+})
+
+test('__proto__ stays an own key through pairs, JSON import, and export', () => {
+  const pairs = parsePairs('__proto__=proto\na=1')
+  assert.deepEqual(Object.keys(pairs.value), ['__proto__', 'a'])
+  assert.equal(Object.getPrototypeOf(pairs.value), Object.prototype)
+  assert.equal(formatPairs(pairs.value), '__proto__=proto\na=1')
+
+  const imported = parseServerJson(JSON.stringify({ mcpServers: {
+    ['__proto__']: { command: 'npx', args: ['-y'], env: { ['__proto__']: 'proto-env', A: '1' } },
+    remote: { type: 'http', url: 'https://example.invalid/mcp', headers: { ['__proto__']: 'proto-header' } },
+  } }))
+  assert.equal(imported.error, undefined)
+  assert.deepEqual(imported.servers.map(entry => [entry.name, entry.errors]), [['__proto__', []], ['remote', []]])
+  const [stdio, http] = imported.servers.map(entry => entry.draft)
+  assert.deepEqual(stdio.env, { ['__proto__']: 'proto-env', A: '1' })
+  assert.deepEqual(http.headers, { ['__proto__']: 'proto-header' })
+  assert.equal(Object.getPrototypeOf(stdio.env), Object.prototype)
+  assert.equal(Object.getPrototypeOf(http.headers), Object.prototype)
+
+  const text = serverJsonText(imported.servers)
+  const exported = JSON.parse(text)
+  assert.deepEqual(Object.keys(exported.mcpServers), ['__proto__', 'remote'])
+  assert.deepEqual(exported.mcpServers['__proto__'].env, { ['__proto__']: 'proto-env', A: '1' })
+  assert.deepEqual(exported.mcpServers.remote.headers, { ['__proto__']: 'proto-header' })
+  assert.deepEqual(parseServerJson(text).servers.map(entry => entry.draft), [stdio, http])
 })
 
 test('configEqual compares nested entries independent of key order', () => {

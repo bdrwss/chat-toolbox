@@ -41,17 +41,23 @@ const options = {
   platform: 'browser',
   target: 'es2022',
   minify: true,
-  write: false,
+  // DSH serves client modules as UTF-8. Preserve the multilingual text directly.
+  charset: 'utf8',
   external: ['react', 'react-dom', 'zod'],
-  logLevel: 'silent',
-}
-
-/** Wrap the browser bundle in the DSH module-loader factory for this package id. */
-async function writeArtifact(result) {
-  const bundled = result.outputFiles[0].text
-  const artifact = `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}\n${bundled}\nreturn module.exports;}});\n`
-  await writeFile(path.join(root, 'client.js'), artifact, 'utf8')
-  console.log('Built client.js')
+  logLevel: watch ? 'warning' : 'silent',
+  // Both watch and one-shot builds must publish the same loader wrapper.
+  write: false,
+  plugins: [{
+    name: 'publish-client',
+    setup(builder) {
+      // Keep the last good artifact usable while a watch edit has syntax errors.
+      builder.onEnd(({ errors, outputFiles }) => {
+        if (!errors.length) return writeFile(path.join(root, 'client.js'), outputFiles[0].contents)
+      })
+    },
+  }],
+  banner: { js: `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}` },
+  footer: { js: '\nreturn module.exports;}});' },
 }
 
 // Keep the banner importable by the artifact test without rebuilding as a side effect.
@@ -64,6 +70,7 @@ if (isMain) {
     await watcher.watch()
     console.log('watching src/client.js')
   } else {
-    await writeArtifact(await build(options))
+    await build(options)
+    console.log('Built client.js')
   }
 }

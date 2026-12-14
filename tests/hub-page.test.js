@@ -144,6 +144,9 @@ test('the card glyphs render at the size they are given', () => {
     const tree = renderer.create(h(Icon, { size: 20 }))
     assert.equal(tree.toJSON().type, 'svg')
     assert.equal(tree.toJSON().props.width, 20)
+    assert.deepEqual(tree.toJSON().children.map(child => child.type),
+      Icon === ExpertIcon ? ['circle', 'path'] : Icon === PresetIcon ? ['path', 'path'] : ['path'])
+    tree.unmount()
   }
 })
 

@@ -9,17 +9,11 @@
  * are measured before, during and after collapse/expand.
  */
 import assert from 'node:assert/strict'
-import { launchBrowser, openPage, evaluate, loadBrowserModule } from './lib/cdp.mjs'
+import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
-const browser = await launchBrowser()
-let cdp
-try {
-  cdp = await openPage(browser)
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: 1000, height: 900, deviceScaleFactor: 1, mobile: false,
-  })
+await withIsolatedPage(1000, 900, async cdp => {
   await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
-
+  await loadBrowserModule(cdp, 'src/client/sidebar-markers.js', 'SidebarMarkersTest')
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
     const style = document.createElement('style')
@@ -224,6 +218,14 @@ try {
     const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const settle = async (ms = 380) => { await new Promise(r => setTimeout(r, ms)); await waitFrame() }
 
+    // The shipped stylesheet matches on markers, so run the real module's pass
+    // after every structural change instead of hand-writing attributes here.
+    let markers = { previous: new Map(), agentMode: undefined }
+    const applyMarks = () => { markers = globalThis.SidebarMarkersTest.applySidebarMarks(document, markers).state }
+
+    // Mark first, then settle: the button colour transitions, so the first
+    // snapshot must wait for the restyle the markers themselves trigger.
+    applyMarks()
     await settle()
     // The initial fixture starts collapsed. Expand into the host's fading wide phase.
     const root = document.getElementById('root')
@@ -244,6 +246,7 @@ try {
       const scroll = root.querySelector('.scrollArea')
       if (wide) scroll.setAttribute('data-sidebar-scrollport', '')
       else scroll.removeAttribute('data-sidebar-scrollport')
+      applyMarks()
     }
 
     frames.push(snapshot('collapsed'))
@@ -360,7 +363,4 @@ try {
     button: reference['panel-one'],
     snapshots: outcome.frames.map(frame => frame.label),
   }, null, 2))
-} finally {
-  cdp?.close()
-  await browser.close()
-}
+})

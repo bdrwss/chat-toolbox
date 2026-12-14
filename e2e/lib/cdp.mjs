@@ -169,9 +169,26 @@ export async function loadBrowserModule(cdp, entry, globalName) {
   const { build } = await import('esbuild')
   const { outputFiles } = await build({
     entryPoints: [entry], bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
+    // A module outside this checkout (a preserved baseline copy) still resolves
+    // its bare imports from here.
+    nodePaths: [join(process.cwd(), 'node_modules')],
   })
   const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
   if (exceptionDetails) throw new Error(`Failed to load ${entry}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
+}
+
+/** Keep the isolated page alive through setup, assertions and screenshots. */
+export async function withIsolatedPage(width, height, run) {
+  const browser = await launchBrowser()
+  let cdp
+  try {
+    cdp = await openPage(browser)
+    const resize = width => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+    await resize(width)
+    return await run(cdp, resize)
+  } finally {
+    try { cdp?.close() } finally { await browser.close() }
+  }
 }
 
 /** Evaluate a function in the page with JSON-serializable arguments. */

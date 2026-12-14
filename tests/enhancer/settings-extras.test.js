@@ -5,6 +5,7 @@ import TestRenderer from 'react-test-renderer'
 import { ShortcutPreference } from '../../src/enhancer/client/settings/shortcut-controls.js'
 import { ChangelogPanel } from '../../src/enhancer/client/settings/changelog-panel.js'
 import { settingsZh as zh } from '../../src/enhancer/client/locale.js'
+import { textOf } from '../ui-fixtures.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 if (globalThis.document === undefined) {
@@ -33,13 +34,6 @@ afterEach(async () => {
     await act(async () => { try { renderer.unmount() } catch {} })
   }
 })
-
-function textOf(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOf).join('')
-  return textOf(node.children)
-}
 
 function buttonById(root, id) {
   return root.findByProps({ id })
@@ -181,6 +175,13 @@ test('reserved keys and conflicts are not saved; stale and failed writes explain
   assert.equal(conflict.calls.length, 0)
   assert.ok(textOf(renderer.root).includes('Other command'))
   assert.ok(textOf(renderer.root).includes(t('shortcutConflictSave', { commands: 'Other command' })))
+  const catalog = conflict.shortcuts.catalog
+  const listener = globalThis.document.listeners.get('keydown:true')
+  await act(async () => { catalog.set([catalog.getSnapshot()[0], { id: 'other.command', label: 'Renamed' }]) })
+  assert.equal(globalThis.document.listeners.get('keydown:true'), listener)
+  await act(async () => { listener(keyEvent({ code: 'KeyK', ctrlKey: true })) })
+  assert.ok(textOf(renderer.root).includes(t('shortcutConflictSave', { commands: 'Renamed' })))
+  assert.equal(conflict.calls.length, 0)
   await act(async () => { renderer.unmount() })
   mounted.delete(renderer)
 

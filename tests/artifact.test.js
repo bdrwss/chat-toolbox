@@ -60,6 +60,7 @@ test('browser artifact exactly matches an in-memory build of the current sources
     bundle: true,
     format: 'cjs',
     platform: 'browser',
+    charset: 'utf8',
     target: 'es2022',
     minify: true,
     write: false,

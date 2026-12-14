@@ -469,3 +469,145 @@ test('prunes oldest message snapshots and redo entries beyond limits', async () 
   await store.setRedo('b', new Map([['y', null]]))
   assert.deepEqual([...store.redoBySession.keys()], ['b'])
 })
+
+// --- Partial restore: the failed path must survive for a retry -----------------
+
+async function partialFixture(statePath) {
+  const dir = await scratch('partial-')
+  const a = join(dir, 'a.txt'), b = join(dir, 'b.txt')
+  await writeFile(a, 'a0'); await writeFile(b, 'b0')
+  const real = await import('node:fs/promises')
+  const store = new FileSnapshotStore(undefined, statePath ? { statePath } : {})
+  store.setActiveMessage('s', 'm')
+  await store.capture('s', a); await store.capture('s', b)
+  await writeFile(a, 'a1'); await writeFile(b, 'b1')
+  return { store, a, b, real, dir }
+}
+const failOn = (real, method, paths) => ({ ...real, [method](path, ...args) {
+  return paths.includes(path) ? Promise.reject(new Error('busy')) : real[method](path, ...args)
+} })
+
+for (const { name, kind, restart, undo, concurrent } of [
+  { name: 'failed read', kind: 'read' }, { name: 'failed write', kind: 'write' },
+  { name: 'restart retry', kind: 'read', restart: true },
+  { name: 'undo then recall', kind: 'read', undo: true },
+  { name: 'concurrent record', kind: 'read', concurrent: true },
+]) test(`partial restore: ${name}`, async () => {
+  const statePath = restart ? join(await scratch('partial-state-'), 'state.json') : undefined
+  const { store: initial, a, b, real } = await partialFixture(statePath)
+  let store = initial
+  // A write error may occur after truncation. That path still needs Undo.
+  store.io = kind === 'read' ? failOn(real, 'readFile', [b]) : { ...real, async writeFile(path, ...args) {
+    if (path !== b) return real.writeFile(path, ...args)
+    await real.writeFile(path, '')
+    throw new Error('out of space')
+  } }
+  const first = await store.restore(['m'], 'child')
+  assert.deepEqual([first.restored, first.failed.map(e => e.path)], [[a], [b]])
+  assert.deepEqual([...store.byMessage.get('m').files.keys()], [b])
+  assert.deepEqual([...store.peekRedo('child').keys()], kind === 'read' ? [a] : [a, b], 'real partial keeps redo')
+  if (restart) {
+    await store.close()
+    store = new FileSnapshotStore(undefined, { statePath })
+    assert.deepEqual([...store.byMessage.get('m').files.keys()], [b])
+  }
+  if (concurrent) {
+    const fresh = { order: 99, createdAt: 0, files: new Map([[a, Buffer.from('fresh')]]), memoryOnly: new Set() }
+    store.byMessage.set('m', fresh); store.io = real
+    assert.deepEqual(await store.restoreRedo('child'), [])
+    assert.equal(store.byMessage.get('m'), fresh)
+    return
+  }
+  if (undo) {
+    store.io = real
+    assert.deepEqual(await store.restoreRedo('child'), [])
+    assert.deepEqual([...store.byMessage.get('m').files.keys()], [a, b])
+  } else await writeFile(a, 'a2')
+  store.io = real
+  const retry = await store.restore(['m'], 'child2')
+  assert.deepEqual(retry.restored, undo ? [a, b] : [b])
+  assert.equal(await readFile(a, 'utf8'), undo ? 'a0' : 'a2')
+  assert.equal(await readFile(b, 'utf8'), 'b0')
+})
+
+for (const mode of ['unchanged', 'missing', 'truncated', 'unverifiable']) test(`undo after a failed write: ${mode}`, async () => {
+  const statePath = join(await scratch(), 'state.json')
+  const { store, a, b, real } = await partialFixture(statePath)
+  if (mode === 'missing') await unlink(b)
+  let attempted = false
+  store.io = { ...real,
+    async writeFile(path, ...args) {
+      if (path !== b) return real.writeFile(path, ...args)
+      attempted = true
+      if (mode === 'truncated') await writeFile(path, '')
+      throw new Error('write failed')
+    },
+    async readFile(path, ...args) {
+      if (path === b && attempted && mode === 'unverifiable') throw new Error('locked')
+      return real.readFile(path, ...args)
+    },
+  }
+  const { failed, redo } = await store.restore(['m'], 'child')
+  assert.deepEqual(failed.map(item => item.path), [b])
+  await store.close()
+  const untouched = mode === 'unchanged' || mode === 'missing'
+  const reopened = new FileSnapshotStore(undefined, { statePath })
+  if (untouched) await writeFile(b, 'later edit')
+  assert.deepEqual(await reopened.restoreRedo('child'), [])
+  assert.equal(await readFile(a, 'utf8'), 'a1')
+  assert.equal(await readFile(b, 'utf8'), untouched ? 'later edit' : 'b1')
+  assert.equal(redo.has(b), !untouched)
+  assert.equal(reopened.byMessage.get('m').files.get(b).toString(), 'b0')
+})
+
+test('retention cannot evict an active undo while unarchiving a session', async () => {
+  const { store, a } = await partialFixture()
+  store.configure({ maxRedo: 1 })
+  await store.restore(['m'], 'child')
+  const later = new Map([['other', null]])
+  await store.restoreRedo('child', async files => {
+    await store.setRedo('other', later)
+    assert.equal(store.peekRedo('child'), files)
+    assert.equal(store.peekRedo('other'), later)
+  })
+  assert.equal(await readFile(a, 'utf8'), 'a1')
+  assert.equal(store.peekRedo('child'), undefined)
+  assert.equal(store.peekRedo('other'), later)
+})
+
+test('partial retries preserve each message’s own version of a shared file across reloads', async () => {
+  const statePath = join(await scratch(), 'state.json')
+  const { store, b, real } = await partialFixture(statePath)
+  store.setActiveMessage('s', 'newer')
+  await store.capture('s', b)
+  await writeFile(b, 'b2')
+  store.io = failOn(real, 'readFile', [b])
+  await store.restore(['m', 'newer'], 'child')
+  await store.close()
+  const reopened = new FileSnapshotStore(undefined, { statePath })
+  for (const [id, original] of [['newer', 'b1'], ['m', 'b0']]) {
+    assert.deepEqual((await reopened.restore([id])).restored, [b])
+    assert.equal(await readFile(b, 'utf8'), original)
+  }
+})
+
+test('failed extras and resolved absences stay memory-only, unrelated records leave no shell', async () => {
+  const { store, b, real, dir } = await partialFixture()
+  const c = join(dir, 'c.txt'), extra = join(dir, 'extra.txt'), gone = join(dir, 'gone.txt')
+  await writeFile(c, 'c0'); await writeFile(extra, 'e1')
+  store.setActiveMessage('s2', 'n'); await store.capture('s2', c); await writeFile(c, 'c1')
+  store.setActiveMessage('s', 'm'); await store.addOriginal('m', gone, null); await writeFile(gone, 'present')
+  const additions = new Map([[store.byMessage.get('m'), new Map([[extra, Buffer.from('e0')]])]])
+  store.io = failOn(real, 'writeFile', [b, extra, gone])
+  await store.restore(['m', 'n'], 'child', { additions, resolveAbsence: () => Buffer.from('older') })
+  assert.deepEqual([...store.byMessage.keys()], ['m'], 'no empty shell')
+  const kept = store.byMessage.get('m')
+  assert.deepEqual([...kept.files.keys()].sort(), [b, extra, gone].sort())
+  assert.deepEqual([...kept.memoryOnly].sort(), [extra, gone].sort())
+  assert.equal(kept.files.get(gone).toString(), 'older', 'resolved bytes not a delete marker')
+  store.io = real
+  const retry = await store.restore(['m'], 'child2')
+  assert.deepEqual(retry.restored.sort(), [b, extra, gone].sort())
+  assert.equal(await readFile(gone, 'utf8'), 'older')
+  assert.equal(await readFile(extra, 'utf8'), 'e0')
+})

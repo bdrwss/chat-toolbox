@@ -8,38 +8,18 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { sourceFiles } from './source-files.mjs'
 
 const root = process.cwd()
-const SKIP_DIRECTORIES = new Set(['node_modules', '.git', 'dist', 'artifacts', 'graphify-out'])
-const SOURCE_PATTERN = /\.(?:js|mjs|cjs)$/
-
-/**
- * Collect every source file below a directory, skipping build output and VCS
- * state. Sorted for a stable report order.
- */
-function collect(directory) {
-  const found = []
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (SKIP_DIRECTORIES.has(entry.name)) continue
-      found.push(...collect(path.join(directory, entry.name)))
-      continue
-    }
-    if (entry.isFile() && SOURCE_PATTERN.test(entry.name)) found.push(path.join(directory, entry.name))
-  }
-  return found
-}
-
-const files = collect(root).sort()
+const files = [...sourceFiles(root)].sort()
 const failures = []
 for (const file of files) {
   try {
-    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' })
+    execFileSync(process.execPath, ['--check', path.join(root, file)], { stdio: 'pipe' })
   } catch (error) {
-    failures.push({ file: path.relative(root, file), detail: String(error.stderr ?? error.message).trim() })
+    failures.push({ file, detail: String(error.stderr ?? error.message).trim() })
   }
 }
 

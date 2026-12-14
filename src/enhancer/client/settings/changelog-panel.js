@@ -1,12 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { remoteValueOf } from '../../../client/utils.js'
 
 const h = React.createElement
-
-function answerValue(response) {
-  if (response === null || typeof response !== 'object') return undefined
-  if ('ok' in response) return response.ok === true ? response.value : undefined
-  return 'value' in response ? response.value : response
-}
 
 /**
  * Collapsible package release notes. The file is fetched only on first expand
@@ -38,7 +33,7 @@ export function ChangelogPanel({ changelog, t }) {
     try {
       const response = await changelog(abort.signal)
       if (!mounted.current || seq !== request.current) return
-      const value = answerValue(response)
+      const value = remoteValueOf(response)
       if (typeof value?.text !== 'string') throw new Error('changelog unavailable')
       setState({
         status: value.text === '' ? 'empty' : 'ready',
@@ -57,33 +52,6 @@ export function ChangelogPanel({ changelog, t }) {
     if (next) void load()
   }
 
-  const retry = () => {
-    setState(current => ({ ...current, status: 'idle' }))
-    // Bypass the current error state directly; the next request owns the slot.
-    const run = async () => {
-      const seq = ++request.current
-      const abort = new AbortController()
-      controller.current?.abort()
-      controller.current = abort
-      setState(current => ({ ...current, status: 'loading' }))
-      try {
-        const response = await changelog(abort.signal)
-        if (!mounted.current || seq !== request.current) return
-        const value = answerValue(response)
-        if (typeof value?.text !== 'string') throw new Error('changelog unavailable')
-        setState({
-          status: value.text === '' ? 'empty' : 'ready',
-          text: value.text,
-          truncated: value.truncated === true,
-        })
-      } catch (error) {
-        if (!mounted.current || seq !== request.current || error?.name === 'AbortError') return
-        setState(current => ({ ...current, status: 'error' }))
-      }
-    }
-    void run()
-  }
-
   const panelId = 'dsh-pe-changelog-panel'
   return h('section', { className: 'dsh-pe-changelog' },
     h('button', {
@@ -98,7 +66,7 @@ export function ChangelogPanel({ changelog, t }) {
       state.status === 'loading' ? h('p', { className: 'dsh-pe-hint' }, t('changelogLoading')) : null,
       state.status === 'error' ? h('div', { className: 'dsh-pe-changelog-empty' },
         h('p', { className: 'dsh-pe-hint dsh-pe-hint-warn', role: 'alert' }, t('changelogFailed')),
-        h('button', { id: 'dsh-pe-changelog-retry', type: 'button', className: 'dsh-pe-btn', onClick: retry }, t('changelogRetry'))) : null,
+        h('button', { id: 'dsh-pe-changelog-retry', type: 'button', className: 'dsh-pe-btn', onClick: load }, t('changelogRetry'))) : null,
       state.status === 'empty' ? h('p', { className: 'dsh-pe-hint' }, t('changelogEmpty')) : null,
       state.status === 'ready' ? h(React.Fragment, null,
         h('pre', { className: 'dsh-pe-changelog-text' }, state.text),

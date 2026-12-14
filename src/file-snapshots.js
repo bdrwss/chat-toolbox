@@ -27,6 +27,10 @@ export async function readOriginal(path, io = nodeFs) {
   }
 }
 
+function sameContent(a, b) {
+  return a === b || (a !== null && b !== null && Buffer.compare(a, b) === 0)
+}
+
 /** Write `content` back to `path`, or delete `path` when `content` is `null`. */
 export async function restoreContent(path, content, io = nodeFs) {
   if (content === null) {
@@ -92,6 +96,26 @@ function decodeFiles(obj) {
     files.set(path, bytes)
   }
   return files
+}
+
+// Keep each turn's own tool bytes. Workspace-only data must stay in memory,
+// including bytes that replaced a mistaken “did not exist” marker.
+function retryRecord(record, failed, extra, resolved) {
+  const files = new Map()
+  const memoryOnly = new Set()
+  for (const [path, content] of record.files) {
+    if (!failed.has(path)) continue
+    const original = resolved?.has(path) ? resolved.get(path) : content
+    if (original === undefined) continue
+    files.set(path, original)
+    if (original !== content || record.memoryOnly?.has(path)) memoryOnly.add(path)
+  }
+  for (const [path, bytes] of extra ?? []) {
+    if (!failed.has(path) || record.files.has(path)) continue
+    files.set(path, bytes)
+    memoryOnly.add(path)
+  }
+  if (files.size) return { order: record.order, createdAt: record.createdAt, files, memoryOnly }
 }
 
 export class FileSnapshotStore extends JsonStore {
@@ -261,7 +285,7 @@ export class FileSnapshotStore extends JsonStore {
         if (!active.has(id) && record.createdAt < cutoff) this.byMessage.delete(id)
       }
       for (const [id, entry] of this.redoBySession) {
-        if (entry.createdAt < cutoff) this.redoBySession.delete(id)
+        if (!entry.restoring && entry.createdAt < cutoff) this.redoBySession.delete(id)
       }
     }
     if (this.byMessage.size > this.maxMessages) {
@@ -275,9 +299,11 @@ export class FileSnapshotStore extends JsonStore {
         excess -= 1
       }
     }
-    // Map iteration order is insertion order, so the first keys are the oldest recalls.
-    while (this.redoBySession.size > this.maxRedo) {
-      this.redoBySession.delete(this.redoBySession.keys().next().value)
+    // Skip active undos. A newly created entry must survive until the caller
+    // receives its toast, even if another session is still being unarchived.
+    if (this.redoBySession.size > this.maxRedo) {
+      const idle = [...this.redoBySession].filter(([, entry]) => !entry.restoring)
+      for (let i = 0; i < idle.length - this.maxRedo; i++) this.redoBySession.delete(idle[i][0])
     }
     return this.byMessage.size + this.redoBySession.size !== before
   }
@@ -387,8 +413,10 @@ export class FileSnapshotStore extends JsonStore {
    * Returns `{ restored, failed, redo }`; `redo` holds the pre-restore contents so a
    * later undo can put the files back. Narrow the caller's `createdFiles` map
    * to paths that still qualify for deletion after all captures are merged.
+   * `changesOnly` limits writes and Undo to changed paths. Direct callers
+   * otherwise receive the full pre-restore map for the entire plan.
    */
-  async restore(messageIds, undoSessionId, { additions, resolveAbsence, createdFiles, signal } = {}) {
+  async restore(messageIds, undoSessionId, { additions, resolveAbsence, createdFiles, signal, changesOnly } = {}) {
     const originals = new Map()
     for (const id of messageIds) {
       const record = this.byMessage.get(id)
@@ -401,7 +429,12 @@ export class FileSnapshotStore extends JsonStore {
     signal?.throwIfAborted()
     // Newest -> oldest: later entries overwrite earlier ones, so the oldest original wins.
     const plan = new Map()
+    const resolved = new Map()
     for (const record of records) {
+      // A partial retry no longer has a manifest to classify these deletions.
+      if (createdFiles && record.retryCreated) {
+        for (const [path, info] of record.retryCreated) if (!createdFiles.has(path)) createdFiles.set(path, info)
+      }
       const extra = additions?.get(record)
       if (extra) for (const [path, bytes] of extra) plan.set(path, bytes)
       for (const [path, content] of record.files) {
@@ -409,6 +442,12 @@ export class FileSnapshotStore extends JsonStore {
         const original = content === null && resolveAbsence ? resolveAbsence(path, record.order) : content
         if (original === undefined) plan.delete(path)
         else plan.set(path, original)
+        // A workspace pre-image correcting a tool's absence marker belongs
+        // to this turn only. Never substitute another turn's bytes on retry.
+        if (original !== content) {
+          if (!resolved.has(record)) resolved.set(record, new Map())
+          resolved.get(record).set(path, original)
+        }
       }
     }
     // An older tool original can predate the first available manifest. Even
@@ -419,42 +458,69 @@ export class FileSnapshotStore extends JsonStore {
     const redo = new Map()
     const restored = []
     const failed = []
+    let attempted = false
     for (const [path, content] of plan) {
       try {
         const current = await readOriginal(path, this.io)
-        // After the first write attempt, finish the plan and publish its undo record.
-        if (!redo.size && signal?.aborted) break
-        redo.set(path, current)
-        await restoreContent(path, content, this.io)
+        // After the first write attempt, finish the plan even if it failed.
+        if (!attempted && signal?.aborted) break
+        // A tool can capture a path and never change it. Replaying that path
+        // on Undo would overwrite an edit made after this recall.
+        if (changesOnly && sameContent(current, content)) {
+          if (current === null) createdFiles?.delete(path)
+        } else {
+          attempted = true
+          redo.set(path, current)
+          await restoreContent(path, content, this.io)
+        }
         restored.push(path)
       } catch (error) {
-        failed.push({ path, message: error?.message ?? String(error) })
+        const before = redo.get(path)
+        failed.push({ path, message: error?.message ?? String(error), ...(before === null && { absent: true }) })
+        // A rejected write can still truncate a file. Only drop its undo when
+        // a second read proves nothing changed, so later edits survive Undo.
+        if (before !== undefined) {
+          try {
+            if (sameContent(before, await readOriginal(path, this.io))) redo.delete(path)
+          } catch { /* Unknown outcome. Retain the recovery bytes. */ }
+        }
       }
     }
-    if (!redo.size) signal?.throwIfAborted()
-    // When every current file was unreadable there is no redo record to hold
-    // the originals. Keep them available for another attempt from the source.
-    if (redo.size || !failed.length) {
+    if (!attempted) signal?.throwIfAborted()
+    const completed = redo.size || restored.length
+    const trimmed = failed.length && completed ? new Map() : undefined
+    // Retire completed paths even when they already had the desired contents.
+    if (completed || !failed.length) {
+      const failedPaths = trimmed && new Set(failed.map(item => item.path))
       for (const [id, record] of originals) {
-        // Undo retains the bytes for another recall, but never serializes these originals.
         record.parts = undefined
-        if (this.byMessage.get(id) === record) this.byMessage.delete(id)
+        if (this.byMessage.get(id) !== record) continue
+        const kept = failedPaths && retryRecord(record, failedPaths, additions?.get(record), resolved.get(record))
+        if (kept) {
+          // Carry only failed workspace deletions and their directory guards in memory.
+          for (const path of kept.memoryOnly) {
+            const info = createdFiles?.get(path)
+            if (info && kept.files.get(path) === null) (kept.retryCreated ??= new Map()).set(path, info)
+          }
+          this.byMessage.set(id, kept)
+          trimmed.set(id, kept)
+        } else this.byMessage.delete(id)
       }
     }
     for (const [session, id] of this.activeMessage) {
       if (originals.has(id)) this.releaseMessage(session)
     }
     // Publish the undo record and consume the old snapshots in one state write.
-    if (undoSessionId && redo.size) await this.setRedo(undoSessionId, redo, originals)
+    if (undoSessionId && redo.size) await this.setRedo(undoSessionId, redo, originals, trimmed)
     else if (originals.size) await this.save()
     return { restored, failed, redo }
   }
 
   /** Retain the original records in memory for a second recall after undo. */
-  async setRedo(sessionId, redo, originals) {
+  async setRedo(sessionId, redo, originals, trimmed) {
     if (typeof sessionId !== 'string' || !redo || redo.size === 0) return
     this.redoBySession.delete(sessionId)
-    this.redoBySession.set(sessionId, { createdAt: this.now(), files: redo, originals })
+    this.redoBySession.set(sessionId, { createdAt: this.now(), files: redo, originals, trimmed })
     if (this.settings.pruneOnLimit) this.prune()
     await this.save()
   }
@@ -469,19 +535,25 @@ export class FileSnapshotStore extends JsonStore {
     return this.redoBySession.get(sessionId)?.files
   }
 
-  /** Retry only failed paths. A later edit to an already restored file must survive. */
-  async restoreRedo(sessionId) {
+  /** Pin the undo across asynchronous session restoration and retry only failed paths. */
+  async restoreRedo(sessionId, prepare) {
     const entry = this.redoBySession.get(sessionId)
-    if (!entry) return []
-    const failed = await this.reapply(entry.files)
-    if (entry !== this.redoBySession.get(sessionId)) return failed
-    if (failed.length === 0) await this.clearRedo(sessionId)
-    else {
-      entry.files = new Map(failed.map(({ path }) => [path, entry.files.get(path)]))
-      entry.parts = undefined // Release both the bytes and base64 for completed paths.
-      await this.save()
+    if (entry) entry.restoring = true
+    try {
+      if (prepare) await prepare(entry?.files)
+      if (!entry) return []
+      const failed = await this.reapply(entry.files)
+      if (entry !== this.redoBySession.get(sessionId)) return failed
+      if (failed.length === 0) await this.clearRedo(sessionId)
+      else {
+        entry.files = new Map(failed.map(({ path }) => [path, entry.files.get(path)]))
+        entry.parts = undefined // Release both the bytes and base64 for completed paths.
+        await this.save()
+      }
+      return failed
+    } finally {
+      if (entry) delete entry.restoring
     }
-    return failed
   }
 
   /** Drop the redo map for `sessionId` after a fully successful reapply. */
@@ -490,7 +562,10 @@ export class FileSnapshotStore extends JsonStore {
     if (!entry) return
     this.redoBySession.delete(sessionId)
     for (const [id, record] of entry.originals ?? []) {
-      if (!this.byMessage.has(id)) this.byMessage.set(id, record)
+      const current = this.byMessage.get(id)
+      // Replace only the trimmed record we left for a retry. A record created
+      // concurrently under the same id belongs to a newer turn and must survive.
+      if (current === undefined || current === entry.trimmed?.get(id)) this.byMessage.set(id, record)
     }
     if (this.settings.pruneOnLimit) this.prune()
     await this.save()

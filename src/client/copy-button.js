@@ -5,9 +5,9 @@
  * context) the caller is told, so the page can offer the manual way instead of
  * failing silently.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { iconButton } from './settings-ui.js'
 
-const h = React.createElement
 const FEEDBACK_MS = 1600
 
 /**
@@ -38,9 +38,7 @@ export function CopyButton({ text, label, copiedLabel, className, onError }) {
     }
   }, [onError, text])
 
-  return h('button', {
-    type: 'button',
-    className,
-    onClick: () => { void copy() },
-  }, copied ? copiedLabel : label)
+  return iconButton(copied ? 'done' : 'copy', copied ? copiedLabel : label, {
+    className, onClick: () => { void copy() },
+  })
 }

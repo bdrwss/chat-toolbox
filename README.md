@@ -8,7 +8,7 @@ Chat toolbox for DeepSeek Harness — one plugin for **message recall** (with fi
 
 The former `@local/chat-toolbox` carried recall, the activity bar, and the two Chinese layers; the former `@local/prompt-enhancer` (UI name **PromptCraft**) carried prompt enhancement. They are now one npm package — `dsh-chat-toolbox` — with one Loader row, so installing this plugin gives you all of them and there is no second package to enable. MCP management edits the profile's `@deepseek-ai/dsh-mcp-manager` row; experts and skills use their respective DSH registries and user directories.
 
-A task-oriented walkthrough — installation, the **Chat toolbox** and **PromptCraft** settings, the **Experts · Skills · Connectors** hub, and every feature — is in [docs/GUIDE.en.md](docs/GUIDE.en.md) (English) and [docs/GUIDE.md](docs/GUIDE.md) (中文). Note: the detailed guides predate the hub move and still show MCP under Settings; the current entry is **Experts · Skills · Connectors → Connectors**.
+The [English guide](docs/GUIDE.en.md) and [中文指南](docs/GUIDE.md) cover installation, the two settings pages and the sidebar’s **Experts · Skills · Connectors** hub.
 
 Formerly `@local/message-recall-pro` and then the local-scope `@local/chat-toolbox`; see [Upgrading from `message-recall-pro`](#upgrading-from-message-recall-pro) and [Upgrading from `@local/chat-toolbox`](#upgrading-from-localchat-toolbox). Coming from the standalone enhancement plugin? See [Upgrading from `@local/prompt-enhancer`](#upgrading-from-localprompt-enhancer).
 
@@ -255,6 +255,7 @@ src/
     guards.js               DOM guards for the activity bar
     workspace-model.js      Session membership, search ownership, and view selection
     workspace-switcher.js   Sidebar navigation, event subscriptions, and row visibility
+sidebar-markers.js      Structural anchors the activity-bar stylesheet matches on
     panel-menu.js           Right-click unpin menu on the sidebar's panel launchers
     panel-pins.js           Records unpinned launchers and replays them on the next start
     slash-zh.js             Slash-menu Chinese descriptions facade (re-exports slash/)
@@ -295,7 +296,7 @@ scripts/
   graphify-literal-edges.mjs  Local knowledge-graph edge helper (not shipped)
 tests/                      Toolbox node:test suites (artifact, host service, client UI, workflow, snapshots)
 tests/enhancer/             The former prompt-enhancer suites, with their import paths rewritten
-e2e/                        Three isolated Chromium checks and an optional DSH Web smoke test
+e2e/                        Four isolated Chromium checks and an optional DSH Web smoke test
 .github/workflows/          ci.yml (checks, lint, coverage, bundle drift), release.yml (pack + GitHub Release),
                             e2e.yml (advisory smoke test)
 docs/                       DETAIL.md / DETAIL.zh.md / DETAIL.ja.md / DETAIL.ko.md, GUIDE.md / GUIDE.en.md,
@@ -318,9 +319,9 @@ CONTRIBUTING.md             Contributor setup, conventions, and PR checklist
 - The conversation Chinese layer is a best-effort display layer over the rows the chat renders (virtualized: only visible rows exist in the DOM). Machine translation needs DSH's optional translation plugin (「思考过程机器翻译」); without it, dictionary identifiers still resolve, prose stays as written, and the client sends no request.
 - Host tooltips for the foot actions (e.g. "Import DeepSeek chats") are repositioned above their button while hovered; the bubble itself still belongs to the host and disappears when the pointer leaves, exactly like any host tooltip.
 - Slash-menu Chinese descriptions is a display-layer DOM swap (like the activity bar), best-effort across DSH upgrades; it only translates entries present in the built-in dictionary or the user override file, and never changes what the model or host sees.
-- Both the Chat toolbox and PromptCraft sections share one configuration form (the single `chat-toolbox` Loader row), so they cannot be enabled, disabled, or reset independently: turning the plugin off hides the sparkle button together with the toolbox tools, and a read-only settings document stops saving on both pages.
+- Chat toolbox and PromptCraft share one Loader row. A read-only configuration prevents saving on both pages. The toolbox footer saves or resets retention, cleanup, sidebar and slash-menu options. Chat translation has its own Save button.
 - MCP server management needs an active `@deepseek-ai/dsh-mcp-manager` row and DSH's configuration editor; without either, the page stays visible but read-only and says what is missing. It never installs, removes, or reconfigures the manager row itself.
-- The MCP page edits the profile's `cordis.patch.yml`, so it materializes inherited servers into the profile override on the first write. It cannot delete an inherited server (a lower layer owns it) and cannot edit a plugin-registered server; both are shown read-only with the reason.
+- The first write to the profile’s `cordis.patch.yml` materializes inherited servers as profile overrides. You can disable an inherited server or restore its inherited settings. Plugin-registered servers remain read-only.
 - A connection test probes the *saved* entry, so an unsaved draft must be saved first. Saving a running server rebuilds it, and its tools are briefly unavailable until it reconnects.
 - MCP `env` and header values are stored in the profile in plain text (the same trust boundary as editing the profile by hand); prefer `${credential:name}` templates and keep literal secrets out of the configuration.
 - The right-click **Configure prompt** deep link needs the host's settings navigation. When another plugin hosts the settings panel (for example DS Bot's settings dialog), DSH exposes no programmatic section navigation to third-party plugins, so the action asks you to open Settings and choose **PromptCraft** instead; the section and its General-settings row keep working.
@@ -368,7 +369,7 @@ npm.cmd run benchmark -- --browser  # also time search from input through layout
 
 On Windows PowerShell, use `npm.cmd` if the execution policy blocks `npm.ps1`.
 
-The [performance report in the source repository](docs/PERFORMANCE.md) describes the fixtures, timing method, code size accounting, and limits of the comparison. The [three isolated sidebar checks](e2e/README.md#侧栏布局回归) run in a temporary browser profile without connecting to DSH Web.
+The [verification skill](.agents/skills/toolbox-check/SKILL.md) selects tests by area and isolates local settings. Its `-Area all -Build -Browser` option checks the build, syntax, lint, coverage and [four standalone browser scenarios](e2e/README.md). The [performance report](docs/PERFORMANCE.md) covers the pre-redesign benchmarks. The [follow-up report in Chinese](docs/REFACTOR-NOTES.zh.md) records the current interface measurements, code size and lessons from failures.
 
 Host tests import [the temporary home setup](tests/isolated-home.js) before importing the Host entry point. Keep that order when adding a test so that module-level state paths resolve inside the temporary profile.
 

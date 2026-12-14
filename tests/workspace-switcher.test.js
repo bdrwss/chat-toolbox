@@ -8,6 +8,7 @@ import {
   WorkspaceSwitcherIcon,
   createWorkspaceSwitcher,
   createSearchResolver,
+  currentMainSessionId,
   recentUngroupedSession,
   hasUngroupedSessions,
   navigationTarget,
@@ -16,6 +17,7 @@ import {
   recentSessionForWorkspace,
   rowVisibleForView,
   searchResultOwner,
+  sessionWorkspaceMap,
   wheelDirection,
   workspaceDisplayName,
   workspaceOrder,
@@ -109,18 +111,85 @@ test('reconcile drops Ungrouped when its only loose Session becomes archived', (
   assert.equal(archived.view, 'a')
 })
 
-test('wheel accumulates small deltas, locks after a step and ignores the lock window', () => {
-  let state = { accumulated: 0 }
-  state = wheelDirection(state, 20, 0)
-  assert.equal(state.direction, 0)
-  assert.equal(state.accumulated, 20)
-  state = wheelDirection(state, 35, 10)
-  assert.equal(state.direction, 1)
-  assert.equal(state.accumulated, 0)
-  assert.equal(wheelDirection(state, 100, 20).direction, 0)
-  assert.equal(wheelDirection(state, -100, 300).direction, -1)
+test('a fine gesture moves one step however long its momentum tail runs', () => {
+  let state = { accumulated: 0, lastAt: 0, burst: 0 }
+  const steps = []
+  // A 12px trackpad delta repeated 40 times, 16ms apart: one flick of the
+  // fingers plus its decaying tail must not ratchet through the Workspaces.
+  for (let index = 0; index < 40; index++) {
+    state = wheelDirection(state, 12, index * 16, 0)
+    if (state.direction !== 0) steps.push(index)
+  }
+  assert.equal(steps.length, 1)
+  assert.equal(steps[0], 3, 'four 12px deltas reach the 48px step')
 })
 
+test('a new fine gesture after the silence gap can step again', () => {
+  let state = wheelDirection({ accumulated: 0, lastAt: 0, burst: 0 }, 30, 0, 0)
+  assert.equal(state.direction, 0)
+  state = wheelDirection(state, 30, 20, 0)
+  assert.equal(state.direction, 1)
+  // 200ms of silence ends the gesture; a fresh 60px drag is a new step.
+  state = wheelDirection(state, 30, 400, 0)
+  assert.equal(state.direction, 0)
+  state = wheelDirection(state, 30, 420, 0)
+  assert.equal(state.direction, 1)
+})
+
+test('every discrete notch steps, at any speed', () => {
+  for (const gap of [16, 60, 100, 200, 300]) {
+    let state = { accumulated: 0, lastAt: 0, burst: 0 }
+    const directions = []
+    for (let index = 0; index < 6; index++) {
+      state = wheelDirection(state, 100, index * gap, 0)
+      directions.push(state.direction)
+    }
+    assert.deepEqual(directions, [1, 1, 1, 1, 1, 1], 'gap ' + gap)
+  }
+})
+
+test('a reverse notch answers immediately and drops the opposite residue', () => {
+  let state = wheelDirection({ accumulated: 0, lastAt: 0, burst: 0 }, 100, 0, 0)
+  assert.equal(state.direction, 1)
+  state = wheelDirection(state, -100, 40, 0)
+  assert.equal(state.direction, -1, 'no lock window may swallow the reversal')
+  // Fine travel toward +40 must not cancel a deliberate -48 reversal.
+  state = wheelDirection({ accumulated: 0, lastAt: 0, burst: 0 }, 40, 0, 0)
+  assert.equal(state.accumulated, 40)
+  assert.equal(wheelDirection(state, -48, 16, 0).direction, -1)
+})
+
+test('line and page delta modes are normalized to one notch', () => {
+  assert.equal(wheelDirection({}, 3, 0, 1).direction, 1)
+  assert.equal(wheelDirection({}, -1, 0, 2).direction, -1)
+  assert.equal(wheelDirection({}, 0, 0, 0).direction, 0)
+  assert.equal(wheelDirection({}, Number.NaN, 0, 0).direction, 0)
+})
+
+test('a horizontal or empty wheel event resets without stepping', () => {
+  const state = wheelDirection({ accumulated: 30, lastAt: 100, burst: 1 }, 0, 120, 0)
+  assert.deepEqual(state, { direction: 0, accumulated: 0, lastAt: 120, burst: 0 })
+})
+
+test('a toggle to an already current Session opens nothing', async () => {
+  let menu
+  const calls = []
+  const items = [workspace('a', ['s-a'])]
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: createSource({ items, archivedSessionIds: [], pinnedSessionIds: [] }) },
+    sessions: { list: createSource(sessions([session('s-a', 'a')], 's-a')) },
+    uiWorkspace: { openSession(id) { calls.push(id); return Promise.resolve() } },
+    contextMenus: { active: createSource(null), register(definition) { menu = definition.resolve; return () => {} } },
+    t,
+    document: fakeDocument(),
+    window: {},
+  })
+  // The menu row for the current Workspace: its recent Session is already main.
+  menu().find(action => action.id === 'workspace:a').run()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [])
+  dispose()
+})
 test('recent Session selection skips blanks, subagents and archived rows', () => {
   const ws = workspace('a', ['blank', 'old', 'new', 'child', 'archived'])
   const list = sessions([
@@ -256,6 +325,17 @@ function createSource(initial) {
   }
 }
 
+function menuWithResolver(onResolve) {
+  return {
+    active: createSource(null),
+    register(definition) {
+      if (definition.target === WORKSPACE_MENU_KIND) onResolve(definition.resolve)
+      return () => {}
+    },
+    close() {}, open() {},
+  }
+}
+
 function fakeDocument() {
   const element = () => ({
     style: {},
@@ -290,14 +370,7 @@ test('the controller keeps working when the Host list contains malformed rows', 
   const dispose = createWorkspaceSwitcher({
     workspaces: { list: workspaceSource }, sessions: { list: createSource(list) },
     uiWorkspace: { openSession() {}, openWorkspace() { return Promise.resolve() }, startSession() {} },
-    contextMenus: {
-      active: createSource(null),
-      register(definition) {
-        if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
-        return () => {}
-      },
-      close() {}, open() {},
-    },
+    contextMenus: menuWithResolver(resolve => { resolveMenu = resolve }),
     onError: (message, error) => errors.push(error.message), t,
     document: fakeDocument(), window: {},
   })
@@ -316,14 +389,7 @@ test('the switcher menu omits Ungrouped when its only loose Session is archived'
   const workspaceSource = createSource({ items: [a], archivedSessionIds: ['s-loose'], pinnedSessionIds: [] })
   const sessionSource = createSource(list)
   let resolveMenu
-  const contextMenus = {
-    active: createSource(null),
-    register(definition) {
-      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
-      return () => {}
-    },
-    close() {}, open() {},
-  }
+  const contextMenus = menuWithResolver(resolve => { resolveMenu = resolve })
   const dispose = createWorkspaceSwitcher({
     workspaces: { list: workspaceSource }, sessions: { list: sessionSource },
     uiWorkspace: { openSession() {}, openWorkspace() { return Promise.resolve() }, startSession() {} },
@@ -341,15 +407,7 @@ test('menu-driven A→B navigation only opens B and never controls or releases A
   const sessionSource = createSource(list)
   const calls = []
   let resolveMenu
-  const contextMenus = {
-    active: createSource(null),
-    register(definition) {
-      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
-      return () => {}
-    },
-    close() {},
-    open() {},
-  }
+  const contextMenus = menuWithResolver(resolve => { resolveMenu = resolve })
   const forbidden = ['cancel', 'stop', 'archive', 'delete', 'release', 'prompt']
   const uiWorkspace = {
     openSession(id) { calls.push(['openSession', id]) },
@@ -415,14 +473,7 @@ test('switching away leaves the running source Session snapshot and reference un
   const before = sessionSource.getSnapshot().byId['s-a']
   const calls = []
   let resolveMenu
-  const contextMenus = {
-    active: createSource(null),
-    register(definition) {
-      if (definition.target === WORKSPACE_MENU_KIND) resolveMenu = definition.resolve
-      return () => {}
-    },
-    close() {}, open() {},
-  }
+  const contextMenus = menuWithResolver(resolve => { resolveMenu = resolve })
   const dispose = createWorkspaceSwitcher({
     workspaces: { list: source },
     sessions: { list: sessionSource },
@@ -495,4 +546,42 @@ test('shared menu icon renders the same inline glyph for folder and current keys
   })
   assert.equal(tree.root.findByType('svg').props.viewBox, '0 0 16 16')
   renderer.act(() => tree.unmount())
+})
+
+test('currentMainSessionId follows own-key order and ignores inherited rows', () => {
+  const inherited = session('inherited', 'z', { retainedBy: { mainView: 1 } })
+  const byId = Object.create({ inherited })
+  byId.first = session('s1', 'a', { retainedBy: { mainView: 1 } })
+  byId.second = session('s2', 'b', { retainedBy: { mainView: 1 } })
+  assert.equal(currentMainSessionId({ byId }), 's1')
+  delete byId.first
+  assert.equal(currentMainSessionId({ byId }), 's2')
+  delete byId.second
+  assert.equal(currentMainSessionId({ byId }), undefined)
+})
+
+test('a row without workspaceId cannot steal ownership or hide a visible session', () => {
+  const broken = { title: 'Alpha', path: 'C:\\work\\bad', sessionIds: ['s-a'] }
+  const good = workspace('a', ['s-a'], { title: 'Alpha' })
+  const items = [broken, good]
+  const membership = sessionWorkspaceMap(items)
+  assert.equal(membership.get('s-a'), 'a')
+  assert.equal(rowVisibleForView('session:s-a', 'a', membership), true)
+  assert.equal(rowVisibleForView('session:s-a', UNGROUPED_VIEW, membership), false)
+  const list = sessions([session('s-a', 'a', { title: 'Only title' })])
+  assert.equal(hasUngroupedSessions(items, list, [], membership), false)
+  assert.equal(searchResultOwner(['Alpha'], { workspaces: items, sessions: list, t }), 'a')
+})
+
+test('search intersects every text and never returns an early unique owner', () => {
+  const a = workspace('a', [], { title: 'Alpha' })
+  const b = workspace('b', [], { title: 'Beta' })
+  const catalog = { workspaces: [a, b], sessions: sessions([]), t }
+  assert.equal(searchResultOwner(['Alpha', 'Beta'], catalog), undefined)
+  assert.equal(searchResultOwner(['Beta', 'Alpha'], catalog), undefined)
+  assert.equal(searchResultOwner(['Alpha'], catalog), 'a')
+  const shared = workspace('shared', [], { title: 'Ambiguous' })
+  const other = workspace('other', [], { title: 'Ambiguous' })
+  const both = { workspaces: [shared, other], sessions: sessions([]), t }
+  assert.equal(searchResultOwner(['Ambiguous', 'C:\\work\\shared'], both), 'shared')
 })

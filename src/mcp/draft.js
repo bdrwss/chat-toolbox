@@ -1,15 +1,9 @@
 /**
- * Pure helpers shared by the MCP console (Host) and the MCP settings page
- * (browser): turn one `servers.<name>` entry into an editable draft and back,
- * validate a draft before it reaches the profile, and render the small
- * key/value editors. No React, no Cordis, no I/O, so both halves and the tests
- * use one implementation.
- *
- * The only config this module understands is the manager's `servers` map: an
- * entry is a flat object whose per-transport fields the manager validates at
- * the write. Keeping the translation here (rather than in either half) is what
- * makes "the page shows exactly what the manager stores" testable without a
- * browser or a running Host.
+ * Pure helpers shared by the MCP console (Host) and the settings page: turn a
+ * `servers.<name>` entry into an editable draft and back, validate it, and
+ * render the key/value editors. The only config touched is the manager's
+ * `servers` map, so "the page shows what the manager stores" stays testable
+ * without a browser or a running Host.
  */
 
 /** The Loader row this feature manages; the only entry it ever reads or writes. */
@@ -50,6 +44,20 @@ export const EXPRESSION_PREFIX = /^!!js\s+/
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Assign an own data property even when the key is the `__proto__` accessor:
+ * a bare `target[key] = value` would silently change the prototype (or drop
+ * the value) and lose a legal server, env, or header name on a round trip.
+ */
+export function setOwnKey(target, key, value) {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  } else {
+    target[key] = value
+  }
+  return target
 }
 
 /** Whether a raw config value is an unevaluated `!!js` expression marker. */
@@ -115,7 +123,7 @@ function mapRecord(record, convert) {
   for (const key of Object.keys(record)) {
     if (key === '') continue
     const value = convert(record[key])
-    if (value !== undefined) out[key] = value
+    if (value !== undefined) setOwnKey(out, key, value)
   }
   return out
 }
@@ -210,24 +218,10 @@ function checkTimer(value, errors, key, label) {
 }
 
 /**
- * Validate a draft before it is written. The Host re-validates with the same
- * function; the manager validates the stored entry again on its own schema, so
- * a refusal here is only the fast path with a better message.
- * @param {unknown} input Draft to check.
- * @param {{ name?: unknown, originalName?: unknown, existingNames?: string[] }} [options]
- *   Candidate name, the name it replaces, and every configured or registered
- *   name that must stay unique.
- * @returns {{ ok: boolean, errors: Record<string, string>, draft: object }}
+ * Non-name field checks, shared by the form validator and JSON import so a
+ * server name is never validated twice. `errors` is filled in place.
  */
-export function validateDraft(input, options = {}) {
-  const draft = isPlainObject(input) ? input : {}
-  const errors = {}
-  const name = typeof options.name === 'string' ? options.name.trim() : ''
-  const originalName = typeof options.originalName === 'string' ? options.originalName : undefined
-  const existing = options.existingNames
-  if (name === '') errors.name = 'mcpErrorNameRequired'
-  else if (!SERVER_NAME_PATTERN.test(name)) errors.name = 'mcpErrorNamePattern'
-  else if (name !== originalName && Array.isArray(existing) && existing.includes(name)) errors.name = 'mcpErrorNameTaken'
+function validateFields(draft, errors) {
   const transport = normalizeTransport(draft.transport)
   if (transport === 'stdio') {
     if (!hasConfigValue(draft.command)) errors.command = 'mcpErrorCommandRequired'
@@ -253,6 +247,28 @@ export function validateDraft(input, options = {}) {
       checkTimer(draft.reconnect[key], errors, `reconnect${key[0].toUpperCase()}${key.slice(1)}`, 'mcpErrorTimer')
     }
   }
+}
+
+/**
+ * Validate a draft before it is written. The Host re-validates with the same
+ * function; the manager validates the stored entry again on its own schema, so
+ * a refusal here is only the fast path with a better message.
+ * @param {unknown} input Draft to check.
+ * @param {{ name?: unknown, originalName?: unknown, existingNames?: string[] }} [options]
+ *   Candidate name, the name it replaces, and every configured or registered
+ *   name that must stay unique.
+ * @returns {{ ok: boolean, errors: Record<string, string>, draft: object }}
+ */
+export function validateDraft(input, options = {}) {
+  const draft = isPlainObject(input) ? input : {}
+  const errors = {}
+  const name = typeof options.name === 'string' ? options.name.trim() : ''
+  const originalName = typeof options.originalName === 'string' ? options.originalName : undefined
+  const existing = options.existingNames
+  if (name === '') errors.name = 'mcpErrorNameRequired'
+  else if (!SERVER_NAME_PATTERN.test(name)) errors.name = 'mcpErrorNamePattern'
+  else if (name !== originalName && Array.isArray(existing) && existing.includes(name)) errors.name = 'mcpErrorNameTaken'
+  validateFields(draft, errors)
   return { ok: Object.keys(errors).length === 0, errors, draft }
 }
 
@@ -412,7 +428,7 @@ export function parsePairs(text, separator = '=') {
       errors.push(`line ${index + 1}`)
       continue
     }
-    value[key] = raw
+    setOwnKey(value, key, raw)
   }
   return { value, errors }
 }
@@ -543,17 +559,13 @@ function serverMapOf(document) {
 }
 
 /**
- * Parse and validate a pasted `mcpServers` JSON document.
- *
- * Every entry is normalized into the same draft shape the form uses, so the
- * Host's normal save path remains the only writer. Names that are already
- * configured are errors; the caller imports only when every entry is clean.
- * An unsupported remote transport (notably SSE) is reported instead of being
+ * Parse and validate a pasted `mcpServers` JSON document. Entries become the
+ * same drafts the form uses, so the Host's save path stays the only writer.
+ * Configured names are errors; unsupported transports are reported, never
  * silently treated as HTTP.
  *
  * @param {string} text Pasted JSON.
  * @param {{ existingNames?: string[], originalName?: string }} [options]
- *   Names already in the profile and, when editing, the name being replaced.
  * @returns {{
  *   error?: { code: string, detail?: string },
  *   servers: Array<{ name: string, draft: object, errors: Array<{ code: string, params?: object }> }>,
@@ -579,8 +591,9 @@ export function parseServerJson(text, options = {}) {
   for (const [rawName, rawEntry] of entries) {
     const name = rawName.trim()
     const errors = []
-    if (!SERVER_NAME_PATTERN.test(name)) errors.push({ code: 'mcpErrorNamePattern' })
-    if (claimed.has(name)) errors.push({ code: 'mcpErrorNameTaken' })
+    if (name === '') errors.push({ code: 'mcpErrorNameRequired' })
+    else if (!SERVER_NAME_PATTERN.test(name)) errors.push({ code: 'mcpErrorNamePattern' })
+    else if (claimed.has(name)) errors.push({ code: 'mcpErrorNameTaken' })
 
     if (!isPlainObject(rawEntry)) {
       errors.push({ code: 'mcpImportEntryShape' })
@@ -597,16 +610,19 @@ export function parseServerJson(text, options = {}) {
       transport = rawEntry.url !== undefined && rawEntry.command === undefined
         ? 'streamable-http'
         : 'stdio'
+    } else if (typeof rawTransport === 'string' && Object.hasOwn(JSON_TRANSPORTS, rawTransport)) {
+      transport = JSON_TRANSPORTS[rawTransport]
     } else {
-      if (Object.hasOwn(JSON_TRANSPORTS, rawTransport)) transport = JSON_TRANSPORTS[rawTransport]
-      if (transport === undefined) {
-        errors.push({ code: 'mcpImportUnsupportedTransport', params: { transport: String(rawTransport) } })
-      }
+      // Never coerce a complex JSON value: it can throw ({ toString: null })
+      // and would leak object contents. Keep plain spellings for real scalars.
+      const label = rawTransport === null || typeof rawTransport !== 'object'
+        ? String(rawTransport)
+        : Array.isArray(rawTransport) ? '[array]' : '[object]'
+      errors.push({ code: 'mcpImportUnsupportedTransport', params: { transport: label } })
     }
 
     const args = rawEntry.args
-    if (rawEntry.args !== undefined && (!Array.isArray(rawEntry.args)
-      || args.some(invalidScalar))) {
+    if (args !== undefined && (!Array.isArray(args) || args.some(invalidScalar))) {
       errors.push({ code: 'mcpImportArgsShape' })
     }
     for (const field of ['env', 'headers']) {
@@ -618,12 +634,16 @@ export function parseServerJson(text, options = {}) {
         errors.push({ code: 'mcpImportPairValue', params: { field } })
       }
     }
-    const draft = entryDraft(rawEntry, transport ?? normalizeTransport(rawEntry.transport), importValue)
+    // Keep the original spelling (including an unsupported `type`) so url and
+    // headers survive in the draft even though the entry cannot be imported.
+    const draft = entryDraft(rawEntry, transport ?? normalizeTransport(rawTransport), importValue)
     // Skip the ordinary transport-field check when the transport itself is
-    // unsupported: "url is required" would only hide the real problem.
+    // unsupported: "url is required" would only hide the real problem. The
+    // shared field checker never touches the name, checked above with the Set.
     if (transport !== undefined) {
-      const validation = validateDraft(draft, { name })
-      for (const code of Object.values(validation.errors)) errors.push({ code })
+      const fieldErrors = {}
+      validateFields(draft, fieldErrors)
+      for (const code of Object.values(fieldErrors)) errors.push({ code })
     }
     claimed.add(name)
     servers.push({ name, draft, errors })
@@ -637,7 +657,7 @@ function jsonValue(value) {
   if (Array.isArray(value)) return value.map(jsonValue)
   if (isPlainObject(value)) {
     const out = {}
-    for (const [key, item] of Object.entries(value)) out[key] = jsonValue(item)
+    for (const [key, item] of Object.entries(value)) setOwnKey(out, key, jsonValue(item))
     return out
   }
   return value
@@ -684,7 +704,7 @@ export function serverJsonText(servers) {
   const mcpServers = {}
   for (const server of servers) {
     if (server?.draft === undefined) continue
-    mcpServers[server.name] = jsonEntryOfDraft(server.draft)
+    setOwnKey(mcpServers, server.name, jsonEntryOfDraft(server.draft))
   }
   return `${JSON.stringify({ mcpServers }, null, 2)}\n`
 }

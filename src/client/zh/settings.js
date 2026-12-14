@@ -14,10 +14,11 @@
  * enabled.
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { Details, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../settings-ui.js'
+import { Details, iconButton, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../settings-ui.js'
 import { getChatZhLive, setChatZhLive, subscribeChatZh } from './live.js'
 import { readLive } from '../../retention-settings.js'
 import { normalizeChatZhTarget } from './target.js'
+import { localeColumns } from '../locale-columns.js'
 
 const h = React.createElement
 
@@ -25,44 +26,28 @@ const h = React.createElement
 export const CHAT_ZH_SETTINGS_KEYS = Object.freeze(['chatZh', 'chatZhMode', 'chatZhTarget'])
 
 /** Chinese copy for the section. */
-export const chatZhSettingsZh = {
-  chatZh: '对话区英文中文化',
-  chatZhShort: '对话行英文实时显示为中文，可保留原文',
-  chatZhHint: '把对话行里的英文实时显示为中文：思考折叠预览、工具调用、运行命令、行内报错、上下文来源。固定标识符走本地词典（零延迟、零请求），自由文本走机翻；原文保留（双语模式）。',
-  chatZhMode: '显示方式',
-  chatZhModeBilingual: '双语（原文 + 中文）',
-  chatZhModeZh: '仅中文（替换原文）',
-  chatZhTarget: '目标语言',
-  chatZhTargetHint: '传给翻译服务的语言标记，默认 zh-CN。',
-  chatZhTargetInvalid: '请输入语言标记，例如 zh-CN、zh-TW、ja。',
-  chatZhDictHint: '本地词典在 %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json（键为标识符，值为中文）；文件不存在时只用内置词条。单独成词的英文（如 Running）会当作标识符保留原文，可在词典中收录。',
-  chatZhDictDetails: '词典位置与说明',
-  chatZhNoTranslator: '未检测到翻译服务：固定标识符仍显示为中文，自由文本保持原文。机翻由 DSH 的「思考过程机器翻译」插件提供，请在 DSH 的插件管理中启用它。',
-  chatZhSave: '保存中文化设置',
-  chatZhSaved: '已保存，对话区立即生效',
-  chatZhSaveFailed: '保存失败',
-  chatZhSaveHint: '若刚更新过插件：当前运行的插件 Host 还没加载这三项配置，重启 DSH（或重载插件）后再保存。',
+/** English copy for the section. */
+export const chatZhSettingsRows = {
+  chatZh: ['对话区中文翻译', 'Chinese translation in chat'],
+  chatZhScope: ['此卡片的设置单独保存', 'Save these translation settings separately'],
+  chatZhShort: ['对话行英文实时显示为中文，可保留原文', 'Show English chat rows in Chinese, optionally keeping the original'],
+  chatZhHint: ['把对话行里的英文实时显示为中文：思考折叠预览、工具调用、运行命令、行内报错、上下文来源。固定标识符走本地词典（零延迟、零请求），自由文本走机翻；原文保留（双语模式）。', 'Shows the English text of chat rows in Chinese, live: reasoning previews, tool calls, shell commands, row errors, and context producers. Fixed identifiers use a local dictionary (instant, no request); prose is machine-translated. In bilingual mode the original stays visible.'],
+  chatZhMode: ['显示方式', 'Display mode'],
+  chatZhModeBilingual: ['双语（原文 + 中文）', 'Original + Chinese'],
+  chatZhModeZh: ['仅中文（替换原文）', 'Chinese only'],
+  chatZhTarget: ['目标语言', 'Target language'],
+  chatZhTargetHint: ['传给翻译服务的语言标记，默认 zh-CN。', 'Language tag handed to the translation service; defaults to zh-CN.'],
+  chatZhTargetInvalid: ['请输入语言标记，例如 zh-CN、zh-TW、ja。', 'Enter a language tag such as zh-CN, zh-TW, or ja.'],
+  chatZhDictHint: ['本地词典在 %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json（键为标识符，值为中文）；文件不存在时只用内置词条。单独成词的英文（如 Running）会当作标识符保留原文，可在词典中收录。', 'The local dictionary is %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json (identifier to Chinese text). A missing file means built-in entries only. An English word standing alone (such as Running) is kept as an identifier; list it in the dictionary to translate it.'],
+  chatZhDictDetails: ['词典位置与说明', 'Dictionary and details'],
+  chatZhNoTranslator: ['未检测到翻译服务：固定标识符仍显示为中文，自由文本保持原文。机翻由 DSH 的「思考过程机器翻译」插件提供，请在 DSH 的插件管理中启用它。', 'No translation service was found: fixed identifiers still show in Chinese, but free text stays as it is. Machine translation comes from the DSH plugin "思考过程机器翻译"; enable it in the DSH plugin manager.'],
+  chatZhSave: ['保存中文化设置', 'Save Chinese-layer settings'],
+  chatZhSaved: ['已保存，对话区立即生效', 'Saved; the conversation updates at once'],
+  chatZhSaveFailed: ['保存失败', 'Could not save'],
+  chatZhSaveHint: ['若刚更新过插件：当前运行的插件 Host 还没加载这三项配置，重启 DSH（或重载插件）后再保存。', 'If you just updated the plugin: the running Host has not loaded these three config fields yet — restart DSH (or reload the plugin), then save again.'],
 }
 
-/** English copy for the section. */
-export const chatZhSettingsEn = {
-  chatZh: 'Conversation Chinese layer',
-  chatZhShort: 'Show English chat rows in Chinese, optionally keeping the original',
-  chatZhHint: 'Shows the English text of chat rows in Chinese, live: reasoning previews, tool calls, shell commands, row errors, and context producers. Fixed identifiers use a local dictionary (instant, no request); prose is machine-translated. In bilingual mode the original stays visible.',
-  chatZhMode: 'Display mode',
-  chatZhModeBilingual: 'Bilingual (original + Chinese)',
-  chatZhModeZh: 'Chinese only (replace the original)',
-  chatZhTarget: 'Target language',
-  chatZhTargetHint: 'Language tag handed to the translation service; defaults to zh-CN.',
-  chatZhTargetInvalid: 'Enter a language tag such as zh-CN, zh-TW, or ja.',
-  chatZhDictHint: 'The local dictionary is %USERPROFILE%\\.dsh\\chat-toolbox\\chat-zh.json (identifier to Chinese text). A missing file means built-in entries only. An English word standing alone (such as Running) is kept as an identifier; list it in the dictionary to translate it.',
-  chatZhDictDetails: 'Dictionary and details',
-  chatZhNoTranslator: 'No translation service was found: fixed identifiers still show in Chinese, but free text stays as it is. Machine translation comes from the DSH plugin "思考过程机器翻译"; enable it in the DSH plugin manager.',
-  chatZhSave: 'Save Chinese-layer settings',
-  chatZhSaved: 'Saved; the conversation updates at once',
-  chatZhSaveFailed: 'Could not save',
-  chatZhSaveHint: 'If you just updated the plugin: the running Host has not loaded these three config fields yet — restart DSH (or reload the plugin), then save again.',
-}
+export const [chatZhSettingsZh, chatZhSettingsEn] = localeColumns(chatZhSettingsRows)
 
 /**
  * Normalize the three config fields into the shape the section edits. The target
@@ -212,11 +197,9 @@ export function ChatZhSection({ form, t }) {
     h('p', { className: 'dsh-mr-details-text' }, t('chatZhDictHint'))),
   live.translator === false ? h(Notice, { kind: 'warn' }, t('chatZhNoTranslator')) : null,
   h('div', { className: 'dsh-mr-card-actions' },
-    h('button', {
-      type: 'button',
-      className: 'dsh-mr-btn',
-      disabled: disabled || !dirty || !targetValid,
-      onClick: () => { void save() },
-    }, t('chatZhSave'))),
+    h('span', { className: 'dsh-mr-footer-status' }, t('chatZhScope')),
+    iconButton(busy ? 'busy' : 'save', t('chatZhSave'), {
+      disabled: disabled || !dirty || !targetValid, onClick: () => { void save() },
+    })),
   notice ? h(Notice, { kind: notice.kind === 'error' ? 'error' : 'status' }, notice.text) : null)
 }

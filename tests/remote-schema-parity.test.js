@@ -118,6 +118,14 @@ test('mutating published JSON cannot change lazy validators or unrelated schemas
   assert.equal(archive.parameters[0].strictCodec.jsonSchema.properties.sessionId.minLength, 1)
 })
 
+test('Host types describe the document inputs and context notes accepted by the wire', () => {
+  const types = createHostManifest().model.services[1].types
+  const declaration = name => types.find(type => type.name === name).declaration
+  assert.match(declaration('EnhanceRequest'), /documents\?: Array<\{ name: string; text: string; truncated\?: boolean \}>; documentSkipped\?: number/)
+  assert.match(declaration('ContextNotes'), /documents: \{ read: number; skipped: number; truncated: Array<\{ name: string; chars: number \}> \}/)
+  assert.match(declaration('ContextNotes'), /expanded\?: \{ retries: number; maxTokens: number \}/)
+})
+
 test('Host manifests preserve invocation order and return fresh mutable service metadata', () => {
   const first = createHostManifest()
   const second = createHostManifest()

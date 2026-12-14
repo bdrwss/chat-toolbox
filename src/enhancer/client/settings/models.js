@@ -17,7 +17,7 @@ export function useModelCatalog(listModels) {
     const controller = new AbortController()
     activeAbort.current = controller
     const timer = setTimeout(() => { controller.abort() }, MODEL_TIMEOUT_MS)
-    setModels(current => ({ ...current, status: 'loading' }))
+    setModels(current => current.status === 'loading' ? current : { ...current, status: 'loading' })
     try {
       const result = await listModels({}, controller.signal)
       if (request !== requestSeq.current) return

@@ -1,16 +1,9 @@
 /**
  * Host side of the MCP settings page: read the profile's `mcp-manager` row,
  * turn its `servers` map into the view the page renders, and write one entry
- * back through the same ConfigEditor the shipped Settings page uses.
- *
- * The feature manages MCP items, not Loader rows: it never adds, removes, or
- * reconfigures an entry, and it never touches any config key besides `servers`
- * on the entry whose package is `@deepseek-ai/dsh-mcp-manager`. Runtime
- * operations (list / probe / restart) go to `ctx.mcpManager`, so connection
- * handling stays where DSH puts it.
- *
- * Both services are optional: an older DSH, or a profile whose manager row is
- * disabled, still loads this plugin and gets an explanatory empty state.
+ * back through the same ConfigEditor the shipped Settings page uses. Only the
+ * `servers` key of the manager row is touched; runtime operations go to
+ * `ctx.mcpManager`. Both services are optional, so an older DSH still loads.
  */
 
 import {
@@ -20,6 +13,7 @@ import {
   normalizeEntry,
   normalizeStatus,
   serializeEntry,
+  setOwnKey,
   validateDraft,
 } from './draft.js'
 
@@ -285,7 +279,7 @@ export function createMcpConsole(ctx) {
         if (Object.hasOwn(servers, name) && originalName !== name) {
           throw mcpError('mcp-name-taken', `A server named "${name}" already exists`)
         }
-        servers[name] = entry
+        setOwnKey(servers, name, entry)
         return { ...plainObject(current), servers }
       })
     } catch (error) {
@@ -320,7 +314,7 @@ export function createMcpConsole(ctx) {
           if (!Object.hasOwn(base, name)) {
             throw mcpError('mcp-inherited', `"${name}" has no inherited entry to restore`)
           }
-          servers[name] = base[name]
+          setOwnKey(servers, name, base[name])
         } else {
           if (Object.hasOwn(base, name)) {
             throw mcpError('mcp-inherited', `"${name}" is inherited; disable it instead of deleting it`)

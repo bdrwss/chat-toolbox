@@ -7,6 +7,7 @@ import { EnhancePromptButton } from '../../src/enhancer/client/composer/button.j
 import { createRulePickerController } from '../../src/enhancer/client/composer/rule-picker.js'
 import { zh } from '../../src/enhancer/client/locale.js'
 import { copyFailureCode, enhancementFailureDetail } from '../../src/enhancer/client/composer/error-detail.js'
+import { textOf } from '../ui-fixtures.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // react-test-renderer renders portals inline but commits them through the
@@ -578,10 +579,3 @@ test('an empty context report leaves the success toast exactly as it was', async
   assert.equal(textOf(toast).trim(), t('applied'))
   await act(async () => { renderer.unmount() })
 })
-
-function textOf(node) {
-  if (node === null || node === undefined) return ''
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOf).join('')
-  return textOf(node.children)
-}

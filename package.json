@@ -67,7 +67,8 @@
     "test:e2e:workspace": "node e2e/workspace-dom.mjs",
     "test:e2e:hub": "node e2e/hub-dom.mjs",
     "test:e2e:sidebar-icons": "node e2e/sidebar-icon-stability.mjs",
-    "test:e2e:sidebar-footer": "node e2e/sidebar-footer-spacing.mjs"
+    "test:e2e:sidebar-footer": "node e2e/sidebar-footer-spacing.mjs",
+    "test:e2e:perf": "node e2e/nav-performance.mjs --scenario wheel --assert --samples 1 --condition after"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.1.0",

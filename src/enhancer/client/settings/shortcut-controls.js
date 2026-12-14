@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { iconButton } from '../../../client/settings-ui.js'
 import { ContextToggle } from './components.js'
 
 const h = React.createElement
@@ -13,12 +14,14 @@ const ISSUE_KEYS = Object.freeze({
   'unsupported-key': 'shortcutIssueUnsupportedKey',
 })
 
-function snapshotOf(store, fallback) {
-  try { return store?.getSnapshot?.() ?? fallback } catch { return fallback }
-}
-
-function subscribeTo(store, listener) {
-  try { return store?.subscribe?.(listener) ?? (() => {}) } catch { return () => {} }
+function useShortcutStore(store, fallback) {
+  const subscribe = React.useCallback(listener => {
+    try { return store?.subscribe?.(listener) ?? (() => {}) } catch { return () => {} }
+  }, [store])
+  const snapshot = React.useCallback(() => {
+    try { return store?.getSnapshot?.() ?? fallback } catch { return fallback }
+  }, [store, fallback])
+  return useSyncExternalStore(subscribe, snapshot)
 }
 
 function eventModifiers(event) {
@@ -60,14 +63,8 @@ export function ShortcutPreference({
   commandId, shortcuts, t, inputId, titleId, hintId, title, hint,
   checked, disabled, onChange,
 }) {
-  const catalog = useSyncExternalStore(
-    listener => subscribeTo(shortcuts?.catalog, listener),
-    () => snapshotOf(shortcuts?.catalog, EMPTY_CATALOG),
-  )
-  const config = useSyncExternalStore(
-    listener => subscribeTo(shortcuts?.config, listener),
-    () => snapshotOf(shortcuts?.config, EMPTY_CONFIG),
-  )
+  const catalog = useShortcutStore(shortcuts?.catalog, EMPTY_CATALOG)
+  const config = useShortcutStore(shortcuts?.config, EMPTY_CONFIG)
   const [recording, setRecording] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState(null)
@@ -103,7 +100,27 @@ export function ShortcutPreference({
     }
   }
 
+  // A conflict can arrive while recording. Use this render’s catalog and
+  // revision without tearing down the active keyboard listener.
   captureRef.current = async binding => {
+    let described
+    try {
+      described = shortcuts.describeBinding(binding)
+    } catch {
+      setMessage({ kind: 'error', text: t('shortcutIssueUnsupportedKey') })
+      return
+    }
+    if (described.issue !== null && described.issue !== undefined) {
+      setMessage({ kind: 'error', text: t(ISSUE_KEYS[described.issue] ?? 'shortcutSaveFailed') })
+      return
+    }
+    const conflicts = (described.conflicts ?? []).filter(id => id !== commandId)
+    if (conflicts.length > 0) {
+      const commands = conflicts.map(id => conflictLabel(id, catalog)).join(', ')
+      setMessage({ kind: 'error', text: t('shortcutConflictSave', { commands }) })
+      return
+    }
+    setRecording(false)
     if (config.status !== 'ready') {
       setMessage({ kind: 'error', text: t(config.status === 'loading' ? 'shortcutNotReady' : 'shortcutSaveFailed') })
       return
@@ -133,26 +150,7 @@ export function ShortcutPreference({
       event.preventDefault?.()
       event.stopPropagation?.()
       event.stopImmediatePropagation?.()
-      const binding = { code: event.code, modifiers: eventModifiers(event) }
-      let described
-      try {
-        described = service.describeBinding(binding)
-      } catch {
-        setMessage({ kind: 'error', text: t('shortcutIssueUnsupportedKey') })
-        return
-      }
-      if (described.issue !== null && described.issue !== undefined) {
-        setMessage({ kind: 'error', text: t(ISSUE_KEYS[described.issue] ?? 'shortcutSaveFailed') })
-        return
-      }
-      const conflicts = (described.conflicts ?? []).filter(id => id !== commandId)
-      if (conflicts.length > 0) {
-        const commands = conflicts.map(id => conflictLabel(id, catalog)).join(', ')
-        setMessage({ kind: 'error', text: t('shortcutConflictSave', { commands }) })
-        return
-      }
-      setRecording(false)
-      void captureRef.current?.(binding)
+      void captureRef.current({ code: event.code, modifiers: eventModifiers(event) })
     }
     const doc = globalThis.document
     doc?.addEventListener?.('keydown', onKeyDown, true)
@@ -160,8 +158,6 @@ export function ShortcutPreference({
       doc?.removeEventListener?.('keydown', onKeyDown, true)
       void Promise.resolve().then(() => service?.recording?.(false)).catch(() => {})
     }
-    // config/catalog are read through refs at capture time; restarting the
-    // global listener on every catalog update would drop a held chord.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recording, commandId, shortcuts])
 
@@ -175,31 +171,28 @@ export function ShortcutPreference({
         className: 'dsh-pe-shortcut-keys',
         'data-shortcut-command': commandId,
       }, keys === '' ? t('shortcutUnbound') : keys),
-      h('button', {
+      iconButton(recording ? undefined : 'edit', recording ? t('shortcutRecording') : t('changeShortcut'), {
         id: `${inputId}-record`,
-        type: 'button',
-        className: 'dsh-pe-btn dsh-pe-btn-secondary dsh-pe-shortcut-button',
         disabled: !recording && notReady,
+        className: 'dsh-pe-btn dsh-pe-shortcut-button',
         'aria-pressed': recording,
         onClick: () => {
           if (recording) setRecording(false)
           else { setMessage(null); setRecording(true) }
         },
-      }, recording ? t('shortcutRecording') : t('changeShortcut')),
-      h('button', {
+      }),
+      iconButton('reset', t('resetShortcut'), {
         id: `${inputId}-reset`,
-        type: 'button',
         className: 'dsh-pe-btn dsh-pe-shortcut-button',
         disabled: notReady || recording,
         onClick: () => { void save({ type: 'reset', id: commandId }) },
-      }, t('resetShortcut')),
-      entry.binding === null ? null : h('button', {
+      }),
+      entry.binding === null ? null : iconButton('unlink', t('unbindShortcut'), {
         id: `${inputId}-unbind`,
-        type: 'button',
         className: 'dsh-pe-btn dsh-pe-shortcut-button',
         disabled: notReady || recording,
         onClick: () => { void save({ type: 'set', id: commandId, binding: null }) },
-      }, t('unbindShortcut'))),
+      })),
     message === null ? null : h('p', {
       id: `${inputId}-message`,
       className: `dsh-pe-hint dsh-pe-shortcut-message${message.kind === 'error' ? ' dsh-pe-hint-warn' : ''}`,

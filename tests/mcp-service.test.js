@@ -5,45 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ChatToolboxService, { createHostManifest } from '../index.js'
 import TYPERT_REMOTE from '../remote.js'
-
-function createRow({ id = 'mcp-manager', config = {}, inherited = {} } = {}) {
-  return {
-    entry: { options: { id, name: '@deepseek-ai/dsh-mcp-manager', config }, fiber: { state: 'active' } },
-    inherited,
-    override: config,
-  }
-}
-
-function createEditor(row, { editError, onEdit } = {}) {
-  return {
-    documentPath: '/home/.dsh/profiles/desktop/cordis.patch.yml',
-    configuration: () => (row === undefined ? [] : [row]),
-    async edit(entry, change) {
-      if (editError !== undefined) throw editError
-      const next = change(entry.options.config ?? {}, row?.inherited ?? {})
-      entry.options.config = next
-      if (row !== undefined) row.override = next
-      onEdit?.(next)
-    },
-  }
-}
-
-function createManager({ views = [], probeResult, probeError, restartError } = {}) {
-  const calls = []
-  return {
-    list: () => views,
-    async probe(name, options) {
-      calls.push({ op: 'probe', name, options })
-      if (probeError !== undefined) throw probeError
-      return probeResult ?? { ok: true, toolNames: ['a'], truncated: false, durationMs: 1, closeConfirmed: true }
-    },
-    async restart(name) {
-      calls.push({ op: 'restart', name })
-      if (restartError !== undefined) throw restartError
-    },
-    calls,
-  }
-}
+import { createRow, createEditor, createManager } from './mcp-fixtures.js'
 
 async function createService({ manager, editor } = {}) {
   const ctx = new Context()

@@ -15,6 +15,7 @@ import {
   RecallableUserNodeView,
   RecallToastOverlay,
   SIDEBAR_ACTIVITY_BAR_STYLES,
+  MARKS,
   en,
   mountActivityBarTitles,
   mountFootActionTooltipPlacement,
@@ -73,6 +74,17 @@ function createStore(initial) {
       state = next
       for (const fn of [...listeners]) fn()
     },
+  }
+}
+
+/** Capture globals a test replaces, then restore them in the same order. */
+function captureGlobals(...keys) {
+  const previous = new Map(keys.map(key => [key, globalThis[key]]))
+  return () => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
   }
 }
 
@@ -466,346 +478,156 @@ test('MESSAGE_RECALL_STYLES uses only theme tokens with no hardcoded hex/rgb col
   assert.equal(MESSAGE_RECALL_STYLES.includes('${EASE}'), false)
 })
 
-test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column with a chat-bubble toggle', () => {
+test('SIDEBAR_ACTIVITY_BAR_STYLES paints the 46px icon column over the sidebar root', () => {
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
   // The shell root becomes the positioning context for the column.
-  assert.match(css, /\[data-slot='sidebar'\] > div:has\(\[data-sidebar-scrollport\]\)\s*\{[^}]*position:\s*relative;/s)
+  assert.match(css, /\[data-ctb-sb-wide\]\s*\{[^}]*position:\s*relative;/s)
   // The icon column spans the whole sidebar, so the scroll region must stop
-  // being the navigation's containing block. The host styles that region from a
-  // CSS module, so it only answers to generated class names: the release is
-  // structural, and it must drop BOTH the host's `position: relative` and the
-  // `container-type: size` that independently qualify it as a containing block.
+  // being the navigation's containing block: both the host's position and the
+  // container-type that independently qualifies it have to go.
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\)\s*\{[^}]*position:\s*static;[^}]*container-type:\s*normal;[^}]*padding-inline-start:\s*46px;/s,
+    /\[data-ctb-sb-region\]\s*\{[^}]*position:\s*static;[^}]*container-type:\s*normal;[^}]*padding-inline-start:\s*46px;/s,
   )
-  // The region's bottom fade is dropped with it; re-anchored to the root it
-  // would paint over the account button.
-  assert.match(css, /\[data-sidebar-scrollport\]\) > span\[aria-hidden='true'\]\s*\{[^}]*display:\s*none;/s)
-  // Content column is offset to make room for the icon column.
-  assert.match(css, /padding-inline-start:\s*46px;/)
-  // Navigation is lifted out of the scrolling grid into the icon column, flush
-  // with the chat toggle at the head and the account button at the foot.
+  // The region's bottom fade goes with the released containing block.
+  assert.match(css, /\[data-ctb-sb-region\] > span\[aria-hidden='true'\]\s*\{[^}]*display:\s*none;/s)
+  // Navigation is lifted into the column, flush with the toggle and the account
+  // button, and keeps its own scrolling.
   assert.match(
     css,
-    /scrollport\] > nav\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*3px;[^}]*width:\s*40px;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*none;/s,
+    /\[data-sidebar-scrollport\] > nav\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*3px;[^}]*width:\s*40px;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*none;/s,
   )
-  // The head clears the chat toggle (8px + 36px), the New Session row
-  // (38px bar + 6px gap), and keeps the panel navigation at y=128 so it lines
-  // up with the collapsed rail's reserved New Session slot.
-  assert.match(css, /scrollport\] > nav\s*\{[^}]*padding:\s*88px 0 48px;/s)
-  // The activity bar reuses the sidebar fill, so the two columns read as one
-  // surface; a 0.5px divider on the column's inner edge is what separates them.
-  // Both the full-height strip and the nav paint the fill (the nav sits above
-  // any host background on the scroll region), and the strip is border-box so
-  // the divider lands exactly on the 46px boundary with the workspace list.
+  // The head clears the toggle (8 + 36) and the New Session row so the panel
+  // navigation starts at y=128 in both sidebar states.
+  assert.match(css, /\[data-sidebar-scrollport\] > nav\s*\{[^}]*padding:\s*88px 0 48px;/s)
+  // Both the strip and the nav paint the sidebar fill, so the two columns read
+  // as one surface separated by a single opaque 1px rule.
   assert.match(css, /--dsh-mr-activity-bar-fill:\s*var\(--dsw-specific-sidebar-fill\)/s)
-  assert.match(css, /scrollport\] > nav\s*\{[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s)
+  assert.match(css, /\[data-sidebar-scrollport\] > nav\s*\{[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s)
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*46px;[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s,
+    /\[data-ctb-sb-wide\]\s*::before\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*46px;[^}]*background:\s*var\(--dsh-mr-activity-bar-fill\);/s,
   )
-  // The divider is an opaque 1px rule at a fixed x, not a blurry 0.5px border.
-  // It sits at 45px — INSIDE the 46px band — so the centre column's composer
-  // and status-bar surfaces cannot paint over its bottom half.
+  // The divider sits at 45px, the last pixel INSIDE the band, so the centre
+  // column's surfaces cannot paint over its lower half.
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\)\s*::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;[^}]*background:\s*var\(--dsw-alias-border-l3\);/s,
+    /\[data-ctb-sb-wide\]\s*::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;[^}]*background:\s*var\(--dsw-alias-border-l3\);/s,
   )
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:not\(:has\(\[data-sidebar-scrollport\]\)\)::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;/s,
-  )
-  // Every icon in the expanded column is centred inside the 46px band painted
-  // on the root: inset = (46 - box) / 2, so 3px for the 40px nav/row/launcher
-  // boxes and 5px for the 36px toggle. Anchoring these to the host's inline
-  // padding instead put the whole column 5px right of the band's centre, which
-  // read as icons hugging the band's right edge.
-  assert.match(css, /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*width:\s*46px;/s)
-  assert.match(css, /:has\(\[data-slot='sidebar\.brand\.name'\]\) > button\[data-sidebar-toggle\]\s*\{[^}]*inset-inline-start:\s*5px;/s)
-  assert.match(css, /> div > div:has\(> \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
-  assert.match(css, /> div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
-  assert.match(css, /> div > div:has\(button\.bt-return\)[^{]*\{[^}]*inset-inline-start:\s*3px;/s)
-  // Labels and unpin controls are hidden, buttons become 36px icon squares.
-  assert.match(css, /> nav button > span:not\(:first-child\)\s*\{[^}]*display:\s*none;/s)
-  assert.match(css, /> nav > div > :nth-child\(n \+ 2\)\s*\{[^}]*display:\s*none;/s)
-  assert.match(css, /> nav button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
-  // The host changes panel glyphs from 16px (wide) to 18px (rail); pin one
-  // size in both states so toggling cannot pop the icons.
-  assert.match(css, /> nav button svg,[^{}]*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s)
-  // The host's rail-entry keyframes start at opacity 0 and translate 49px.
-  // The rail already occupies its final coordinates in both states, so that
-  // animation is what reads as blinking; keep the controls stable.
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\] > nav,[\s\S]*?\[data-sidebar-collapsed='true'\][\s\S]*?animation:\s*none\s*!important;/s,
-  )
-  // A sidebar toggle suppresses only the frame/root width transition for that
-  // commit; the centre must never sweep across the rail during the swap.
-  assert.match(
-    css,
-    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{[^}]*transition:\s*none\s*!important;/s,
-  )
-  assert.match(
-    css,
-    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]:not\(\[data-sidebar-drawer\]\) \[data-slot='sidebar'\] > div\s*\{[^}]*transition:\s*none\s*!important;/s,
-  )
-  // The existing collapse toggle is moved into the head of the column and
-  // re-skinned as a chat bubble drawn from the button's own ink. Its 5px inset
-  // is the same band centring as the nav: (46 - 36) / 2.
-  assert.match(css, /> button\[data-sidebar-toggle\]\s*\{[^}]*position:\s*absolute;[^}]*top:\s*8px;[^}]*inset-inline-start:\s*5px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
-  assert.match(css, /\[data-sidebar-toggle\] > svg,\s*\[data-slot='sidebar'\] \[data-sidebar-toggle\] > span:not\(\[data-slot\]\)\s*\{[^}]*display:\s*none\s*!important;/s)
-  assert.match(css, /\[data-sidebar-toggle\]::before\s*\{[^}]*background-color:\s*currentColor;[^}]*(?:-webkit-)?mask-image:\s*url\("data:image\/svg\+xml,[^"]+%3Cpath[^"]+"\);/s)
-  // Expanded New Session row spans the activity bar from y=0 and resets the
-  // host's Windows (0,4,0) `margin-top: 6px` rule so the New Session button at
-  // y=48 keeps a uniform 4px gap below the toggle (8..44) and above nav (88+).
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);[^}]*margin:\s*0\s*!important;/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*2px;/s,
-  )
-  // Additive session actions (e.g. DeepSeek chat import) drop the wide card
-  // chrome and match the collapsed rail's flat 36x36 button and 18px glyph.
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:not\(:first-child\)\s*\{[^}]*background:\s*transparent;/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:not\(:first-child\):hover\s*\{[^}]*background:\s*var\(--dsw-alias-interactive-bg-hover\);/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) \[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\[data-sidebar-collapsed='true'\][^{}]*\[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s,
-  )
-  // Active entry gets an accent bar; the account launcher anchors to the foot.
-  assert.match(css, /button\[aria-current='page'\]\)::before\s*\{[^}]*var\(--dsw-alias-state-business-primary\)/s)
-  assert.match(css, /\[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*width:\s*40px;/s)
-  const accountLabelRule = /:is\(button\[aria-haspopup='menu'\], button\[aria-haspopup='dialog'\], button\.bt-settings-trigger\) > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s
-  assert.match(css, accountLabelRule, 'all three account trigger variants hide their labels')
-  assert.match(css, /button\.bt-settings-trigger\)\s*\{[^}]*margin-inline:\s*auto !important;\s*font-size:\s*0\s*!important;\s*overflow:\s*hidden\s*!important;\s*\}/s,
-    'the icon-only account button clips any residual text')
-  assert.match(css, /:not\(:first-child\)\s*\{\s*display:\s*none\s*!important;/s,
-    'non-avatar children are hidden with important specificity')
+  assert.match(css, /\[data-ctb-sb-rail\]::after\s*\{[^}]*inset-inline-start:\s*45px;[^}]*width:\s*1px;/s)
+  // Every icon is centred inside the band: 3px for the 40px boxes, 5px for the
+  // 36px toggle, so toggling cannot shift the column.
+  assert.match(css, /\[data-ctb-sb-foot\]\s*\{[^}]*inset-inline-start:\s*3px;/s)
+  assert.match(css, /\[data-ctb-sb-logo\][^{]* > button\[data-sidebar-toggle\]\s*\{[^}]*inset-inline-start:\s*5px;/s)
+  assert.match(css, /\[data-ctb-sb-new\]\s*\{[^}]*inset-inline-start:\s*3px;/s)
+  assert.match(css, /\[data-ctb-sb-return\]\[data-ctb-sb\]\s*\{[^}]*inset-inline-start:\s*3px;/s)
+})
+
+test('SIDEBAR_ACTIVITY_BAR_STYLES pins one button, icon and paint contract in every state', () => {
+  const css = SIDEBAR_ACTIVITY_BAR_STYLES
+  const contract = /\{[^}]*box-sizing:\s*border-box\s*!important;[^}]*width:\s*36px\s*!important;[^}]*height:\s*36px\s*!important;[^}]*padding:\s*0\s*!important;[^}]*color:\s*var\(--dsw-alias-label-primary\)\s*!important;[^}]*transform:\s*none\s*!important;/s
+  assert.match(css, contract, 'one rule fixes geometry and ink for every activity-bar button')
+  // One optical glyph size in both states: the host changes 16px to 18px.
+  assert.match(css, /\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s)
+  assert.match(css, /-webkit-mask-size:\s*18px 18px !important;[^}]*mask-size:\s*18px 18px !important;/s)
+  // Hover, focus, disabled and expanded states come from one :is() list per
+  // state instead of one long selector per button.
+  assert.match(css, /:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled="true"\]\)[^{]*\{[^}]*background-color:\s*var\(--dsw-alias-interactive-bg-hover\)\s*!important;/s)
+  assert.match(css, /:is\(:disabled, \[aria-disabled='true'\]\)\s*\{[^}]*opacity:\s*0\.48/s)
+  // Account labels are hidden and the launcher is centred at a fixed 36px.
+  assert.match(css, /:is\(button\[aria-haspopup='menu'\], button\[aria-haspopup='dialog'\], button\.bt-settings-trigger\) > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /div:has\(button\[aria-haspopup\]\)\s*\{[^}]*flex:\s*0 0 36px\s*!important;[^}]*width:\s*36px\s*!important;[^}]*margin-inline:\s*auto\s*!important;/s,
     'the launcher wrapper is centred at a fixed 36px in both states')
   // Workspace list keeps its own scrolling next to the column.
   assert.match(
     css,
-    /\[data-slot='sidebar'\] > div \[data-sidebar-scrollport\]:has\(\[data-slot='sidebar\.workspaces'\]\)\s*\{[^}]*grid-template-rows:\s*8px 0 2px minmax\(0,\s*1fr\);[^}]*container-type:\s*normal;[^}]*overflow-y:\s*clip;/s,
+    /\[data-ctb-sb-scrollport\]\s*\{[^}]*grid-template-rows:\s*8px 0 2px minmax\(0,\s*1fr\);[^}]*container-type:\s*normal;[^}]*overflow-y:\s*clip;/s,
   )
   assert.match(css, /\[data-slot='sidebar\.workspaces'\] \[data-sidebar-list-area\]\s*\{[^}]*overflow-y:\s*auto;/s)
-  // Expanded geometry is pinned to the expanded sidebar; the Windows rail has
-  // its own explicit collapsed guards below, and only the toggle skin is shared.
+  // A sidebar toggle suppresses only the frame/root width transition.
+  assert.match(
+    css,
+    /html\[data-windows-titlebar\]\[data-mr-sidebar-snap\] \[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{[^}]*transition:\s*none\s*!important;/s,
+  )
+})
+
+test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a real 46px Windows rail after the collapse', () => {
+  const css = SIDEBAR_ACTIVITY_BAR_STYLES
+  assert.match(
+    css,
+    /html\[data-windows-titlebar\]\[data-ctb-agent\] \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div\[data-ctb-sb-railcol\]\s*\{[^}]*width:\s*46px;[^}]*overflow:\s*visible;[^}]*var\(--dsw-specific-sidebar-fill\)/s,
+  )
+  // The centre clears the rail through the MainPanel wrapper, not a direct child.
+  assert.match(css, /\[data-ctb-sb-railcenter\]\s*\{[^}]*margin-inline-start:\s*46px;/s)
+  // The chat toggle and the real New Session button take the first two slots.
+  assert.match(css, /\[data-ctb-sb-raillogo\]\s*\{[^}]*height:\s*44px;[^}]*padding:\s*8px 0 0;/s)
+  assert.match(
+    css,
+    /\[data-ctb-sb-railnew\] > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;/s,
+  )
+  // The navigation keeps the remaining flow space and the foot is restored.
+  assert.match(css, /\[data-ctb-sb-railregion\]\s*\{[^}]*order:\s*1;[^}]*flex:\s*1 1 auto;[^}]*margin-top:\s*44px;/s)
+  assert.match(
+    css,
+    /\[data-ctb-sb-railregion\] > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*46px;[^}]*overflow-y:\s*auto;/s,
+  )
+  assert.match(
+    css,
+    /\[data-ctb-sb-railfoot\]\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*display:\s*flex;[^}]*width:\s*46px;/s,
+  )
+})
+
+test('the activity bar matches on markers instead of structural :has()', () => {
+  const css = SIDEBAR_ACTIVITY_BAR_STYLES
+  // Every anchor the marker module maintains must be referenced by the sheet...
+  for (const mark of Object.values(MARKS)) {
+    assert.ok(css.includes('[' + mark + ']'), 'stylesheet never uses ' + mark)
+  }
+  // ...and the document-wide guard plus the structural chains are gone. One
+  // :has() survives on purpose: the account launcher wrapper, a single selector
+  // that is not an ancestor of every rule.
+  assert.equal(css.includes('.bt-title-toggle, .bt-leftcol'), false, 'the DS Bot :has() guard must not return')
+  // Count code only: the rationale comments above are allowed to name it. Every
+  // surviving occurrence must be the account launcher's own wrapper.
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const remaining = [...code.matchAll(/:has\([^()]*\)/g)].map(match => match[0])
+  assert.ok(remaining.length > 0)
+  for (const selector of remaining) {
+    assert.equal(selector, ':has(button[aria-haspopup])', 'only the account launcher may use :has()')
+  }
+  // No rule may be left unscoped: a global selector here would be re-matched on
+  // every mutation in the conversation.
+  const guards = [
+    'data-ctb-', '[data-sidebar-toggle]', "[data-sidebar-collapsed='true']", '[data-mr-sidebar-snap]',
+    '[data-chat-toolbox-dock-host]', '[data-sidebar-scrollport]', "[data-slot='sidebar", '[data-windows-titlebar]',
+    '[data-chat-toolbox-status-dock]', '[data-chat-toolbox-update-active]', '[data-side][data-mr-session-tip]',
+    '@media', '@keyframes',
+  ]
   const blockRules = css
     .split('\n')
     .filter(line => /^\S/.test(line) && line.trim().endsWith('{') && !line.startsWith('/*') && !line.startsWith('@') && !/^(from|to|\d+%)\b/.test(line.trim()))
   assert.ok(blockRules.length >= 12)
   for (const line of blockRules) {
-    assert.ok(
-      line.includes('[data-sidebar-scrollport]')
-        || line.includes('[data-sidebar-toggle]')
-        || line.includes("[data-sidebar-collapsed='true']")
-        || line.includes('[data-mr-sidebar-snap]')
-        // The fixed status host is guarded by the same DS Bot :has() clause
-        // but is intentionally outside the scrolling sidebar subtree.
-        || line.includes('body > [data-chat-toolbox-dock-host]')
-        || line.endsWith('[data-side][data-mr-session-tip] {'),
-      `expected an expanded, collapsed-rail, or toggle-only guard on selector: ${line}`,
-    )
-
-    // Host styles are CSS modules: their class names are generated at build
-    // time, so a selector written against a literal host class silently never
-    // matches. Reach every host element structurally instead.
-    assert.equal(
-      /\.(scrollRegion|scrollFade|scrollArea|root|panelList|registry)\b/.test(line),
-      false,
-      `host CSS-module class selector cannot match: ${line}`,
-    )
-    assert.equal(
-      /\.dsw-/.test(line),
-      false,
-      `host primitive class selector is not a supported contract: ${line}`,
-    )
+    assert.ok(guards.some(guard => line.includes(guard)), `unscoped activity-bar rule: ${line}`)
+    assert.equal(/\.(scrollRegion|scrollFade|scrollArea|root|panelList|registry)\b/.test(line), false,
+      `host CSS-module class selector cannot match: ${line}`)
+    assert.equal(/\.dsw-/.test(line), false, `host primitive class selector is not a supported contract: ${line}`)
   }
 })
 
-test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host collapses its sidebar track', () => {
+test('the activity bar stays inert in DS Bot mode and styles the Classic Agent return action', () => {
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  const notDsBot = String.raw`:not\(:has\(\.bt-title-toggle, \.bt-leftcol, \.bt-foot-account, \[data-bt-layout\], \[data-bt-motion\]\)\)`
-  // Desktop Windows gives a collapsed sidebar a zero-width grid track and hides
-  // its panelList/footArea. Restore a real 46px column without overwriting the
-  // frame's inline grid tracks or disturbing a live right panel.
-  assert.match(
-    css,
-    new RegExp(
-      String.raw`html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*46px;[^}]*overflow:\s*visible;[^}]*var\(--dsw-specific-sidebar-fill\)`,
-      's',
-    ),
-  )
-  // AppFrame nests the main slot below CenterColumn > MainPanel. Matching only
-  // a direct main-slot child leaves the centre at x=0 and overlaps the header
-  // with the rail, so the selector must look through that wrapper.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*46px;/s,
-  )
-  assert.equal(
-    css.includes("> div:has(> [data-slot='main']) {\n  margin-inline-start: 46px;"),
-    false,
-    'the centre selector must not require main to be a direct child',
-  )
-  // The chat toggle must leave the Windows caption and occupy the same first
-  // 36px slot as the expanded activity bar (y=48-84), not the 28px caption box.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> button\[data-sidebar-toggle\]\)\s*\{[^}]*height:\s*44px;[^}]*padding:\s*8px 0 0;/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > button\[data-sidebar-toggle\]\s*\{[^}]*position:\s*static;[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*border-radius:\s*var\(--dsw-radius-md, 12px\)/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;[^}]*mask-size:\s*18px 18px;/s,
-  )
-  // The real New Session button moves out of the caption into the rail's
-  // second 36px slot, directly below the chat/collapse toggle.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][^{}]* > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;/s,
-  )
-  // Additive New Session actions move below the navigation instead of sitting
-  // between the toggle and the panel list.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*order:\s*2;[^}]*flex:\s*none;[^}]*width:\s*46px;[^}]*margin:\s*0 0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s,
-  )
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > nav\)\s*\{[^}]*order:\s*1;[^}]*flex:\s*1 1 auto;[^}]*margin-top:\s*44px;/s,
-  )
-  // The original nav stays mounted and scrollable in the remaining flow space
-  // rather than absolutely overlapping the actions.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav\s*\{[^}]*position:\s*static;[^}]*display:\s*flex;[^}]*flex:\s*1 1 auto;[^}]*gap:\s*4px;[^}]*width:\s*46px;[^}]*padding:\s*0 0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);[^}]*overflow-y:\s*auto;/s,
-  )
-  assert.match(css, /\[data-sidebar-collapsed='true'\][^{}]* > div > nav > div,[^{}]*\{[^}]*width:\s*36px;/s)
-  assert.match(css, /\[data-sidebar-collapsed='true'\][\s\S]*? > div > nav button\s*\{[^}]*height:\s*36px;/s)
-  // The account/settings footer is restored too; it must not inherit the
-  // Windows host's `display: none` on the collapsed foot area.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*display:\s*flex;[^}]*width:\s*46px;/s,
-  )
-  // Both expanded and collapsed settings trigger rows share the same 4px
-  // vertical margin so the account button never jumps vertically on toggle.
-  assert.match(
-    css,
-    new RegExp(
-      String.raw`\[data-sidebar-scrollport\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child,\s*html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child\s*\{[^}]*margin:\s*4px 0;`,
-      's',
-    ),
-  )
-  // The rail is Windows-only and never affects the overlay drawer.
-  assert.match(
-    css,
-    new RegExp(String.raw`html\[data-windows-titlebar\]${notDsBot} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\)`),
-  )
+  // The marker module keeps html[data-ctb-agent] off while a DS Bot shell is
+  // mounted, which is what makes every activity-bar rule inert there.
+  assert.match(css, /html\[data-ctb-agent\] \[data-slot='sidebar'\] > div\[data-ctb-sb-wide\]/)
+  assert.match(css, /\[data-ctb-sb-hasreturn\] > div\[data-ctb-sb-new\]/)
+  assert.match(css, /\[data-ctb-sb-rail\]\[data-ctb-sb-hasreturn\] > div\[data-ctb-sb-railnew\]/)
+  assert.match(css, /button\.bt-return/)
+  assert.match(css, /> \.bt-return-name,[\s\S]*?> \.bt-return-swap\s*\{\s*display:\s*none;/s)
+  assert.match(css, /> \.bt-mark\s*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s)
 })
 
-test('SIDEBAR_ACTIVITY_BAR_STYLES shares one button/icon/paint contract across wide, rail and transition states', () => {
-  const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  const contract = /\{[^}]*box-sizing:\s*border-box\s*!important;[^}]*width:\s*36px\s*!important;[^}]*height:\s*36px\s*!important;[^}]*padding:\s*0\s*!important;[^}]*color:\s*var\(--dsw-alias-label-primary\)\s*!important;[^}]*transform:\s*none\s*!important;/s
-  assert.match(css, contract, 'one rule fixes geometry and ink for every activity-bar button')
-  const buttons = css.slice(0, css.search(contract)).split('}').at(-1)
-  for (const mode of ["[data-sidebar-scrollport]", "[data-sidebar-collapsed='true']"]) {
-    assert.ok(buttons.split('\n').some(line => line.includes(mode) && line.includes("[data-slot='sidebar.session.action'] button,")),
-      `new session and import must share the 36px button box in ${mode}`)
-  }
-  assert.match(css, /\[data-slot='sidebar\.session\.action'\] button,[^{}]*\{[^}]*border:\s*0 !important;/s)
-  assert.match(css, /button:first-of-type[\s\S]*?width:\s*36px\s*!important;/s,
-    'panel and footer selectors target the primary button, never secondary actions')
-  assert.match(css, /button\.dshRemoteExitLink\s*\{[^}]*display:\s*none\s*!important;[^}]*width:\s*0\s*!important;/s,
-    'Remote’s second exit action cannot be revived by the shared primary-button contract')
-  assert.match(css, /\.dshRemoteSidebarEntry,[\s\S]*?button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px\s*!important;/s)
-  assert.match(css, /button svg,[\s\S]*?\[data-chat-toolbox-status-dock\] > svg\s*\{[^}]*width:\s*18px\s*!important;[^}]*height:\s*18px\s*!important;[^}]*color:\s*inherit;/s)
-  assert.match(css, /\[data-sidebar-toggle\]::before,[\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px\s*!important;[^}]*mask-size:\s*18px 18px\s*!important;/s)
-  assert.match(css, /:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled="true"\]\)[^{}]*\{[^}]*interactive-bg-hover\)[^;]*!important;[^}]*transform:\s*none !important;/s)
-  assert.match(css, /:is\(:disabled, \[aria-disabled='true'\]\)\s*\{[^}]*opacity:\s*0\.48\s*!important;/s)
-  assert.match(css, /\[aria-expanded='true'\]\s*\{[^}]*interactive-bg-hover\)[^;]*!important;/s,
-    'an open More menu keeps its selected background')
-  // The snap rule must cancel the parent's fade/slide too, not just animations
-  // on the button. It is limited to non-drawer, non-macOS shell transitions.
-  assert.match(css, /\[data-mr-sidebar-snap\][^{]*\[data-animating\]:not\(\[data-sidebar-drawer\]\)[^{]*\[data-slot='sidebar'\] > div > \*\s*\{[^}]*opacity:\s*1\s*!important;[^}]*transform:\s*none\s*!important;[^}]*transition:\s*none\s*!important;/s)
-  assert.match(css, /\[data-mr-sidebar-snap\][^{]*\[data-animating\]:not\(\[data-sidebar-drawer\]\)\s*\{[^}]*transition:\s*none\s*!important;/s,
-    'drawer toggles keep their normal overlay motion')
-})
 
-test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic Agent mode return action', () => {
-  const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  const notDsBot = ':not(:has(.bt-title-toggle, .bt-leftcol, .bt-foot-account, [data-bt-layout], [data-bt-motion]))'
-  // Selectors must never nest `html ... html` (impossible in DOM, silently disables rules).
-  const selectorLines = css
-    .split('\n')
-    .filter(line => /^\S/.test(line) && (line.trim().endsWith('{') || line.trim().endsWith(',')) && !line.startsWith('/*'))
-  for (const line of selectorLines) {
-    assert.equal(
-      /\bhtml\b.*\bhtml\b/.test(line.replace(/:is\([^)]+\)/g, '')),
-      false,
-      `selector must not nest html inside html: ${line}`,
-    )
-    // ds-bot's SettingsShell keeps .bt-settings-row mounted in Classic Agent mode,
-    // so guarding on it would hide the activity bar when exiting DS Bot mode.
-    assert.equal(
-      line.includes('.bt-settings-row'),
-      false,
-      `DS Bot guard must not match SettingsShell (.bt-settings-row): ${line}`,
-    )
-  }
-  // Every expanded and Windows-rail rule excludes DS Bot mode so DSH's hidden sidebar
-  // stays 0px wide (preventing ds-bot from subtracting 56px from _centerCol margin)
-  // and its hidden footer never paints a second settings icon over DS Bot.
-  assert.match(css, new RegExp(String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)},`))
-  assert.match(css, new RegExp(String.raw`html${escapeRegExp(notDsBot)} \[data-slot='sidebar'\] > div:has\(\[data-sidebar-scrollport\]\)`))
-  assert.match(
-    css,
-    new RegExp(
-      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> \[data-slot='sidebar'\]\)\s*\{[^}]*width:\s*46px;`,
-      's',
-    ),
-  )
-  assert.match(
-    css,
-    new RegExp(
-      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\]:not\(\[data-sidebar-drawer\]\) > div:has\(> div \[data-slot='main'\]\)\s*\{[^}]*margin-inline-start:\s*46px;`,
-      's',
-    ),
-  )
-  assert.match(
-    css,
-    new RegExp(
-      String.raw`html\[data-windows-titlebar\]${escapeRegExp(notDsBot)} \[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{`,
-      's',
-    ),
-  )
-  // Classic Agent mode renders button.bt-return (and fallback button.bt-settings-trigger);
-  // keep them icon-only and clear of additive session actions.
-  assert.match(css, /:is\([^\n]+\) button\.bt-return,[^{}]*\{[^}]*width:\s*36px !important;[^}]*height:\s*36px !important;/s)
-  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-block-end:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
-  assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*margin-bottom:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
-  assert.match(css, /button\[aria-haspopup='dialog'\][^{}]*\{[^}]*width:\s*36px !important;\s*height:\s*36px !important;/s,
-    'the default SettingsRoot fallback (dialog) shares the account icon contract')
-  assert.match(css, /button\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;\s*\}/s)
-})
-
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 function guardDocument(t) {
   const handlers = new Map()
@@ -879,7 +701,7 @@ test('mountActivityBarTitles mirrors aria-label to native title on hover and cle
 })
 
 test('mountPinnedNavWheelGuard stops propagation only while overflowing nav has scroll room', () => {
-  const prevWindow = globalThis.window
+  const restore = captureGlobals('window')
   let registered = null
   let removed = false
   globalThis.window = {
@@ -944,15 +766,11 @@ test('mountPinnedNavWheelGuard stops propagation only while overflowing nav has 
 
     dispose()
     assert.equal(removed, true)
-  } finally {
-    if (prevWindow === undefined) delete globalThis.window
-    else globalThis.window = prevWindow
-  }
+  } finally { restore() }
 })
 
 test('mountSidebarSnapGuard marks sidebar-collapse commits only and cleans up', () => {
-  const prevDocument = globalThis.document
-  const prevObserver = globalThis.MutationObserver
+  const restore = captureGlobals('document', 'MutationObserver')
   const attributes = new Map()
   let callback = null
   let options = null
@@ -984,12 +802,7 @@ test('mountSidebarSnapGuard marks sidebar-collapse commits only and cleans up', 
     dispose()
     assert.equal(attributes.has('data-mr-sidebar-snap'), false)
     assert.equal(disconnected, true)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-    if (prevObserver === undefined) delete globalThis.MutationObserver
-    else globalThis.MutationObserver = prevObserver
-  }
+  } finally { restore() }
 })
 
 test('settings action rows use a distinct class from message action rows', () => {
@@ -1001,7 +814,7 @@ test('settings action rows use a distinct class from message action rows', () =>
 })
 
 test('mountStylesheet injects combined styles into document.head and cleans up on dispose', () => {
-  const prevDocument = globalThis.document
+  const restore = captureGlobals('document')
   const appended = []
   let removed = false
   globalThis.document = {
@@ -1034,10 +847,7 @@ test('mountStylesheet injects combined styles into document.head and cleans up o
     assert.equal(removed, false)
     dispose()
     assert.equal(removed, true)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-  }
+  } finally { restore() }
 })
 
 test('session tips ignore chat output, clamp to the right edge and release all listeners', t => {
@@ -1412,7 +1222,7 @@ test('panelMenuTargetOf recognises only unpinnable launcher rows inside the side
 })
 
 test('mountPanelContextMenu opens the shared menu on right click and unpins through the host control', () => {
-  const prevDocument = globalThis.document
+  const restore = captureGlobals('document')
   const handlers = new Map()
   globalThis.document = {
     addEventListener(type, fn, capture) {
@@ -1482,14 +1292,11 @@ test('mountPanelContextMenu opens the shared menu on right click and unpins thro
     dispose()
     assert.equal(handlers.size, 0)
     assert.equal(unregistered, true)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-  }
+  } finally { restore() }
 })
 
 test('mountPanelContextMenu opens from the keyboard on a focused launcher', () => {
-  const prevDocument = globalThis.document
+  const restore = captureGlobals('document')
   const handlers = new Map()
   globalThis.document = {
     addEventListener(type, fn) { handlers.set(type, fn) },
@@ -1510,10 +1317,7 @@ test('mountPanelContextMenu opens from the keyboard on a focused launcher', () =
     handlers.get('keydown')({ target: rowButton, key: 'Enter', defaultPrevented: false, preventDefault() {}, stopPropagation() {} })
     assert.equal(opened.length, 2)
     dispose()
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-  }
+  } finally { restore() }
 })
 
 test('PanelUnpinIcon draws the filled pushpin the launcher row uses', () => {
@@ -1559,8 +1363,7 @@ test('registerPanelMenuIcons occupies the keyed contextMenu.icon slot and withdr
 })
 
 test('mountPanelContextMenu releases the shared popup width floor for its own menu only', () => {
-  const prevDocument = globalThis.document
-  const prevObserver = globalThis.MutationObserver
+  const restore = captureGlobals('document', 'MutationObserver')
   const attrs = new Set()
   const popup = {
     hasAttribute: name => attrs.has(name),
@@ -1630,12 +1433,7 @@ test('mountPanelContextMenu releases the shared popup width floor for its own me
     dispose()
     assert.equal(removed, true, 'styles are withdrawn with the menu')
     assert.equal(listeners.size, 0)
-  } finally {
-    if (prevDocument === undefined) delete globalThis.document
-    else globalThis.document = prevDocument
-    if (prevObserver === undefined) delete globalThis.MutationObserver
-    else globalThis.MutationObserver = prevObserver
-  }
+  } finally { restore() }
 })
 
 // --- persisted launcher pins ----------------------------------------------------
@@ -1720,7 +1518,7 @@ test('writePanelPins persists the hidden launcher names through the config form'
 })
 
 test('mountPanelPins records an unpin, replays it after the next start, and forgets a re-pin', async () => {
-  const prevObserver = globalThis.MutationObserver
+  const restoreObserver = captureGlobals('MutationObserver')
   const observers = []
   globalThis.MutationObserver = class {
     constructor(callback) { this.callback = callback; observers.push(this) }
@@ -1767,13 +1565,12 @@ test('mountPanelPins records an unpin, replays it after the next start, and forg
     assert.equal(value().panelPins.length, 1)
   } finally {
     restore()
-    if (prevObserver === undefined) delete globalThis.MutationObserver
-    else globalThis.MutationObserver = prevObserver
+    restoreObserver()
   }
 })
 
 test('mountPanelPins waits for the config snapshot before replaying the stored pins', async () => {
-  const prevObserver = globalThis.MutationObserver
+  const restoreObserver = captureGlobals('MutationObserver')
   globalThis.MutationObserver = class {
     constructor(callback) { this.callback = callback }
     observe() {}
@@ -1800,7 +1597,6 @@ test('mountPanelPins waits for the config snapshot before replaying the stored p
     dispose()
   } finally {
     restore()
-    if (prevObserver === undefined) delete globalThis.MutationObserver
-    else globalThis.MutationObserver = prevObserver
+    restoreObserver()
   }
 })

@@ -4,7 +4,7 @@ import React from 'react'
 const h = React.createElement
 
 /** Shared attributes of every card glyph: 16px, stroked, decorative. */
-function glyph(size, children) {
+function glyph(size, ...children) {
   return h('svg', {
     viewBox: '0 0 16 16',
     width: size,
@@ -16,7 +16,7 @@ function glyph(size, children) {
     strokeLinejoin: 'round',
     'aria-hidden': true,
     focusable: 'false',
-  }, children)
+  }, ...children)
 }
 
 /**

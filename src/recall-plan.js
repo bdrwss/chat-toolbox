@@ -16,40 +16,27 @@ const BOUNDARY_STOP_TYPES = new Set([
   'tool/result',
 ])
 
-// Session logs are append-only. A suffix index is extended only toward older
-// events that a caller actually asks about, so planning never replays turns
-// before the requested target. Appending changes the length and starts fresh.
-const suffixIndexes = new WeakMap()
+// Keep one summary per append-only log. A new target starts at its own
+// position, so even the first request never touches an unrelated prefix.
+const suffixes = new WeakMap()
 
-function suffixCounts(events, targetSeq) {
-  let index = suffixIndexes.get(events)
-  if (!index || index.length !== events.length) {
-    const base = events.length
-    index = {
-      length: base,
-      scannedTo: base,
-      users: [],
-      tools: [],
-      assistants: [],
-    }
-    index.users[base] = 0
-    index.tools[base] = 0
-    index.assistants[base] = 0
-    suffixIndexes.set(events, index)
+function suffixCounts(events, target) {
+  const end = events.length
+  let prev = suffixes.get(events)
+  if (prev?.target !== target || prev.end > end) {
+    prev = { target, end: target, users: 0, tools: false, assistants: false }
   }
-  while (index.scannedTo > targetSeq) {
-    const i = --index.scannedTo
+  if (prev.end === end) return prev
+  const next = { ...prev, end }
+  for (let i = prev.end; i < end; i++) {
     const event = events[i]
-    index.users[i] = index.users[i + 1] + (isRecallableUserMessage(event) ? 1 : 0)
-    index.tools[i] = index.tools[i + 1]
-      + (event?.type === 'tool/call' || event?.type === 'tool/result' ? 1 : 0)
-    index.assistants[i] = index.assistants[i + 1] + (event?.type === 'assistant/message' ? 1 : 0)
+    if (isRecallableUserMessage(event)) next.users++
+    else if (event?.type === 'tool/call' || event?.type === 'tool/result') next.tools = true
+    else if (event?.type === 'assistant/message') next.assistants = true
   }
-  return {
-    users: index.users[targetSeq],
-    tools: index.tools[targetSeq],
-    assistants: index.assistants[targetSeq],
-  }
+  // Publish only after a complete scan, even if reading an event throws.
+  suffixes.set(events, next)
+  return next
 }
 
 /**
@@ -238,9 +225,7 @@ export function computeRecallPlan(events, targetSeq) {
 
   // Analyze everything at and after targetSeq for user-facing toast context.
   const { text, attachmentCount } = extractMessageContentSummary(targetEvent.data?.content)
-  const suffix = suffixCounts(events, targetSeq)
-  const hadToolCalls = suffix.tools > 0
-  const hadAssistantOutput = suffix.assistants > 0
+  const { tools: hadToolCalls, assistants: hadAssistantOutput, users } = suffixCounts(events, targetSeq)
 
   let strategy
   let boundarySeq = null
@@ -274,6 +259,6 @@ export function computeRecallPlan(events, targetSeq) {
     content: Array.isArray(targetEvent.data?.content) ? targetEvent.data.content : [],
     hadToolCalls,
     hadAssistantOutput,
-    removedMessageCount: Math.max(1, suffix.users),
+    removedMessageCount: Math.max(1, users),
   }
 }

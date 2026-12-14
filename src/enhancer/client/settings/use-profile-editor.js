@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createCustomProfile, DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { useConfig } from './hooks.js'
 import { useModelCatalog } from './models.js'
@@ -13,6 +13,17 @@ import {
 const EMPTY_PROFILES = []
 export const PENDING_PROFILE_VALUE = '__dsh_pe_new_profile__'
 const NOTICE_DURATION_MS = 1000
+
+// Saved profile IDs are arbitrary strings, including Object prototype keys.
+function withDraft(current, id, profile, changed = false) {
+  const drafts = { __proto__: null, ...current.drafts }
+  const dirty = new Set(current.dirty)
+  if (profile === undefined) delete drafts[id]
+  else drafts[id] = profile
+  if (changed) dirty.add(id)
+  else dirty.delete(id)
+  return { drafts, dirty }
+}
 
 /**
  * Settings state machine for the Prompt enhancement section.
@@ -32,7 +43,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
   const activeExists = activeProfile !== undefined || activeBuiltin !== undefined
   const [navVersion, setNavVersion] = useState(() => navigation?.request ?? 0)
   const [draftState, setDraftState] = useState(() => ({
-    drafts: { ...(draftStore?.drafts ?? {}) },
+    drafts: { __proto__: null, ...draftStore?.drafts },
     dirty: new Set(draftStore?.dirty ?? []),
   }))
   const [pendingProfile, setPendingProfile] = useState(() => (
@@ -76,7 +87,8 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
   useEffect(() => {
     if (value === undefined) return
     setDraftState(current => {
-      const nextDrafts = {}
+      if (!profiles.length && !current.dirty.size && !Object.keys(current.drafts).length) return current
+      const nextDrafts = Object.create(null)
       const nextDirty = new Set()
       for (const profile of profiles) {
         const existing = current.drafts[profile.id]
@@ -104,8 +116,11 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
   const writable = snapshot.writable === true && snapshot.status === 'ready'
   const validation = draft === undefined ? null : validateDraft(draft, t, profiles, isCreating ? null : draft.id)
 
-  const write = async (ops, successMessage, failureMessage = t('saveFailed')) => {
-    if (busy) return false
+  // A second event can arrive before the disabled state renders.
+  const writing = useRef(false)
+  const write = useCallback(async (ops, successMessage, failureMessage = t('saveFailed')) => {
+    if (busy || writing.current) return false
+    writing.current = true
     setBusy(true)
     try {
       const accepted = await form.mutate(ops)
@@ -124,9 +139,10 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       setError(failureMessage)
       return false
     } finally {
+      writing.current = false
       setBusy(false)
     }
-  }
+  }, [busy, form, t])
 
   const cancelCreate = () => {
     if (busy) return
@@ -143,23 +159,14 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       setPendingProfile(current => current === null ? null : { ...current, ...patch })
       return
     }
-    if (active === DEFAULT_PROFILE_ID || activeProfile === undefined) return
-    const id = active
-    const persisted = activeProfile
+    if (activeProfile === undefined) return
     setDraftState(current => {
-      const nextDraft = { ...(current.drafts[id] ?? persisted), ...patch }
-      const nextDirty = new Set(current.dirty)
-      if (isExactProfileMatch(nextDraft, persisted)) nextDirty.delete(id)
-      else nextDirty.add(id)
-      return {
-        drafts: { ...current.drafts, [id]: nextDraft },
-        dirty: nextDirty,
-      }
+      const next = { ...(current.drafts[active] ?? activeProfile), ...patch }
+      return withDraft(current, active, next, !isExactProfileMatch(next, activeProfile))
     })
   }
 
   const selectProfile = async nextId => {
-    if (nextId === PENDING_PROFILE_VALUE) return
     if (isCreating && nextId === active) {
       cancelCreate()
       return
@@ -206,14 +213,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       setPromptOpen(false)
       if (latestPending !== null && !sameDraft(latestPending, created)) {
         const migrated = { ...latestPending, id: created.id }
-        setDraftState(current => {
-          const nextDirty = new Set(current.dirty)
-          nextDirty.add(created.id)
-          return {
-            drafts: { ...current.drafts, [created.id]: migrated },
-            dirty: nextDirty,
-          }
-        })
+        setDraftState(current => withDraft(current, created.id, migrated, true))
       }
       setConfirmDelete(undefined)
       return
@@ -229,12 +229,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       setDraftState(current => {
         const latest = current.drafts[targetId]
         if (latest !== undefined && !sameDraft(latest, savedProfile)) return current
-        const nextDirty = new Set(current.dirty)
-        nextDirty.delete(targetId)
-        return {
-          drafts: { ...current.drafts, [targetId]: { ...savedProfile } },
-          dirty: nextDirty,
-        }
+        return withDraft(current, targetId, { ...savedProfile })
       })
       setConfirmDelete(undefined)
       // A completed save ends the edit session: collapse back to the summary view.
@@ -333,15 +328,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
 
   const discard = () => {
     if (isCreating || draft === undefined || activeProfile === undefined) return
-    const id = draft.id
-    setDraftState(current => {
-      const nextDirty = new Set(current.dirty)
-      nextDirty.delete(id)
-      return {
-        drafts: { ...current.drafts, [id]: { ...activeProfile } },
-        dirty: nextDirty,
-      }
-    })
+    setDraftState(current => withDraft(current, draft.id, { ...activeProfile }))
     setConfirmDelete(undefined)
     setError(undefined)
     setNotice(undefined)
@@ -367,13 +354,7 @@ export function useProfileEditor({ form, navigation, draftStore, listModels, t }
       t('saved'),
     )
     if (accepted) {
-      setDraftState(current => {
-        const nextDrafts = { ...current.drafts }
-        delete nextDrafts[id]
-        const nextDirty = new Set(current.dirty)
-        nextDirty.delete(id)
-        return { drafts: nextDrafts, dirty: nextDirty }
-      })
+      setDraftState(current => withDraft(current, id, undefined))
       setDetailsOpen(false)
       setPromptOpen(false)
       setConfirmDelete(undefined)

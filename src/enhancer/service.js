@@ -276,8 +276,9 @@ export class PromptEnhancerService extends TypertRemoteService {
         }
       }
     }
-    try {
+    const run = async () => {
       const assembled = await this.readContext(material, profile, sessionId, signal)
+      signal.throwIfAborted()
       const modelPayload = assembled.context === undefined ? payload : { ...payload, context: assembled.context }
       const instruction = buildUserInstruction(profile, modelPayload, {
         hasImages: assembled.images.length > 0,
@@ -311,6 +312,17 @@ export class PromptEnhancerService extends TypertRemoteService {
         text: text.trim() === 'UNCHANGED' ? payload.prompt : text,
         ...(notes === undefined ? {} : { notes }),
       }
+    }
+    // A provider can stop yielding without observing its signal. Let the Host
+    // settle the request even while that provider is still waiting on I/O.
+    let onAbort
+    try {
+      signal.throwIfAborted()
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      return await Promise.race([aborted, run()])
     } catch (error) {
       if (callerSignal.aborted || this.lifetime.signal.aborted) throw error
       if (timedOut) throw failure('timeout', 'Prompt enhancement timed out')
@@ -325,6 +337,7 @@ export class PromptEnhancerService extends TypertRemoteService {
       this.ctx.logger.warn(`prompt-enhancer: model request failed${code ? ` (${code})` : ''}`)
       throw failure('failed', 'The model request failed')
     } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
       clearTimeout(timer)
     }
   }

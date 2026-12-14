@@ -31,8 +31,8 @@ function list({ overview, t, matches, open, add }) {
     cards.push(card({
       key: skill.name, Icon: SkillIcon, kind: 'skill', name: skill.name,
       subtitle: skill.path, badges: badges(skill, t), description: skill.description,
-    }, action(t('hubSkillDetail'), () => open('detail', skill.name)),
-    skill.managed ? action(t('hubSkillRemove'), () => open('remove', skill.name), manifestBlocked(overview)) : null))
+    }, action('info', t('hubSkillDetail'), () => open('detail', skill.name)),
+    skill.managed ? action('remove', t('hubSkillRemove'), () => open('remove', skill.name), manifestBlocked(overview)) : null))
   }
   return section(t('hubSkillsCatalog'), cards, t(overview.skills.length ? 'hubSkillNoMatch' : 'hubSkillsEmpty'), overview.skills.length ? null : add)
 }
