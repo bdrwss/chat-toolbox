@@ -59,14 +59,24 @@ jobs:
       - name: Pack the exact tarball used for npm and GitHub
         run: pnpm pack
 
-      - name: Publish with npm Trusted Publishing and verify availability
+      - name: Publish with the repository npm token and verify availability
         shell: bash
+        env:
+          # The package is owned by the maintainer's npm account (shas001); its
+          # Trusted Publisher is not configured, so publish with the same
+          # repository secret that shipped v4.1.0. Provenance still comes from
+          # the GitHub OIDC token (`id-token: write`).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN secret is not set; cannot publish to npm"
+            exit 1
+          fi
           VERSION="${GITHUB_REF_NAME#v}"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          TARGET="dsh-toolbox@$VERSION"
-          FILE="dsh-toolbox-$VERSION.tgz"
+          TARGET="dsh-chat-toolbox@$VERSION"
+          FILE="dsh-chat-toolbox-$VERSION.tgz"
           test -s "$FILE"
           INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$FILE" | openssl base64 -A)"
           published() {
@@ -76,7 +86,7 @@ jobs:
             integrity="$(npm view "$TARGET" dist.integrity 2>/dev/null)" || return 1
             [[ "$integrity" = "$INTEGRITY" ]] || return 1
             url="$(npm view "$TARGET" dist.tarball 2>/dev/null)" || return 1
-            [[ "$url" = "https://registry.npmjs.org/dsh-toolbox/-/$FILE" ]] || return 1
+            [[ "$url" = "https://registry.npmjs.org/dsh-chat-toolbox/-/$FILE" ]] || return 1
             status="$(curl -fs --max-time 25 --range 0-0 -o /dev/null -w '%{http_code}' "$url")" || return 1
             [[ "$status" = 206 ]]
           }
@@ -85,7 +95,7 @@ jobs:
             exit 0
           fi
           if ! npm publish "./$FILE" --access public --provenance >/dev/null 2>&1; then
-            echo "::error::The registry did not accept this release. Verify OIDC and version ownership."
+            echo "::error::The registry did not accept this release. Verify NPM_TOKEN and version ownership."
             exit 1
           fi
           for attempt in 1 2 3 4 5 6 7 8; do
@@ -110,5 +120,5 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" ./*.tgz \
             --verify-tag \
-            --title "dsh-toolbox $GITHUB_REF_NAME" \
+            --title "dsh-chat-toolbox $GITHUB_REF_NAME" \
             --generate-notes

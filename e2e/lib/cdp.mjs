@@ -171,7 +171,7 @@ export async function loadBrowserModule(cdp, entry, globalName) {
   // the current package root. The npm tarball does not contain an e2e directory.
   const entryPoint = entry === 'e2e/lib/hub-fixture.js' ? fileURLToPath(new URL('./hub-fixture.js', import.meta.url)) : entry
   const { outputFiles } = await build({
-    entryPoints: [entryPoint], alias: { 'dsh-toolbox': process.cwd() },
+    entryPoints: [entryPoint], alias: { 'dsh-chat-toolbox': process.cwd() },
     bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
   })
   const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })

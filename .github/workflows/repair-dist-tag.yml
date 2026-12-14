@@ -20,9 +20,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          test "$(npm view "dsh-toolbox@$VERSION" version)" = "$VERSION"
-          url="$(npm view "dsh-toolbox@$VERSION" dist.tarball)"
-          [[ "$url" = "https://registry.npmjs.org/dsh-toolbox/-/dsh-toolbox-$VERSION.tgz" ]] || exit 1
+          test "$(npm view "dsh-chat-toolbox@$VERSION" version)" = "$VERSION"
+          url="$(npm view "dsh-chat-toolbox@$VERSION" dist.tarball)"
+          [[ "$url" = "https://registry.npmjs.org/dsh-chat-toolbox/-/dsh-chat-toolbox-$VERSION.tgz" ]] || exit 1
           status="$(curl -fs --max-time 25 --range 0-0 -o /dev/null -w '%{http_code}' "$url")"
           test "$status" = 206
-          echo "Verified dsh-toolbox@$VERSION. Review and retag using an authenticated maintainer account."
+          echo "Verified dsh-chat-toolbox@$VERSION. Review and retag using an authenticated maintainer account."

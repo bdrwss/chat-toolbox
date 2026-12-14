@@ -77,7 +77,7 @@ async function harness(t, { forms = true, loading = false } = {}) {
 
 test('live form mounts each feature once, applies newer switches before a late poll and unloads everything', async t => {
   const h = await harness(t)
-  assert.deepEqual(h.mounts, ['dsh-toolbox'])
+  assert.deepEqual(h.mounts, ['dsh-chat-toolbox'])
   assert.deepEqual([...h.locales], ['chat-toolbox'])
   assert.equal(h.slots.size, 3)
   assert.equal(getChatZhLive().enabled, false)

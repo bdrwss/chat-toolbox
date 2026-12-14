@@ -1,6 +1,6 @@
 # 会话工具箱浏览器回归
 
-在项目根目录执行以下命令。第一个参数必须是本机可信的 `dsh-toolbox` npm 归档的**绝对路径**。省略分组时执行 `all`。
+在项目根目录执行以下命令。第一个参数必须是本机可信的 `dsh-chat-toolbox` npm 归档的**绝对路径**。省略分组时执行 `all`。
 
 ```text
 node e2e/isolated.mjs <绝对路径.tgz> [smoke|hub|workspace|sidebar-icons|sidebar-footer|sidebar-notices|sidebar-performance|all]
@@ -16,14 +16,14 @@ node e2e/isolated.mjs <绝对路径.tgz> [smoke|hub|workspace|sidebar-icons|side
 Windows PowerShell 示例，按实际文件名修改路径。
 
 ```powershell
-$package = (Resolve-Path -LiteralPath './artifacts/dsh-toolbox-0.0.1.tgz').Path
+$package = (Resolve-Path -LiteralPath './artifacts/dsh-chat-toolbox-0.0.1.tgz').Path
 node e2e/isolated.mjs $package all
 ```
 
 Linux 示例，可单独运行真实界面冒烟。
 
 ```bash
-node e2e/isolated.mjs "$PWD/artifacts/dsh-toolbox-0.0.1.tgz" smoke
+node e2e/isolated.mjs "$PWD/artifacts/dsh-chat-toolbox-0.0.1.tgz" smoke
 ```
 
 已有归档时无需重新构建。需要自行制作本地归档时，可先运行 `pnpm build`，创建 `artifacts/` 目录，再运行 `pnpm pack --pack-destination artifacts`。

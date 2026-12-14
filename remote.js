@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createTypertRemoteInfo } from './src/vendor/typert-remote-info.js'
 import { DOCUMENT_LIMITS } from './src/enhancer/documents.js'
 
-const PACKAGE = 'dsh-toolbox'
+const PACKAGE = 'dsh-chat-toolbox'
 
 // Fields pair a lazy validator with its public wire description. Never read
 // validation constraints back from the mutable JSON exposed to callers.

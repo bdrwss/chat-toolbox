@@ -29,7 +29,7 @@ export { SYSTEM_PROMPT }
 /**
  * Prompt enhancement Host service.
  *
- * The merged `dsh-toolbox` plugin owns the Loader row, so this service is
+ * The merged `dsh-chat-toolbox` plugin owns the Loader row, so this service is
  * constructed by the toolbox plugin with the same Context and the same resolved
  * configuration object. It registers the `promptEnhancer` Cordis service in that
  * fiber, which keeps it resolvable by the Typert Gateway exactly like a plugin

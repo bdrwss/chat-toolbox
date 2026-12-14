@@ -6,6 +6,7 @@
  *   pnpm run release minor            # -> 2.2.0
  *   pnpm run release major            # -> 3.0.0
  *   pnpm run release 2.5.0            # explicit version
+ *   pnpm run release 0.0.1            # tag the version already in package.json (first release of a baseline)
  *
  * Flags: --dry-run  print the plan and change nothing
  *        --no-push  commit and tag locally, do not push
@@ -62,6 +63,10 @@ function gitOutput(args) {
 function nextVersion(current, spec) {
   if (spec === undefined) fail('missing version argument: patch | minor | major | <x.y.z>')
   if (/^\d+\.\d+\.\d+$/.test(spec)) {
+    // Releasing the version already in package.json is allowed: it tags the
+    // current commit without a bump commit. Useful for the first release of a
+    // baseline whose version was set when the code was merged.
+    if (spec === current) return spec
     const before = current.split('.').map(Number)
     const after = spec.split('.').map(Number)
     const changed = after.findIndex((value, index) => value !== before[index])
@@ -80,6 +85,7 @@ const manifestText = readFileSync(manifestPath, 'utf8')
 const manifest = JSON.parse(manifestText)
 const current = manifest.version
 const next = nextVersion(current, target)
+const releasingCurrent = next === current
 const tag = `v${next}`
 const message = `chore(release): ${tag}`
 
@@ -90,7 +96,7 @@ if (gitOutput(['status', '--porcelain']) !== '') {
 const branch = gitOutput(['rev-parse', '--abbrev-ref', 'HEAD'])
 if (branch !== 'main') fail(`expected branch main, found "${branch}"`)
 
-console.log(`\nrelease ${current} -> ${next}  (tag ${tag})${dryRun ? '  [dry run]' : ''}`)
+console.log(`\nrelease ${releasingCurrent ? `${next} (current package.json version)` : `${current} -> ${next}`}  (tag ${tag})${dryRun ? '  [dry run]' : ''}`)
 
 if (gitOutput(['tag', '--list', tag])) fail('a release tag with this name already exists')
 if (!dryRun) run(pnpm, ['install', '--frozen-lockfile'])
@@ -119,16 +125,19 @@ if (!skipChangelogCheck && !new RegExp(`^## ${next.replaceAll('.', '\\.')}\\b`, 
 }
 
 if (dryRun) {
-  console.log('\n[dry run] would: bump package.json, commit, tag, and ' + (push ? 'push main + tag' : 'stop before pushing'))
+  const plan = releasingCurrent ? 'tag the current commit' : 'bump package.json, commit, tag'
+  console.log(`\n[dry run] would: ${plan}, and ` + (push ? 'push main + tag' : 'stop before pushing'))
   process.exit(0)
 }
 
-const bumped = manifestText.replace(`"version": "${current}"`, `"version": "${next}"`)
-if (!bumped.includes(`"version": "${next}"`)) fail('failed to rewrite the version field in package.json')
-writeFileSync(manifestPath, bumped, 'utf8')
+if (!releasingCurrent) {
+  const bumped = manifestText.replace(`"version": "${current}"`, `"version": "${next}"`)
+  if (!bumped.includes(`"version": "${next}"`)) fail('failed to rewrite the version field in package.json')
+  writeFileSync(manifestPath, bumped, 'utf8')
 
-run(git, ['add', 'package.json'])
-run(git, ['commit', '-m', message])
+  run(git, ['add', 'package.json'])
+  run(git, ['commit', '-m', message])
+}
 run(git, ['tag', '-a', tag, '-m', `${manifest.name} ${tag}`])
 
 if (push) {
@@ -136,5 +145,5 @@ if (push) {
   run(git, ['push', 'origin', tag])
   console.log(`\n✓ pushed ${tag}. Check the Release workflow for publication status.`)
 } else {
-  console.log(`\n✓ committed and tagged ${tag} locally; push main and the tag to publish`)
+  console.log(`\n✓ tagged ${tag} locally; push main and the tag to publish`)
 }

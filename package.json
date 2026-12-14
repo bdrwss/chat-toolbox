@@ -1,5 +1,5 @@
 {
-  "name": "dsh-toolbox",
+  "name": "dsh-chat-toolbox",
   "version": "0.0.1",
   "description": "DeepSeek Harness toolbox for session recall, workspace navigation, Chinese UI, PromptCraft, experts, skills and MCP health.",
   "keywords": [

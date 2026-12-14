@@ -5,7 +5,7 @@ import remote from '../../remote.js'
 
 // The merged bundle publishes one Remote info for both namespaces, so the
 // enhancement endpoints are selected by id instead of by declaration index.
-const PACKAGE = 'dsh-toolbox'
+const PACKAGE = 'dsh-chat-toolbox'
 const byId = endpoint => {
   const found = remote.descriptors.find(descriptor => descriptor.id === `${PACKAGE}#${endpoint}`)
   assert.ok(found, `missing Remote descriptor: ${endpoint}`)

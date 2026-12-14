@@ -1,14 +1,14 @@
 /** Browser entry for the isolated Hub check. All data stays on this page. */
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { HubPage } from 'dsh-toolbox/src/hub-surface.js'
-import { hubEn } from 'dsh-toolbox/src/hub/locale.js'
-import { mountStylesheet } from 'dsh-toolbox/src/styles/stylesheet.js'
-import { mcpSettingsEn } from 'dsh-toolbox/src/mcp/page.js'
-import { RetentionSettingsPage, settingsEn } from 'dsh-toolbox/src/settings-page.js'
-import { ProfileSettingsPage } from 'dsh-toolbox/src/enhancer/client/settings/page.js'
-import { createProfileDraftStore } from 'dsh-toolbox/src/enhancer/client/settings/draft-store.js'
-import { en } from 'dsh-toolbox/src/enhancer/client/locale.js'
+import { HubPage } from 'dsh-chat-toolbox/src/hub-surface.js'
+import { hubEn } from 'dsh-chat-toolbox/src/hub/locale.js'
+import { mountStylesheet } from 'dsh-chat-toolbox/src/styles/stylesheet.js'
+import { mcpSettingsEn } from 'dsh-chat-toolbox/src/mcp/page.js'
+import { RetentionSettingsPage, settingsEn } from 'dsh-chat-toolbox/src/settings-page.js'
+import { ProfileSettingsPage } from 'dsh-chat-toolbox/src/enhancer/client/settings/page.js'
+import { createProfileDraftStore } from 'dsh-chat-toolbox/src/enhancer/client/settings/draft-store.js'
+import { en } from 'dsh-chat-toolbox/src/enhancer/client/locale.js'
 
 const removeStyles = mountStylesheet()
 

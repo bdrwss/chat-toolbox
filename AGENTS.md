@@ -1,4 +1,4 @@
-# dsh-toolbox 维护约定
+# dsh-chat-toolbox 维护约定
 
 1. 根 `client.js` 只由 `pnpm build` 生成。改浏览器输入后重建，运行 `tests/artifact.test.js` 验证内存产物逐字节一致。
 2. `index.js` 与 `remote.js` 是手写 ESM。协议定义、严格校验、来源位置与测试一起更新。
@@ -11,6 +11,6 @@
 9. 仅维护 `pnpm-lock.yaml`，使用固定 pnpm 和精确版本依赖。
 10. 不重写 main 历史，不强推。
 11. 禁止提交依赖目录、认证资料、环境文件、运行数据、测试工作区、`.validation` 和 `artifacts`。验证时使用隔离的 HOME、USERPROFILE、DSH_HOME 和临时目录。请勿记录认证链接、模型输入、密钥、未经处理的连接错误或用户配置。
-12. `package.json`、`cordis.patch.yml`、`remote.js` 与 Host manifest、构建包装、产物断言共用 `dsh-toolbox` 身份。变更发布身份按主版本变更管理。
+12. `package.json`、`cordis.patch.yml`、`remote.js` 与 Host manifest、构建包装、产物断言共用 `dsh-chat-toolbox` 身份。变更发布身份按主版本变更管理。
 
 新增界面优先使用 DSH 令牌与现有组件，覆盖悬停、按下、禁用、键盘焦点及 Esc。图标需有可访问名称和提示。改配置、快照或文件恢复逻辑时，务必加入权限、失败及重试测试。

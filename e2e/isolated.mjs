@@ -152,7 +152,7 @@ export async function runCli(argv, runSmoke) {
     await writeFile(join(profile, 'cordis.patch.yml'), patch + '\n\n- id: workspace-controller\n  config:\n    documentsDirectory: ' + JSON.stringify(workspace) + '\n')
     stage = 'installing the local tarball with dsh plugin and pnpm'
     await execute(['plugin', '--profile', 'web', 'add', archive, '--ignore-scripts'], 300_000)
-    const installed = join(profile, 'node_modules', 'dsh-toolbox')
+    const installed = join(profile, 'node_modules', 'dsh-chat-toolbox')
     if (!(await stat(join(installed, 'client.js'))).isFile()) throw new Error('Missing plugin')
     console.log('Isolated DSH web profile and local package ready')
     for (const [name, entry] of suites) {

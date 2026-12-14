@@ -255,7 +255,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.deepEqual(descriptor.methods.map(m => m.method).sort(), methods)
 
   const manifest = createHostManifest()
-  assert.equal(manifest.package, 'dsh-toolbox')
+  assert.equal(manifest.package, 'dsh-chat-toolbox')
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])

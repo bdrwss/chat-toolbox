@@ -56,7 +56,7 @@ const options = {
       })
     },
   }],
-  banner: { js: `window.__ModuleLoader__.load({id:'dsh-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}` },
+  banner: { js: `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}` },
   footer: { js: '\nreturn module.exports;}});' },
 }
 
