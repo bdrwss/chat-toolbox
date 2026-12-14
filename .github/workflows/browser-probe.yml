@@ -1,0 +1,36 @@
+name: browser probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Probe browser discovery and launch
+        run: |
+          echo "google-chrome: $(command -v google-chrome || true)"
+          echo "chromium: $(command -v chromium || true)"
+          ls -l /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser 2>&1 || true
+          google-chrome --version 2>&1 || true
+          chromium --version 2>&1 || true
+          node --input-type=module -e "
+            import { resolveBrowser, launchBrowser } from './e2e/lib/cdp.mjs'
+            try { console.log('resolved:', resolveBrowser()) } catch (e) { console.log('RESOLVE_ERROR:', e.message) }
+            try {
+              const b = await launchBrowser()
+              console.log('launched:', b.endpoint.replace(/ws:\/\/127\.0\.0\.1:\d+/, 'ws://127.0.0.1:<port>'))
+              await b.close()
+            } catch (e) { console.log('LAUNCH_ERROR:', e.message) }
+          "
+          echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+          id
