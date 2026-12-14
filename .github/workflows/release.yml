@@ -90,22 +90,32 @@ jobs:
             status="$(curl -fs --max-time 25 --range 0-0 -o /dev/null -w '%{http_code}' "$url")" || return 1
             [[ "$status" = 206 ]]
           }
-          if published; then
-            echo "Verified existing $TARGET"
-            exit 0
+          latest() {
+            [[ "$(npm view dsh-chat-toolbox dist-tags.latest 2>/dev/null)" = "$VERSION" ]]
+          }
+          if ! published; then
+            # npm 11 refuses an implicit `latest` tag for a version below the
+            # registry's highest one (the 4.x line). Publish under `next` first,
+            # then move `latest` explicitly so 0.0.x becomes the default install.
+            set +e
+            LOG="$(npm publish "./$FILE" --access public --provenance --tag next 2>&1)"
+            STATUS=$?
+            set -e
+            printf '%s\n' "$LOG"
+            if [ "$STATUS" -ne 0 ]; then
+              echo "::error::npm publish failed for $TARGET (exit $STATUS). Verify NPM_TOKEN, repository.url and version ownership."
+              exit 1
+            fi
           fi
-          if ! npm publish "./$FILE" --access public --provenance >/dev/null 2>&1; then
-            echo "::error::The registry did not accept this release. Verify NPM_TOKEN and version ownership."
-            exit 1
-          fi
+          npm dist-tag add "$TARGET" latest
           for attempt in 1 2 3 4 5 6 7 8; do
-            if published; then
-              echo "Verified $TARGET and tarball integrity"
+            if published && latest; then
+              echo "Verified $TARGET, tarball integrity and latest dist-tag"
               exit 0
             fi
             sleep "$((attempt * 10))"
           done
-          echo "::error::Could not confirm version, integrity and HTTP 206 for the release"
+          echo "::error::Could not confirm version, integrity, latest dist-tag and HTTP 206 for the release"
           exit 1
 
       - name: Create GitHub Release with tarball

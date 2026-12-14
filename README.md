@@ -1,6 +1,6 @@
 # 会话工具箱 · dsh-chat-toolbox
 
-这个 DeepSeek Harness 插件把六项可独立开关的功能放在同一行 Loader 配置里。包名为 `dsh-chat-toolbox`，配置行 ID 沿用 `chat-toolbox`。正式版本为 0.0.1，仅适配 DSH 0.3.0-rc.2。安装前请同时核对桌面版本和 `dsh --version`，旧版同名安装包可能带有不兼容的依赖。
+这个 DeepSeek Harness 插件把六项可独立开关的功能放在同一行 Loader 配置里。包名为 `dsh-chat-toolbox`，配置行 ID 沿用 `chat-toolbox`。正式版本为 0.0.2，仅适配 DSH 0.3.0-rc.2。安装前请同时核对桌面版本和 `dsh --version`，旧版同名安装包可能带有不兼容的依赖。
 
 ## 从哪里开始
 
@@ -30,7 +30,7 @@ pnpm build
 if ($LASTEXITCODE -ne 0) { throw '构建失败' }
 pnpm pack --pack-destination artifacts
 if ($LASTEXITCODE -ne 0) { throw '打包失败' }
-$package = (Resolve-Path -LiteralPath 'artifacts/dsh-chat-toolbox-0.0.1.tgz').Path
+$package = (Resolve-Path -LiteralPath 'artifacts/dsh-chat-toolbox-0.0.2.tgz').Path
 node e2e/isolated.mjs $package all
 ```
 
