@@ -52,9 +52,12 @@ export async function launchBrowser({ executable } = {}) {
   let control
   try {
     const endpoint = await new Promise((resolve, reject) => {
-      const fail = () => reject(new Error('Browser failed to expose a local DevTools endpoint'))
-      const timer = setTimeout(fail, 25_000)
       let buffer = ''
+      const fail = () => {
+        const detail = process.env.E2E_DEBUG === '1' && buffer.trim() ? `: ${buffer.trim().slice(-600)}` : ''
+        reject(new Error('Browser failed to expose a local DevTools endpoint' + detail))
+      }
+      const timer = setTimeout(fail, 25_000)
       child.stderr.setEncoding('utf8')
       const read = chunk => {
         buffer = (buffer + chunk).slice(-4096)
@@ -319,4 +322,3 @@ export async function openContextMenu(cdp, selector) {
     element.dispatchEvent(new MouseEvent('contextmenu', shared))
   }, selector)
 }
-
