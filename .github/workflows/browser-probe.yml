@@ -16,21 +16,27 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Probe browser discovery and launch
+      - name: Probe inside the isolated environment used by isolated.mjs
         run: |
-          echo "google-chrome: $(command -v google-chrome || true)"
-          echo "chromium: $(command -v chromium || true)"
-          ls -l /usr/bin/google-chrome /usr/bin/chromium /usr/bin/chromium-browser 2>&1 || true
-          google-chrome --version 2>&1 || true
-          chromium --version 2>&1 || true
           node --input-type=module -e "
-            import { resolveBrowser, launchBrowser } from './e2e/lib/cdp.mjs'
-            try { console.log('resolved:', resolveBrowser()) } catch (e) { console.log('RESOLVE_ERROR:', e.message) }
+            import { mkdtemp, mkdir } from 'node:fs/promises'
+            import { tmpdir } from 'node:os'
+            import { join } from 'node:path'
+            const dir = await mkdtemp(join(tmpdir(), 'probe-iso-'))
+            const home = join(dir, 'user'), temp = join(dir, 'temp')
+            await mkdir(home, { recursive: true }); await mkdir(temp, { recursive: true })
+            const env = { HOME: home, USERPROFILE: home, DSH_HOME: join(dir, 'dsh'), XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local', 'share'), XDG_STATE_HOME: join(home, '.local', 'state'), XDG_CACHE_HOME: join(home, '.cache'), TEMP: temp, TMP: temp, TMPDIR: temp }
+            for (const v of Object.values(env)) await mkdir(v, { recursive: true })
+            const keep = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PROCESSOR_ARCHITECTURE', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'LANG', 'LC_ALL', 'E2E_BROWSER', 'E2E_TIMINGS'])
+            const dropped = Object.keys(process.env).filter(k => !keep.has(k.toUpperCase()))
+            console.log('dropped env keys:', dropped.join(','))
+            for (const k of dropped) delete process.env[k]
+            Object.assign(process.env, env, { CI: 'true', NO_COLOR: '1' })
+            const m = await import('./e2e/lib/cdp.mjs')
+            try { console.log('resolved:', m.resolveBrowser()) } catch (e) { console.log('RESOLVE_ERROR:', e.message) }
             try {
-              const b = await launchBrowser()
+              const b = await m.launchBrowser()
               console.log('launched:', b.endpoint.replace(/ws:\/\/127\.0\.0\.1:\d+/, 'ws://127.0.0.1:<port>'))
               await b.close()
             } catch (e) { console.log('LAUNCH_ERROR:', e.message) }
           "
-          echo "apparmor userns restriction: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
-          id
