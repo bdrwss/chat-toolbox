@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import renderer from 'react-test-renderer'
-import { ConfirmDialog, Modal } from '../src/client/dialog.js'
+import { ConfirmDialog, Modal } from '../src/shared/dialog.js'
 
 const { act } = renderer
 const h = React.createElement

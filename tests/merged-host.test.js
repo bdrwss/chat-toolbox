@@ -38,7 +38,7 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
     assert.equal(root.chatToolbox.snapshots.statePath, join(sandbox, 'file-snapshots.json'))
     assert.equal(root.chatToolbox.baselines.statePath, join(sandbox, 'workspace-baselines.json'))
     assert.equal(root.chatToolbox.chatZhDictPath, join(sandbox, 'chat-zh.json'))
-    assert.equal(root.chatToolbox.snapshots.legacyStatePath, join(process.env.DSH_HOME, 'message-recall-pro', 'file-snapshots.json'))
+    assert.equal(root.chatToolbox.history.path, join(sandbox, 'session-versions.json'))
     assert.equal(
       root.promptEnhancer.ctx,
       root.chatToolbox.ctx,
@@ -49,7 +49,7 @@ test('one Loader row provides both Remote services on the same Cordis fiber', as
 
     // Exactly one contribution per package + face, declaring both services.
     assert.equal(registered.length, 1)
-    assert.equal(registered[0].package, 'dsh-chat-toolbox')
+    assert.equal(registered[0].package, 'dsh-toolbox')
     assert.deepEqual(registered[0].model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
     assert.equal(registered[0].invocations.length, Object.keys(TYPERT_REMOTE.methods).length)
   } finally {

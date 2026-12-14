@@ -9,11 +9,10 @@
  * survives a tab switch.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DIALOG_STYLES } from '../client/dialog.js'
-import { SETTINGS_STYLES } from '../client/settings-ui.js'
-import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
-import { useRemoteKey } from '../client/utils.js'
-import { McpSectionIcon, McpSettingsPage } from '../mcp/page.js'
+import { DIALOG_STYLES } from '../shared/dialog.js'
+import { SETTINGS_STYLES } from '../shared/settings-ui.js'
+import { TOAST_STYLES, ToastViewport, useToasts } from '../shared/toast.js'
+import { useRemoteKey } from '../shared/utils.js'
 import { ExpertsTab } from './experts-tab.js'
 import { SkillsTab } from './skills-tab.js'
 import { ExpertIcon, HubPanelIcon, SkillIcon } from './icons.js'
@@ -30,7 +29,7 @@ const HUB_PANEL_ORDER = 20
 const TABS = Object.freeze([
   { id: 'experts', label: 'hubTabExperts', Icon: ExpertIcon },
   { id: 'skills', label: 'hubTabSkills', Icon: SkillIcon },
-  { id: 'connectors', label: 'hubTabConnectors', Icon: McpSectionIcon },
+  { id: 'connectors', label: 'hubTabConnectors' },
 ])
 
 const noopSubscribe = () => () => {}
@@ -60,13 +59,27 @@ function useHubStatus(remote) {
   return { source, status: base && { skills: base.skills, experts: experts ?? base.experts, connectors: connectors ?? base.connectors } }
 }
 
-/** Only the selected tab follows the user across Hosts. */
-export function HubPage(props) {
-  const [tab, setTab] = useState('experts')
-  return h(HubContent, { ...props, key: useRemoteKey(props.remote), tab, setTab })
+function heading(t, flags, key) {
+  if (flags.hubEnabled === false) return t('hubTabConnectors')
+  if (flags.mcpEnabled === false) return t('hubLibrary')
+  return t(key)
 }
 
-function HubContent({ remote, t, startSession, sessionId: explicitSessionId, selection, tab, setTab }) {
+// The client composition root supplies the connector surface. Neither domain imports its sibling.
+export function createHub({ Page, Icon }) {
+  function HubPage(props) {
+    const flags = props.flags ?? {}
+    const tabs = TABS.filter(entry => entry.id === 'connectors' ? flags.mcpEnabled !== false : flags.hubEnabled !== false)
+    const [selected, setTab] = useState('experts')
+    const tab = tabs.find(item => item.id === selected)?.id ?? tabs[0]?.id
+    const key = useRemoteKey(props.remote)
+    if (!tab) return null
+    return h(HubContent, { ...props, key, tab, tabs, flags, setTab, Page, Icon })
+  }
+  return { HubPage, registerHub: (ctx, remote, flags = {}) => register(ctx, remote, flags, HubPage) }
+}
+
+function HubContent({ remote, t, startSession, sessionId: explicitSessionId, selection, tab, tabs, flags, setTab, Page, Icon }) {
   const subscribe = useCallback(listener => selection.subscribe(listener), [selection])
   const hasSelection = typeof selection?.subscribe === 'function' && typeof selection.getSnapshot === 'function'
   const storedSessionId = React.useSyncExternalStore(
@@ -76,7 +89,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
   )
   const sessionId = explicitSessionId ?? storedSessionId
   const { source, status } = useHubStatus(remote)
-  const tabIndex = TABS.findIndex(entry => entry.id === tab)
+  const tabIndex = tabs.findIndex(entry => entry.id === tab)
   const tabRefs = useRef([])
   // One toast list for the whole page: every tab reports into it, so toasts
   // from different tabs stack in one place instead of overlapping.
@@ -88,15 +101,15 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
     return t(count === 1 ? `${key}One` : key, { count, ...params })
   }
   const description = status ? [
-    summary(status.experts, 'hubExpertsSummary'),
-    status.skills?.registry === true || status.skills?.sessionCatalog === true ? t('hubSkillsSummary') : undefined,
-    summary(status.connectors, 'hubConnectorsSummary', { mode: t(status.connectors?.writable === true ? 'hubWritable' : 'hubReadOnly') }),
+    flags.hubEnabled !== false && summary(status.experts, 'hubExpertsSummary'),
+    flags.hubEnabled !== false && (status.skills?.registry === true || status.skills?.sessionCatalog === true) ? t('hubSkillsSummary') : undefined,
+    flags.mcpEnabled !== false && summary(status.connectors, 'hubConnectorsSummary', { mode: t(status.connectors?.writable === true ? 'hubWritable' : 'hubReadOnly') }),
   ].filter(Boolean).join(' · ') : ''
 
   // The arrow keys, Home, and End move between the tabs and select the one
   // they land on, as a tab list is expected to behave.
   const moveTab = (event, index) => {
-    const last = TABS.length - 1
+    const last = tabs.length - 1
     const next = event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
       : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
       : event.key === 'Home' ? 0
@@ -104,24 +117,25 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
       : undefined
     if (next === undefined) return
     event.preventDefault()
-    setTab(TABS[next].id)
+    setTab(tabs[next].id)
     tabRefs.current[next]?.focus?.()
   }
 
   return h('div', { className: 'dsh-ct-hub' },
     h('style', null, SETTINGS_STYLES, HUB_STYLES, DIALOG_STYLES, TOAST_STYLES),
     h('header', { className: 'dsh-ct-hub-head' },
-      h('h2', null, t('hubTitle')),
-      description === '' ? h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle'))
+      h('h2', null, heading(t, flags, 'hubTitle')),
+      description === '' ? h('p', { className: 'dsh-ct-hub-sub' }, heading(t, flags, 'hubSubtitle'))
         : h('p', { className: 'dsh-ct-hub-summary' }, description)),
-    h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel') },
+    h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel'),
+      style: { gridTemplateColumns: `repeat(${tabs.length},minmax(0,1fr))`, maxWidth: `${tabs.length * 120}px` } },
       // One pill behind the buttons, moved by a whole column plus the grid gap.
       h('span', {
         className: 'dsh-ct-hub-tab-indicator',
         'aria-hidden': true,
-        style: { transform: `translateX(calc(${tabIndex * 100}% + ${tabIndex * 2}px))` },
+        style: { width: `calc((100% - ${2 + 2 * tabs.length}px)/${tabs.length})`, transform: `translateX(calc(${tabIndex * 100}% + ${tabIndex * 2}px))` },
       }),
-      TABS.map((entry, index) => h('button', {
+      tabs.map((entry, index) => h('button', {
         key: entry.id,
         ref: node => { tabRefs.current[index] = node },
         type: 'button',
@@ -133,9 +147,9 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
         tabIndex: tab === entry.id ? 0 : -1,
         onClick: () => { setTab(entry.id) },
         onKeyDown: event => moveTab(event, index),
-      }, h(entry.Icon, { size: 15 }), t(entry.label)))),
+      }, h(entry.Icon ?? Icon, { size: 15 }), t(entry.label)))),
     h('div', { className: 'dsh-ct-hub-body' },
-      TABS.map(entry => h('div', {
+      tabs.map(entry => h('div', {
         key: entry.id,
         role: 'tabpanel',
         id: `dsh-ct-hub-panel-${entry.id}`,
@@ -146,7 +160,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
         ? h(ExpertsTab, { remote, t, startSession, toasts, onOverview: source.experts })
         : entry.id === 'skills'
           ? h(SkillsTab, { remote, t, sessionId, toasts })
-          : h(McpSettingsPage, { remote, t, embedded: true, active: tab === 'connectors', toasts, onOverview: source.connectors })))),
+          : h(Page, { remote, t, embedded: true, active: tab === 'connectors', toasts, onOverview: source.connectors })))),
     h(ToastViewport, { toasts: toasts.toasts, onDismiss: toasts.dismiss, closeLabel: t('hubCloseToast') }))
 }
 
@@ -157,7 +171,8 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
  * @param {object} remote The plugin's `chatToolbox` Remote namespace.
  * @returns {() => void} Disposer that withdraws both registrations.
  */
-export function registerHub(ctx, remote) {
+function register(ctx, remote, flags, HubPage) {
+  if (flags.hubEnabled === false && flags.mcpEnabled === false) return () => {}
   const t = ctx.locale.bind(NS)
   // Starting a session with one preset is the Host workspace UI's own action;
   // a build without it leaves 「使用」 unavailable instead of failing the page.
@@ -180,13 +195,13 @@ export function registerHub(ctx, remote) {
     id: HUB_PANEL_ID,
     order: HUB_PANEL_ORDER,
     locale: NS,
-    label: () => t('hubNav'),
+    label: () => heading(t, flags, 'hubNav'),
   }, HubPanelIcon)))
   guarded('main', () => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: HUB_PANEL_ID,
     locale: NS,
-    inject: () => ({ remote, startSession, selection }),
+    inject: () => ({ remote, startSession, selection, flags }),
   }, HubPage)))
   return () => {
     for (const dispose of [...disposers].reverse()) {

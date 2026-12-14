@@ -1,4 +1,4 @@
-import { readLive } from '../retention-settings.js'
+import { readLive } from '../config/retention-settings.js'
 import { DEFAULT_PROFILE_ID } from './profiles.js'
 
 /**

@@ -4,10 +4,10 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -20,12 +20,12 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 12
+          version: 12.26.0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
           registry-url: https://registry.npmjs.org
 
@@ -56,71 +56,52 @@ jobs:
           pnpm build
           git diff --exit-code -- client.js
 
-      - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack the exact tarball used for npm and GitHub
+        run: pnpm pack
+
+      - name: Publish with npm Trusted Publishing and verify availability
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::warning::NPM_TOKEN is not set; skipping npm publish"
-            exit 0
-          fi
-          # "Satisfied" means the version is actually installable, never merely
-          # "the registry refused to take it again". npm prints a success line and
-          # exits 0 for a publish that is only queued, and that queue can fail
-          # silently; a re-publish then answers E409 "Cannot publish over
-          # previously staged version", which says nothing about visibility.
-          # The version document also turns readable before its tarball does, so
-          # accept only a packument that names the version AND a tarball it lists
-          # that actually downloads. A CDN miss is retried; a version that never
-          # becomes installable keeps the job red instead of hiding the failure.
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          TARGET="dsh-toolbox@$VERSION"
+          FILE="dsh-toolbox-$VERSION.tgz"
+          test -s "$FILE"
+          INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$FILE" | openssl base64 -A)"
           published() {
-            for attempt in 1 2 3 4 5 6 7 8; do
-              local doc
-              doc="$(npm view "dsh-chat-toolbox@$VERSION" --json 2>/dev/null)"
-              if [ -n "$doc" ] && printf '%s' "$doc" | grep -q "\"version\": *\"$VERSION\""; then
-                local url
-                url="$(printf '%s' "$doc" | sed -n 's/.*"tarball": *"\([^"]*\)".*/\1/p' | head -n 1)"
-                # A ranged GET, not HEAD: the CDN answers HEAD with 404 for a
-                # tarball it serves fine, which would read as "not published".
-                if [ -n "$url" ] && curl -sf -r 0-0 -o /dev/null "$url"; then
-                  return 0
-                fi
-              fi
-              sleep "$((attempt * 10))"
-            done
-            return 1
+            local version url status integrity
+            version="$(npm view "$TARGET" version 2>/dev/null)" || return 1
+            [[ "$version" = "$VERSION" ]] || return 1
+            integrity="$(npm view "$TARGET" dist.integrity 2>/dev/null)" || return 1
+            [[ "$integrity" = "$INTEGRITY" ]] || return 1
+            url="$(npm view "$TARGET" dist.tarball 2>/dev/null)" || return 1
+            [[ "$url" = "https://registry.npmjs.org/dsh-toolbox/-/$FILE" ]] || return 1
+            status="$(curl -fs --max-time 25 --range 0-0 -o /dev/null -w '%{http_code}' "$url")" || return 1
+            [[ "$status" = 206 ]]
           }
           if published; then
-            echo "dsh-chat-toolbox@$VERSION is already on the registry; skipping publish"
+            echo "Verified existing $TARGET"
             exit 0
           fi
-          set +e
-          LOG="$(npm publish --access public 2>&1)"
-          STATUS=$?
-          set -e
-          printf '%s\n' "$LOG"
-          # The success path still has to be proven: npm exits 0 for a publish it
-          # has only queued, so confirm the version is readable before green.
-          if [ "$STATUS" -eq 0 ] && published; then
-            echo "published dsh-chat-toolbox@$VERSION"
-            exit 0
+          if ! npm publish "./$FILE" --access public --provenance >/dev/null 2>&1; then
+            echo "::error::The registry did not accept this release. Verify OIDC and version ownership."
+            exit 1
           fi
-          if [ "$STATUS" -ne 0 ]; then
-            echo "::error::npm publish failed for $VERSION (exit $STATUS)"
-          else
-            echo "::error::npm publish reported success for $VERSION, but the registry does not serve it"
-          fi
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if published; then
+              echo "Verified $TARGET and tarball integrity"
+              exit 0
+            fi
+            sleep "$((attempt * 10))"
+          done
+          echo "::error::Could not confirm version, integrity and HTTP 206 for the release"
           exit 1
-
-      - name: Pack installable tarball
-        run: pnpm pack
 
       - name: Create GitHub Release with tarball
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ls -l ./*.tgz
           # A re-run finds the release this tag already produced; keep its tarball
           # rather than failing on "release already exists".
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
@@ -129,5 +110,5 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" ./*.tgz \
             --verify-tag \
-            --title "chat-toolbox $GITHUB_REF_NAME" \
+            --title "dsh-toolbox $GITHUB_REF_NAME" \
             --generate-notes

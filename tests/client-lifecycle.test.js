@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { setImmediate as settle } from 'node:timers/promises'
+import { Context } from '@deepseek-ai/cordis'
+import { apply, getChatZhLive, getSlashLive, writeChatZhConfig } from '../src/client.js'
+import { createFeatureScopes } from '../src/shared/feature-scopes.js'
+
+const off = { recallEnabled: false, sidebarActivityBar: false, hubEnabled: false, mcpEnabled: false, enhancerEnabled: false }
+
+// A traceable slot service gives every subscription to the real calling Cordis fiber.
+async function harness(t, { forms = true, loading = false } = {}) {
+  const root = new Context()
+  const poll = Promise.withResolvers()
+  const slots = new Map(), listeners = new Set(), locales = new Set(), styles = new Set()
+  let snapshot = loading ? { status: 'loading' } : { value: { tools: off, zh: { zhEnabled: false } } }
+  const writes = [], mounts = [], duplicate = []
+  let releases = 0, signal
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  globalThis.document = {
+    head: { appendChild: node => styles.add(node.name) },
+    createElement: () => ({ setAttribute(name) { this.name = name }, remove() { styles.delete(this.name) } }),
+  }
+  t.after(async () => {
+    try { await root.fiber.dispose() } finally {
+      if (previous) Object.defineProperty(globalThis, 'document', previous)
+      else delete globalThis.document
+    }
+  })
+  const chatToolbox = {
+    uiOptions: input => { signal = input; return poll.promise },
+    versions: async req => ({ ok: true, value: req }),
+    restoreVersion: async req => ({ ok: true, value: req }),
+  }
+  const promptEnhancer = {}
+  root.provide('remote', { chatToolbox, promptEnhancer, async $mount(remote) {
+    mounts.push(remote.package)
+    return () => { releases += 1 }
+  } })
+  root.provide('remote.chatToolbox', chatToolbox)
+  root.provide('remote.promptEnhancer', promptEnhancer)
+  for (const name of ['sessions', 'workspaces', 'uiWorkspace', 'conversation']) root.provide(name, {})
+  root.provide('locale', {
+    register(name) { locales.add(name); return () => locales.delete(name) },
+    bind: () => key => key,
+  })
+  root.provide('slots', {
+    [Symbol.for('cordis.tracker')]: { property: 'ctx' },
+    inject(name, run) { return this.ctx.effect(run, name) },
+    register(options) {
+      const key = options.name + '/' + (options.id ?? options.key)
+      if (slots.has(key)) duplicate.push(key)
+      slots.set(key, options)
+      return () => { slots.delete(key) }
+    },
+    entries() { return [] },
+  })
+  if (forms) root.provide('configForms', { get: () => ({
+    getSnapshot: () => snapshot,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    mutate: async ops => { writes.push(ops); return true },
+  }) })
+  const dispose = await apply(root)
+  await settle()
+  return {
+    slots, locales, styles, listeners, mounts, writes, duplicate, dispose, poll,
+    get signal() { return signal }, get releases() { return releases },
+    ready() {
+      snapshot = { value: {} }
+      for (const fn of listeners) fn()
+    },
+    save(tools, zh = { zhEnabled: false }) {
+      snapshot = { value: { tools: { ...off, ...tools }, zh } }
+      for (const fn of listeners) fn()
+    },
+  }
+}
+
+test('live form mounts each feature once, applies newer switches before a late poll and unloads everything', async t => {
+  const h = await harness(t)
+  assert.deepEqual(h.mounts, ['dsh-toolbox'])
+  assert.deepEqual([...h.locales], ['chat-toolbox'])
+  assert.equal(h.slots.size, 3)
+  assert.equal(getChatZhLive().enabled, false)
+  h.save({ recallEnabled: true, sidebarActivityBar: true, enhancerEnabled: true, mcpEnabled: true },
+    { zhEnabled: true, chatZhMode: 'zh', translatorMode: 'dictionary', slashMenuZh: false })
+  await settle()
+  const getFlags = () => h.slots.get('main/chat-toolbox-hub')?.inject().flags
+  assert.deepEqual(getFlags(), { hubEnabled: false, mcpEnabled: true })
+  assert.ok(h.styles.has('data-dsh-toolbox-activity-bar'))
+  assert.ok(h.slots.has('conversation.input.right/prompt-enhancer'))
+  assert.ok(h.slots.has('conversation.session.header.utilities/chat-toolbox-chat-zh'))
+  const actions = h.slots.get('conversation.chat.node/user').inject()
+  assert.deepEqual(await actions.versions({ sessionId: 'a' }), { sessionId: 'a' })
+  assert.deepEqual(await actions.restoreVersion({ versionId: 'b' }), { versionId: 'b' })
+  assert.equal(typeof actions.openSession, 'function')
+  h.poll.resolve({ ...off, zhEnabled: false, chatZhTranslator: true, chatZhDict: { Running: '本地' } })
+  await settle()
+  assert.equal(getChatZhLive().mode, 'zh')
+  assert.equal(getChatZhLive().enabled, true, 'an older disabled parent cannot suppress a just-enabled default child')
+  assert.equal(getChatZhLive().translator, false)
+  assert.equal(getChatZhLive().dict.Running, '本地')
+  assert.equal(getSlashLive().enabled, false)
+  assert.ok(h.slots.has('conversation.chat.node/user'))
+  assert.equal(await writeChatZhConfig({ chatZh: false, chatZhMode: 'zh' }), true)
+  assert.deepEqual(h.writes[0].map(op => op.path), [['zh', 'chatZh'], ['zh', 'chatZhMode']])
+  h.save({ hubEnabled: true, mcpEnabled: true })
+  h.save({})
+  h.save({ hubEnabled: true })
+  h.save({ hubEnabled: true })
+  await settle()
+  assert.deepEqual(getFlags(), { hubEnabled: true, mcpEnabled: false })
+  assert.equal(h.slots.size, 5)
+  assert.equal(h.styles.has('data-dsh-toolbox-activity-bar'), false)
+  assert.deepEqual([...h.locales], ['chat-toolbox'])
+  assert.deepEqual(h.duplicate, [])
+  h.save({})
+  await settle()
+  assert.equal(h.slots.size, 3)
+  await h.dispose()
+  assert.equal(h.signal.aborted, true)
+  assert.equal(h.releases, 1)
+  assert.equal(h.listeners.size + h.slots.size + h.locales.size + h.styles.size, 0)
+  assert.equal(await writeChatZhConfig({}), null)
+})
+
+test('a late default form is authoritative even after a failed poll guessed the same values', async t => {
+  const h = await harness(t, { loading: true })
+  h.poll.resolve({ ok: false, error: { code: 'offline' } })
+  await settle()
+  assert.equal(getChatZhLive().ready, false)
+  h.ready()
+  assert.equal(getChatZhLive().ready, true)
+  await h.dispose()
+})
+
+test('without config forms a Host reply alone controls feature mounting', async t => {
+  const h = await harness(t, { forms: false })
+  assert.equal(h.slots.size, 0)
+  h.poll.resolve({ ...off, recallEnabled: true, zhEnabled: false })
+  await settle()
+  assert.equal(h.slots.size, 5)
+  assert.ok(h.slots.has('conversation.chat.node/steering'))
+  assert.equal(h.slots.has('settings.section/chat-toolbox'), false)
+  await h.dispose()
+  assert.equal(h.slots.size, 0)
+})
+
+test('a pending disposal cannot race a later mount or resurrect an unloaded scope', async () => {
+  const ctx = new Context()
+  ctx.provide('slots', {})
+  const scopes = createFeatureScopes(ctx)
+  const barrier = Promise.withResolvers(), events = []
+  try {
+    scopes.set('x', 1, scope => {
+      events.push('mounted')
+      scope.effect(() => async () => { await barrier.promise; events.push('disposed') })
+    })
+    await settle()
+    scopes.set('x', 2, () => events.push('stale'))
+    scopes.set('x', 3, () => events.push('late'))
+    await settle()
+    assert.deepEqual(events, ['mounted'])
+    const done = scopes.dispose()
+    barrier.resolve()
+    await done
+    scopes.set('x', 4, () => events.push('dead'))
+    assert.deepEqual(events, ['mounted', 'disposed'])
+  } finally { barrier.resolve(); await ctx.fiber.dispose() }
+})
+
+test('a failed mount is isolated and its fiber is released before a retry', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const events = []
+  const scopes = createFeatureScopes({ inject(_deps, fn) {
+    const work = Promise.resolve().then(fn)
+    work.dispose = () => { events.push('dispose') }
+    return work
+  } })
+  scopes.set('bad', true, () => { throw Error('private detail') })
+  scopes.set('other', true, () => { events.push('sibling') })
+  await settle()
+  assert.equal(warn.mock.callCount(), 1)
+  assert.equal(JSON.stringify(warn.mock.calls[0].arguments).includes('private detail'), false)
+  scopes.set('bad', false, () => {})
+  scopes.set('bad', true, () => { events.push('retry') })
+  await settle()
+  assert.deepEqual(events, ['sibling', 'dispose', 'retry'])
+  await scopes.dispose()
+  assert.equal(events.filter(e => e === 'dispose').length, 3)
+})

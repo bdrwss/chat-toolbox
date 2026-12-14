@@ -1,8 +1,8 @@
 import { scratch } from './isolated-home.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS } from '../src/retention-settings.js'
-import { FileSnapshotStore } from '../src/file-snapshots.js'
+import { normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS } from '../src/config/retention-settings.js'
+import { FileSnapshotStore } from '../src/recall/file-snapshots.js'
 
 test('normalizeRetention falls back per field for invalid values', () => {
   const { settings, issues } = normalizeRetention({ maxMessages: -3, maxRedo: '7', maxAgeDays: 1.5, pruneOnLimit: 'yes', persist: false, pruneIntervalMinutes: { get: () => 30 } })

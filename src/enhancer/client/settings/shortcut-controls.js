@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { iconButton } from '../../../client/settings-ui.js'
+import { iconButton } from '../../../shared/settings-ui.js'
 import { ContextToggle } from './components.js'
 
 const h = React.createElement
@@ -14,7 +14,7 @@ const ISSUE_KEYS = Object.freeze({
   'unsupported-key': 'shortcutIssueUnsupportedKey',
 })
 
-function useShortcutStore(store, fallback) {
+export function useShortcutStore(store, fallback) {
   const subscribe = React.useCallback(listener => {
     try { return store?.subscribe?.(listener) ?? (() => {}) } catch { return () => {} }
   }, [store])

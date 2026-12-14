@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-const skip = new Set(['node_modules', '.git', 'dist', 'artifacts', 'graphify-out'])
+const skip = new Set(['node_modules', '.git', 'dist', 'artifacts', '.validation'])
 
 /** Yield portable relative names even in a source archive with no Git index. */
 export function* sourceFiles(root, prefix = '') {

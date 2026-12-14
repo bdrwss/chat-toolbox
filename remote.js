@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createTypertRemoteInfo } from './src/vendor/typert-remote-info.js'
 import { DOCUMENT_LIMITS } from './src/enhancer/documents.js'
 
-const PACKAGE = 'dsh-chat-toolbox'
+const PACKAGE = 'dsh-toolbox'
 
 // Fields pair a lazy validator with its public wire description. Never read
 // validation constraints back from the mutable JSON exposed to callers.
@@ -169,11 +169,22 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   chatZhTarget: optional(text()),
   chatZhTranslator: optional(bool()),
   chatZhDict: optional(dictionary()),
+  recallEnabled: optional(bool()),
+  zhEnabled: optional(bool()),
+  enhancerEnabled: optional(bool()),
+  hubEnabled: optional(bool()),
+  mcpEnabled: optional(bool()),
 })
-const changelogResult = resultType('ChangelogResult', {
-  text: boundedText(20000),
-  truncated: bool(),
+const versionsRequest = requestType('VersionsRequest', () => ({ sessionId: nonempty() }))
+const versionsResult = resultType('VersionsResult', {
+  currentId: nonempty(),
+  versions: array(object({
+    id: nonempty(), parentId: optional(nonempty()), at: integer(), title: text(),
+    preview: text(), messageCount: integer(), archived: bool(),
+  })),
 })
+const restoreVersionRequest = requestType('RestoreVersionRequest', () => ({ sessionId: nonempty(), versionId: nonempty() }))
+const restoreVersionResult = resultType('RestoreVersionResult', { sessionId: nonempty() })
 
 // These four requests historically advertise the same open JSON Schema for
 // both codecs, even though the strict validator rejects extra request keys.
@@ -248,6 +259,7 @@ const mcpDraft = object({
 const mcpStatus = object({
   state: choice('connected', 'connecting', 'reconnecting', 'waiting-credentials', 'disabled', 'failed', 'closed', 'unknown'),
   toolCount: optional(number()),
+  toolCallCount: optional(integer()),
   attempt: optional(number()),
   maxAttempts: optional(number()),
   nextRetryAtMs: optional(number()),
@@ -256,6 +268,7 @@ const mcpStatus = object({
   closeConfirmed: optional(bool()),
 })
 const mcpOverview = resultType('McpOverview', {
+  requiresInheritanceConfirmation: optional(bool()),
   available: bool(),
   writable: bool(),
   entryId: optional(text()),
@@ -280,12 +293,14 @@ const mcpStatusesResult = resultType('McpStatusesResult', {
   })),
 })
 const mcpSaveRequest = requestType('McpSaveRequest', () => ({
+  confirmInheritance: optional(confirmed()),
   name: nonempty(),
   originalName: optional(nonempty()),
   draft: mcpDraft,
 }))
 const mcpSaveResult = resultType('McpSaveResult', { name: text(), entryId: text() })
 const mcpRemoveRequest = requestType('McpRemoveRequest', () => ({
+  confirmInheritance: optional(confirmed()),
   name: nonempty(),
   restore: optional(bool()),
 }))
@@ -513,7 +528,7 @@ const modelListResult = resultType('ModelListResult', {
 // order and emit a fresh parameter list and location for every direct method.
 function methods(service, file, definitions) {
   const entries = {}
-  for (const [name, { line, description, request, result }] of Object.entries(definitions)) {
+  for (const [name, { line, file: sourceFile = file, description, request, result }] of Object.entries(definitions)) {
     entries[`${service}/${name}`] = {
       service,
       description,
@@ -521,7 +536,7 @@ function methods(service, file, definitions) {
       parameters: request ? [request] : [],
       cancellation: { parameter: 'signal' },
       result,
-      sourceLocation: { file, line, column: 3 },
+      sourceLocation: { file: sourceFile, line, column: 3 },
     }
   }
   return entries
@@ -529,151 +544,158 @@ function methods(service, file, definitions) {
 
 const chatToolbox = methods('chatToolbox', 'index.js', {
   recall: {
-    line: 645,
+    file: 'src/host/recall.js', line: 275,
     description: 'Recall a pending inbox message in place or replace a session from before a sent user message.',
     request: recallRequest('Target session identity and message selector (targetSeq, itemId, or latest).'),
     result: recallResult('Outcome of recalling the targeted message, including replacement session id and recalled text.'),
   },
   finalizeArchive: {
-    line: 884,
+    file: 'src/host/recall.js', line: 515,
     description: 'Archive the original session after the client has switched to the recalled replacement session.',
     request: archiveRequest('Original session identity to archive.'),
     result: archiveResult('Archive confirmation.'),
   },
   undoRecall: {
-    line: 899,
+    file: 'src/host/recall.js', line: 530,
     description: 'Unarchive the original session and restore its pinned state when undoing a recall.',
     request: undoRequest('Original and replacement session identities plus optional pin restoration.'),
     result: undoResult('Restoration confirmation.'),
   },
   archiveChild: {
-    line: 943,
+    file: 'src/host/recall.js', line: 574,
     description: 'Archive the temporary replacement session after the client has navigated back to the restored original session.',
     request: archiveRequest('Temporary replacement session identity to archive.'),
     result: archiveResult('Archive confirmation.'),
   },
   purgeResidues: {
-    line: 584,
+    file: 'src/host/recall.js', line: 214,
     description: 'Delete untracked file residues listed by a recall toast (created files the automatic rollback could not remove), confined to the session workspace.',
     request: purgeResiduesRequest('Session whose workspace scopes the deletion, and the absolute paths to remove.'),
     result: purgeResiduesResult('Paths removed from disk and per-path failures.'),
   },
   uiOptions: {
-    line: 981,
+    file: 'src/zh/host.js', line: 100,
     description: 'Read the live UI feature toggles derived from the plugin configuration, including the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, chatZhDict).',
     result: uiOptionsResult('Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).'),
   },
-  changelog: {
-    line: 996,
-    description: 'Read the plugin package CHANGELOG text for the in-settings release-notes panel.',
-    result: changelogResult('Plain-text release notes capped at 20000 characters and whether the file was cut.'),
+  versions: {
+    file: 'src/host/recall.js', line: 134,
+    description: 'List accessible branches in the current conversation with recent user-message excerpts.',
+    request: versionsRequest('Current session.'),
+    result: versionsResult('A connected, authorised conversation history.'),
+  },
+  restoreVersion: {
+    file: 'src/host/recall.js', line: 139,
+    description: 'Reopen an accessible version without restoring or changing any files.',
+    request: restoreVersionRequest('Current session and a version in its history.'),
+    result: restoreVersionResult('Session to navigate to.'),
   },
   scanSlash: {
-    line: 1026,
+    file: 'src/zh/host.js', line: 129,
     description: 'List every slash-menu row (commands + skills) for a session with its source description.',
     request: scanSlashRequest('Optional session whose command catalog and skill catalog to scan.'),
     result: scanSlashResult('All slash-menu rows with source group, name, and source description.'),
   },
   translateSlash: {
-    line: 1081,
+    file: 'src/zh/host.js', line: 185,
     description: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
     request: translateSlashRequest('The untranslated rows to translate.'),
     result: translateSlashResult('Chinese translations keyed by source group and name.'),
   },
   translateChat: {
-    line: 1129,
+    file: 'src/zh/host.js', line: 234,
     description: 'Machine-translate conversation row fragments to Simplified Chinese via the translator service, one result per fragment.',
     request: translateChatRequest('Conversation fragments to translate plus an optional target language tag.'),
     result: translateChatResult('Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.'),
   },
   saveSlashOverrides: {
-    line: 1182,
+    file: 'src/zh/host.js', line: 287,
     description: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
     request: saveSlashOverridesRequest('Dictionary entries (name or source:name to Chinese text) to merge and persist.'),
     result: saveSlashOverridesResult('The merged override dictionary after persisting.'),
   },
   mcpOverview: {
-    line: 1198,
+    line: 309,
     description: 'Read the profile MCP manager row: configured servers with editable drafts and origins, plus plugin-registered and retained servers with runtime status.',
     result: mcpOverview('Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.'),
   },
   mcpStatuses: {
-    line: 1202,
+    line: 313,
     description: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile document.',
     result: mcpStatusesResult('One normalized runtime status per server the manager reports.'),
   },
   mcpSaveServer: {
-    line: 1206,
+    line: 317,
     description: 'Add, edit, rename, enable, or disable one configured MCP server in the manager row.',
     request: mcpSaveRequest('Server name, the name it replaces when renaming, and the transport-shaped draft.'),
     result: mcpSaveResult('The stored server name and the owning manager row id.'),
   },
   mcpRemoveServer: {
-    line: 1210,
+    line: 321,
     description: 'Delete a user-added MCP server, or restore an inherited one to its base entry when restore is true.',
     request: mcpRemoveRequest('Server to remove, and whether to restore the inherited entry instead of deleting it.'),
     result: mcpRemoveResult('Removal confirmation.'),
   },
   mcpProbeServer: {
-    line: 1214,
+    line: 325,
     description: 'Probe one saved MCP server without touching its live instance: connect, list tools, close.',
     request: mcpProbeRequest('The saved server to probe.'),
     result: mcpProbeResult('Stage-classified probe outcome with tool names and independent cleanup result.'),
   },
   mcpRestartServer: {
-    line: 1218,
+    line: 329,
     description: 'Rebuild one MCP server with a fresh reconnect budget.',
     request: mcpRestartRequest('The server to restart.'),
     result: mcpRestartResult('Restart confirmation.'),
   },
   hubStatus: {
-    line: 1229,
+    line: 340,
     description: 'Report which expert, skill, and connector sources the running DSH exposes, with counts where they are cheap to read.',
     result: hubStatus('Availability of the agent-preset registry, of the skill registry and the Session-addressed catalog, and of the MCP manager row.'),
   },
   expertsOverview: {
-    line: 1239,
+    line: 352,
     description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
     result: expertsOverview('Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.'),
   },
   expertsRead: {
-    line: 1243,
+    line: 356,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
     request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {
-    line: 1247,
+    line: 360,
     description: 'Create or replace one expert, persist it, and register it as a preset.',
     request: expertsSaveRequest('The expert to store; invalid input comes back as per-field errors.'),
     result: expertsSaveResult('The stored expert with its registration state.'),
   },
   expertsRemove: {
-    line: 1251,
+    line: 364,
     description: 'Delete one expert and withdraw its preset registration.',
     request: expertsRemoveRequest('Expert id to delete.'),
     result: expertsRemoveResult('Removal confirmation.'),
   },
   skillsOverview: {
-    line: 1255,
+    line: 368,
     description: 'List the skills visible to one Session or the Host registry, with plugin ownership flags.',
     request: skillsOverviewRequest('Optional Session id and working directory that select the skill view.'),
     result: skillsOverview('The user skill root, discovery source, and visible skills.'),
   },
   skillsRead: {
-    line: 1259,
+    line: 372,
     description: 'Read one visible skill instruction file, capped for preview.',
     request: skillsReadRequest('Skill name plus the optional Session scope used for discovery.'),
     result: skillsReadResult('Skill metadata and, for a local file, its bounded text content.'),
   },
   skillsSave: {
-    line: 1263,
+    line: 376,
     description: 'Add a skill under the user DSH skill root and record its ownership.',
     request: skillsSaveRequest('Skill name, description, optional when-to-use and invocation flags, and Markdown body.'),
     result: skillsSaveResult('The written skill name and absolute SKILL.md path.'),
   },
   skillsRemove: {
-    line: 1267,
+    line: 380,
     description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
     request: skillsRemoveRequest('Skill name to delete.'),
     result: skillsRemoveResult('Removal confirmation and whether the skill directory itself was removed.'),
@@ -682,19 +704,19 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
 
 const promptEnhancer = methods('promptEnhancer', 'src/enhancer/service.js', {
   enhance: {
-    line: 61,
+    line: 62,
     description: 'Rewrite composer arguments while protecting command and reference chips.',
     request: enhanceRequest('Session identity, masked command arguments, readable reference marker metadata, and composer images for context.'),
     result: enhanceResult('A complete, non-empty enhanced prompt with every supplied reference marker preserved, plus what context was read, skipped, or truncated.'),
   },
   preview: {
-    line: 65,
+    line: 66,
     description: 'Preview the saved active profile against a sample prompt without touching any draft.',
     request: previewRequest('A sample prompt to rewrite; no Session identity is involved.'),
     result: enhanceResult('A complete, non-empty rewrite of the sample prompt.'),
   },
   listModels: {
-    line: 77,
+    line: 82,
     description: 'List available enhancement models and exact reasoning effort identifiers.',
     request: modelListRequest('Empty model-catalog request.'),
     result: modelListResult('Available provider/model routes and their model-specific reasoning efforts.'),

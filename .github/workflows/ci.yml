@@ -32,7 +32,7 @@ jobs:
         uses: pnpm/action-setup@v6
         with:
           # Pinned to the release that produced the committed pnpm-lock.yaml.
-          version: 12
+          version: 12.26.0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

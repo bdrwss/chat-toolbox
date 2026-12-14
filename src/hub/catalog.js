@@ -1,10 +1,10 @@
 /** Common list, dialogs and request lifetime for the expert and skill catalogs. */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { CopyButton } from '../client/copy-button.js'
-import { ConfirmDialog, Modal } from '../client/dialog.js'
-import { Notice, SkeletonLines, iconButton } from '../client/settings-ui.js'
-import { ToastViewport, useToasts } from '../client/toast.js'
-import { hasNamedRows } from '../client/utils.js'
+import { CopyButton } from '../shared/copy-button.js'
+import { ConfirmDialog, Modal } from '../shared/dialog.js'
+import { Notice, SkeletonLines, iconButton } from '../shared/settings-ui.js'
+import { ToastViewport, useToasts } from '../shared/toast.js'
+import { hasNamedRows } from '../shared/utils.js'
 import { callHubRemote } from './remote-call.js'
 
 const h = React.createElement

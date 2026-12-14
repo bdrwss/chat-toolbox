@@ -15,7 +15,8 @@ import {
   serializeEntry,
   setOwnKey,
   validateDraft,
-} from './draft.js'
+} from '../shared/mcp-draft.js'
+import { safeDiagnostic, toolCallCount } from './health.js'
 
 /** Probe budget handed to the manager; it also has its own internal deadline. */
 const PROBE_TIMEOUT_MS = 30_000
@@ -50,7 +51,7 @@ function serversOf(config) {
  * @returns {Error & { code: string, details: Record<string, unknown> }}
  */
 function mcpError(code, message, details = {}) {
-  const error = new Error(message)
+  const error = new Error(safeDiagnostic(message) ?? 'MCP operation failed')
   error.code = code
   error.details = details
   return error
@@ -58,6 +59,41 @@ function mcpError(code, message, details = {}) {
 
 function isMcpError(error) {
   return typeof error?.code === 'string' && error.code.startsWith('mcp-')
+}
+
+function runtimeStatus(view) {
+  const status = normalizeStatus(view.status)
+  const count = toolCallCount(view.status?.toolCallCount) ?? toolCallCount(view.toolCallCount)
+  if (count !== undefined) status.toolCallCount = count
+  if (status.lastError) status.lastError = safeDiagnostic(status.lastError)
+  if (status.reason) status.reason = safeDiagnostic(status.reason)
+  return status
+}
+
+function managerViews(manager) {
+  try {
+    return manager?.list() ?? []
+  } catch (error) {
+    throw mcpError('mcp-failed', error?.message ?? 'Cannot read MCP status')
+  }
+}
+
+// A local servers map replaces the whole inherited list, even when its entries
+// compare equal. Check the actual override, not the per-entry difference badges.
+function needsConfirmation(row, inherited = row.inherited, current = row.entry.options.config) {
+  if (isPlainObject(row.override?.servers)) return false
+  const servers = serversOf(current)
+  return Object.keys(serversOf(inherited)).some(name => Object.hasOwn(servers, name))
+}
+
+function writableServers(row, current, inherited, request) {
+  if (isExpression(current?.servers)) {
+    throw mcpError('mcp-invalid', 'The servers map is stored as a !!js expression and cannot be edited here')
+  }
+  if (request?.confirmInheritance !== true && needsConfirmation(row, inherited, current)) {
+    throw mcpError('mcp-confirm-inheritance', 'Refresh and confirm copying inherited servers into this profile before saving')
+  }
+  return { ...serversOf(current) }
 }
 
 /**
@@ -145,7 +181,7 @@ export function createMcpConsole(ctx) {
         available: manager !== undefined,
         writable: false,
         unavailableReason: 'entry-missing',
-        detail: error instanceof Error ? error.message : String(error),
+        detail: safeDiagnostic(error instanceof Error ? error.message : String(error)),
         servers: [],
       }
     }
@@ -161,10 +197,10 @@ export function createMcpConsole(ctx) {
     const inherited = serversOf(row.inherited)
     const statuses = new Map()
     const runtime = []
-    for (const view of manager?.list() ?? []) {
+    for (const view of managerViews(manager)) {
       const name = view?.name
       if (typeof name !== 'string') continue
-      const status = normalizeStatus(view.status)
+      const status = runtimeStatus(view)
       if (Object.hasOwn(configured, name)) statuses.set(name, status)
       else runtime.push({
         name,
@@ -192,6 +228,7 @@ export function createMcpConsole(ctx) {
     return {
       available: manager !== undefined,
       writable: true,
+      requiresInheritanceConfirmation: needsConfirmation(row),
       entryId: typeof row.entry.options.id === 'string' ? row.entry.options.id : undefined,
       documentPath: typeof editor.documentPath === 'string' ? editor.documentPath : undefined,
       servers: servers.concat(runtime),
@@ -207,8 +244,8 @@ export function createMcpConsole(ctx) {
     const manager = managerOf()
     if (manager === undefined) return { servers: [] }
     return {
-      servers: manager.list().flatMap(view => (typeof view?.name === 'string'
-        ? [{ name: view.name, configured: view.configured === true, status: normalizeStatus(view.status) }]
+      servers: managerViews(manager).flatMap(view => (typeof view?.name === 'string'
+        ? [{ name: view.name, configured: view.configured === true, status: runtimeStatus(view) }]
         : [])),
     }
   }
@@ -233,7 +270,7 @@ export function createMcpConsole(ctx) {
    */
   function takenNames(row, manager) {
     const names = new Set(Object.keys(serversOf(row.entry.options.config)))
-    for (const view of manager?.list() ?? []) {
+    for (const view of managerViews(manager)) {
       if (typeof view?.name === 'string') names.add(view.name)
     }
     return [...names]
@@ -243,7 +280,7 @@ export function createMcpConsole(ctx) {
    * Add, edit, rename, or toggle one configured server. The change function
    * only rewrites `servers`, and ConfigEditor re-reads `current` under the
    * profile lock, so concurrent edits of different servers cannot lose data.
-   * @param {{ name: string, originalName?: string, draft: object }} request New entry.
+   * @param {{ name: string, originalName?: string, draft: object, confirmInheritance?: true }} request New entry.
    * @returns {{ name: string, entryId: string }}
    */
   async function save(request) {
@@ -267,11 +304,8 @@ export function createMcpConsole(ctx) {
     }
     const entry = serializeEntry(validation.draft)
     try {
-      await editor.edit(row.entry, current => {
-        if (isExpression(current?.servers)) {
-          throw mcpError('mcp-invalid', 'The servers map is stored as a !!js expression and cannot be edited here')
-        }
-        const servers = { ...serversOf(current) }
+      await editor.edit(row.entry, (current, inherited) => {
+        const servers = writableServers(row, current, inherited, request)
         if (originalName !== undefined && !Object.hasOwn(servers, originalName)) {
           throw mcpError('mcp-unknown-server', `No configured server named "${originalName}"`)
         }
@@ -283,7 +317,7 @@ export function createMcpConsole(ctx) {
         return { ...plainObject(current), servers }
       })
     } catch (error) {
-      if (isMcpError(error)) throw error
+      if (isMcpError(error)) throw mcpError(error.code, error.message, error.details)
       throw mcpError('mcp-save-failed', error instanceof Error ? error.message : 'The server could not be saved')
     }
     return { name, entryId: typeof row.entry.options.id === 'string' ? row.entry.options.id : '' }
@@ -293,7 +327,7 @@ export function createMcpConsole(ctx) {
    * Delete a user-added server, or restore an inherited one to its base entry.
    * An inherited server cannot be deleted (a lower layer owns it); the page
    * offers disable instead.
-   * @param {{ name: string, restore?: boolean }} request Removal intent.
+   * @param {{ name: string, restore?: boolean, confirmInheritance?: true }} request Removal intent.
    * @returns {{ removed: true }}
    */
   async function remove(request) {
@@ -302,10 +336,7 @@ export function createMcpConsole(ctx) {
     const name = requireName(request?.name)
     try {
       await editor.edit(row.entry, (current, inherited) => {
-        if (isExpression(current?.servers)) {
-          throw mcpError('mcp-invalid', 'The servers map is stored as a !!js expression and cannot be edited here')
-        }
-        const servers = { ...serversOf(current) }
+        const servers = writableServers(row, current, inherited, request)
         if (!Object.hasOwn(servers, name)) {
           throw mcpError('mcp-unknown-server', `No configured server named "${name}"`)
         }
@@ -324,7 +355,7 @@ export function createMcpConsole(ctx) {
         return { ...plainObject(current), servers }
       })
     } catch (error) {
-      if (isMcpError(error)) throw error
+      if (isMcpError(error)) throw mcpError(error.code, error.message, error.details)
       throw mcpError('mcp-save-failed', error instanceof Error ? error.message : 'The server could not be removed')
     }
     return { removed: true }
@@ -339,22 +370,26 @@ export function createMcpConsole(ctx) {
   async function probe(request, signal) {
     const manager = requireManager()
     const name = requireName(request?.name)
+    signal?.throwIfAborted()
+    const started = performance.now()
     let result
     try {
       result = await manager.probe(name, { signal, timeoutMs: PROBE_TIMEOUT_MS })
     } catch (error) {
-      if (isMcpError(error)) throw error
+      signal?.throwIfAborted()
+      if (isMcpError(error)) throw mcpError(error.code, error.message, error.details)
       throw mcpError('mcp-probe-failed', error instanceof Error ? error.message : 'The probe failed')
     }
+    signal?.throwIfAborted()
     const view = isPlainObject(result) ? result : {}
     const success = view.ok === true
     return {
       ok: success,
       ...success ? {} : {
         stage: view.stage === 'list' ? 'list' : 'connect',
-        message: typeof view.message === 'string' ? view.message : 'The probe failed',
+        message: safeDiagnostic(view.message) ?? 'The probe failed',
       },
-      durationMs: Number.isFinite(view.durationMs) ? view.durationMs : 0,
+      durationMs: Number.isFinite(view.durationMs) && view.durationMs >= 0 ? view.durationMs : performance.now() - started,
       ...success && isPlainObject(view.serverInfo) ? {
         serverInfo: {
           name: typeof view.serverInfo.name === 'string' ? view.serverInfo.name : '',
@@ -364,7 +399,7 @@ export function createMcpConsole(ctx) {
       toolNames: Array.isArray(view.toolNames) ? view.toolNames.filter(name => typeof name === 'string') : [],
       truncated: view.truncated === true,
       closeConfirmed: view.closeConfirmed === true,
-      ...typeof view.cleanupError === 'string' ? { cleanupError: view.cleanupError } : {},
+      ...typeof view.cleanupError === 'string' ? { cleanupError: safeDiagnostic(view.cleanupError) } : {},
     }
   }
 
@@ -379,7 +414,7 @@ export function createMcpConsole(ctx) {
     try {
       await manager.restart(name)
     } catch (error) {
-      if (isMcpError(error)) throw error
+      if (isMcpError(error)) throw mcpError(error.code, error.message, error.details)
       throw mcpError('mcp-restart-failed', error instanceof Error ? error.message : 'The server could not be restarted')
     }
     return { restarted: true }

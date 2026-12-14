@@ -1,7 +1,9 @@
 import React from 'react'
+import { iconButton } from '../../../shared/settings-ui.js'
+import { TooltipButton } from '../composer/tooltip.js'
 import { DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { modelRouteValue, parseModelRouteValue, routeLabel, sameRoute } from './helpers.js'
-import { CheckIcon, CloseIcon, ErrorIcon, PromptMarkIcon, SpinnerIcon, UndoIcon, WarnIcon } from '../icons.js'
+import { CheckIcon, ChevronDownIcon, ChevronIcon, CloseIcon, ErrorIcon, PromptMarkIcon, SpinnerIcon, UndoIcon, WarnIcon } from '../icons.js'
 
 const h = React.createElement
 
@@ -75,6 +77,13 @@ function ProfileSummaryCard({ t, profile, activeBuiltin, activeExists, isCreatin
     row('prompt', t('prompt'), prompt.trim() === '' ? t('promptEmptySummary') : prompt, 'dsh-pe-summary-prompt'))
 }
 
+function promptDisclosure(t, open, controls, onClick) {
+  const label = t(open ? 'hidePrompt' : 'showPrompt')
+  return h(TooltipButton, { buttonProps: {
+    className: 'dsh-pe-icon-btn', 'aria-expanded': open, 'aria-controls': controls, 'aria-label': label, onClick,
+  } }, h(open ? ChevronDownIcon : ChevronIcon), h('span', { className: 'dsh-pe-sr-only' }, label))
+}
+
 function BuiltinEditor({ t, rule, promptOpen, setPromptOpen, onDuplicate, duplicateDisabled }) {
   return h('div', { id: 'dsh-pe-profile-editor', className: 'dsh-pe-editor' },
     h('div', { className: 'dsh-pe-readonly' },
@@ -84,24 +93,17 @@ function BuiltinEditor({ t, rule, promptOpen, setPromptOpen, onDuplicate, duplic
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('prompt')), h('span', null, t(rule.summaryPromptKey)))),
     h('p', { className: 'dsh-pe-hint' }, t(rule.noteKey)),
     h('div', { className: 'dsh-pe-actions' },
-      h('button', {
-        type: 'button',
+      iconButton('copy', t('duplicateBuiltin'), {
         id: 'dsh-pe-duplicate-builtin',
-        className: 'dsh-pe-btn dsh-pe-btn-secondary',
+        className: 'dsh-pe-btn',
         disabled: duplicateDisabled,
         title: duplicateDisabled ? t('duplicateBuiltinDisabled') : t('duplicateBuiltinHint'),
         onClick: onDuplicate,
-      }, t('duplicateBuiltin'))),
+      })),
     h('div', { className: promptOpen ? 'dsh-pe-prompt-box' : undefined },
       h('div', { className: 'dsh-pe-prompt-head' },
         h('strong', null, t('promptConfiguration')),
-        h('button', {
-          type: 'button',
-          className: 'dsh-pe-btn dsh-pe-btn-link',
-          'aria-expanded': promptOpen,
-          'aria-controls': 'dsh-pe-default-prompt',
-          onClick: () => { setPromptOpen(value => !value) },
-        }, promptOpen ? t('hidePrompt') : t('showPrompt'))),
+        promptDisclosure(t, promptOpen, 'dsh-pe-default-prompt', () => { setPromptOpen(value => !value) })),
       promptOpen ? h('div', { className: 'dsh-pe-field dsh-pe-field-wide' },
         h('textarea', {
           id: 'dsh-pe-default-prompt',
@@ -200,13 +202,7 @@ function CustomEditor({
       h('div', { className: `dsh-pe-field dsh-pe-field-wide${promptOpen ? ' dsh-pe-prompt-box' : ''}` },
         h('div', { className: 'dsh-pe-prompt-head' },
           h('strong', null, t('promptConfiguration')),
-          h('button', {
-            type: 'button',
-            className: 'dsh-pe-btn dsh-pe-btn-link',
-            'aria-expanded': promptOpen,
-            'aria-controls': 'dsh-pe-custom-prompt',
-            onClick: onTogglePrompt,
-          }, promptOpen ? t('hidePrompt') : t('showPrompt'))),
+          promptDisclosure(t, promptOpen, 'dsh-pe-custom-prompt', onTogglePrompt)),
         promptOpen ? h(React.Fragment, null,
           h('textarea', {
             id: 'dsh-pe-custom-prompt',
@@ -316,12 +312,9 @@ function ProfilePreviewPanel({ t, sample, state, onChange, onRun, onCancel }) {
       onChange: event => onChange(event.target.value),
     }),
     h('div', { className: 'dsh-pe-preview-actions' },
-      h('button', {
-        id: 'dsh-pe-preview-run',
-        type: 'button',
-        className: 'dsh-pe-btn',
-        onClick: running ? onCancel : onRun,
-      }, running ? t('cancel') : t('previewRun')),
+      iconButton(running ? 'clear' : 'use', t(running ? 'cancel' : 'previewRun'), {
+        id: 'dsh-pe-preview-run', className: 'dsh-pe-btn', onClick: running ? onCancel : onRun,
+      }),
       state.status === 'error' ? h(Notice, { kind: 'error' }, state.message) : null,
       state.status === 'cancelled' ? h('span', { className: 'dsh-pe-hint' }, t('previewCancelled')) : null),
     state.status === 'done'

@@ -2,10 +2,13 @@
 /** Isolated Chromium smoke test for the workspace controller (no DSH data). */
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
+const artifacts = process.env.E2E_ARTIFACTS || 'e2e/artifacts'
+
 await withIsolatedPage(900, 640, async cdp => {
-  await loadBrowserModule(cdp, 'src/client/workspace-switcher.js', 'WorkspaceSwitcherTest')
+  await loadBrowserModule(cdp, 'src/sidebar/workspace-switcher.js', 'WorkspaceSwitcherTest')
   const outcome = await evaluate(cdp, async () => {
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const T = globalThis.WorkspaceSwitcherTest
@@ -89,20 +92,8 @@ await withIsolatedPage(900, 640, async cdp => {
       open(target, point) { calls.push(['menu', target.kind, target.value.workspaceId, point.x]); state.menu = target; for (const fn of listeners.get('menu') ?? []) fn() },
       close() { state.menu = null; for (const fn of listeners.get('menu') ?? []) fn() },
     }
-    // The Host moves main-view retention when it opens a Session. Mirroring that
-    // here is what lets the controller tell 'already showing it' from 'open it',
-    // so the double-open check below exercises the real dedupe.
-    const retain = (id) => {
-      for (const key of Object.keys(state.sessions.byId)) {
-        const next = { ...state.sessions.byId[key] }
-        if (next.retainedBy) delete next.retainedBy
-        state.sessions.byId[key] = next
-      }
-      state.sessions.byId[id] = { ...state.sessions.byId[id], retainedBy: { mainView: 1 } }
-      sessions.set({ ...state.sessions, byId: state.sessions.byId })
-    }
     const uiWorkspace = {
-      openSession(id) { calls.push(['openSession', id]); retain(id) },
+      openSession(id) { calls.push(['openSession', id]) },
       openWorkspace(id) { calls.push(['openWorkspace', id]); return Promise.resolve() },
       startSession(id) { calls.push(['startSession', id]) },
       cancel() { throw new Error('cancel must never be called') },
@@ -160,7 +151,6 @@ await withIsolatedPage(900, 640, async cdp => {
       bSession: visible('[data-row-key="session:sb1"]'),
       aSessionHidden: document.querySelector('[data-row-key="session:sa1"]').hasAttribute('data-chat-toolbox-workspace-hidden'),
       aGroupHidden: document.querySelector('.group-a').hasAttribute('data-chat-toolbox-workspace-hidden'),
-      ariaExpanded: name.getAttribute('aria-expanded'),
       moreTargetReady: true,
     }
     const wheel = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, bubbles: true, cancelable: true })
@@ -191,6 +181,21 @@ await withIsolatedPage(900, 640, async cdp => {
     search.push(visible('#match'))
     // A virtualized tree can recycle a search row without replacing its text.
     const recycled = results.querySelector('#match')
+    // MutationObserver stops following a detached branch once removal has
+    // been delivered. A virtualizer can change it before the next frame.
+    recycled.remove()
+    await Promise.resolve()
+    recycled.querySelector('span').textContent = 'B history'
+    results.prepend(recycled)
+    await nextFrame()
+    const detached = [visible('#match')]
+    const ownerList = results.parentElement
+    results.remove()
+    await Promise.resolve()
+    recycled.querySelector('span').textContent = 'Renamed'
+    ownerList.append(results)
+    await nextFrame()
+    detached.push(visible('#match'))
     recycled.setAttribute('data-row-key', 'session:sb1')
     await nextFrame()
     const keyed = [visible('#match'), recycled.hasAttribute(T.SEARCH_RESULT_ATTR)]
@@ -202,6 +207,27 @@ await withIsolatedPage(900, 640, async cdp => {
     await nextFrame()
     keyed.push(visible('#match'))
     search.push(visible('#match'), visible('#other'), results.querySelectorAll('[data-chat-toolbox-search-result]').length)
+    // Keep both catalog and DOM references. Membership, in-place role changes
+    // and reuse after removal must invalidate only the state they own.
+    input.value = 'renamed'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    recycled.removeAttribute('data-row-key')
+    await nextFrame()
+    const reused = [visible('#match'), recycled.hasAttribute(T.SEARCH_RESULT_ATTR)]
+    state.workspaces.items[0].sessionIds.pop()
+    state.workspaces.items[1].sessionIds.push('sa2')
+    state.workspaces.items[0].title = 'Alpha renamed'
+    workspaces.set(state.workspaces)
+    await nextFrame()
+    reused.push(visible('[data-row-key="session:sa2"]'), name.textContent)
+    recycled.removeAttribute('role')
+    results.querySelector('#other').remove()
+    await nextFrame()
+    reused.push(recycled.hasAttribute(T.SEARCH_RESULT_ATTR))
+    state.workspaces.items[0].title = 'alpha-project'
+    state.workspaces.items[0].sessionIds.push(state.workspaces.items[1].sessionIds.pop())
+    workspaces.set(state.workspaces)
+    await nextFrame()
     globalThis.__remountSidebar = async () => {
       document.body.innerHTML = ''
       await nextFrame()
@@ -220,7 +246,7 @@ await withIsolatedPage(900, 640, async cdp => {
       return document.querySelectorAll('[data-chat-toolbox-workspace-switcher], [data-chat-toolbox-workspace-hidden], [data-chat-toolbox-search-result], [data-chat-toolbox-workspace-view]').length
     }
     globalThis.__disposeWorkspaceSwitcher = dispose
-    return { initial, moreA, switcherOpen, afterMenu, afterWheel, search, keyed, errors, calls }
+    return { initial, moreA, switcherOpen, afterMenu, afterWheel, search, keyed, reused, detached, errors, calls }
   })
   const widths = [300, 320, 360, 420]
   const measurements = []
@@ -277,8 +303,8 @@ await withIsolatedPage(900, 640, async cdp => {
   }
   await evaluate(cdp, () => { document.querySelector('[data-slot="sidebar"]').style.width = '280px' })
   if (outcome.fatal) {
-    await mkdir('e2e/artifacts', { recursive: true })
-    await writeFile('e2e/artifacts/workspace-dom-failure.json', JSON.stringify(outcome, null, 2))
+    await mkdir(artifacts, { recursive: true })
+    await writeFile(join(artifacts, 'workspace-dom-failure.json'), JSON.stringify(outcome, null, 2))
     throw new Error(`${outcome.fatal}: ${JSON.stringify(outcome.errors)}\n${outcome.html?.slice(0, 2000)}`)
   }
   assert.equal(outcome.initial.title, 'alpha-project')
@@ -287,6 +313,8 @@ await withIsolatedPage(900, 640, async cdp => {
   assert.deepEqual(outcome.search, [true, false, true, false, true, true, true, 0])
   assert.equal(outcome.initial.aSession, true)
   assert.equal(outcome.initial.bSession, false)
+  assert.deepEqual(outcome.detached, [false, true], 'reinserted search results must use their current titles')
+  assert.deepEqual(outcome.reused, [true, true, false, 'Alpha renamed', false])
   assert.equal(outcome.initial.bGroupHidden, true)
   assert.equal(outcome.initial.stockTitleHidden, true)
   assert.ok(outcome.initial.switcherWidth > 40)
@@ -316,8 +344,8 @@ await withIsolatedPage(900, 640, async cdp => {
       styleRemoved: document.querySelector('[data-chat-toolbox-workspace-switcher-styles]') === null,
     }
   })
-  await mkdir('e2e/artifacts', { recursive: true })
-  await writeFile('e2e/artifacts/workspace-dom-result.json', JSON.stringify({ outcome, measurements }, null, 2))
+  await mkdir(artifacts, { recursive: true })
+  await writeFile(join(artifacts, 'workspace-dom-result.json'), JSON.stringify({ outcome, measurements }, null, 2))
   assert.deepEqual(cleaned, { rootRemoved: true, hiddenLeft: 0, stockTitleRestored: true, styleRemoved: true })
   assert.deepEqual(outcome.errors, [])
   assert.ok(outcome.calls.some(call => call[0] === 'setSidebar' && call[1] === 300), 'expected 264px to be raised to 300px')

@@ -6,7 +6,7 @@
  * their leaf component so a local directory path never leaves the machine.
  */
 
-import { readLive } from '../retention-settings.js'
+import { readLive } from '../config/retention-settings.js'
 
 export const DOCUMENT_LIMITS = Object.freeze({
   maxDocuments: 2,

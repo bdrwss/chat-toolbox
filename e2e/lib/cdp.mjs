@@ -8,11 +8,12 @@
  * inserts real text into the composer, so the page runs exactly as a user's.
  */
 
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { spawnOwned, stopOwned } from './process.mjs'
 
 const BROWSER_CANDIDATES = [
   process.env.E2E_BROWSER,
@@ -37,55 +38,51 @@ export function resolveBrowser(explicit) {
   return found
 }
 
-/**
- * Launch a headless browser with an ephemeral debugging port and profile.
- * @returns browser handle with the DevTools endpoint and a `close()` that also
- * removes the throwaway profile.
- */
-export async function launchBrowser({ executable, headless = true } = {}) {
+/** Use a separate profile and create a private browser context before navigation. */
+export async function launchBrowser({ executable } = {}) {
   const browser = resolveBrowser(executable)
   const userDataDir = await mkdtemp(join(tmpdir(), 'dsh-pe-e2e-'))
-  const args = [
-    ...(headless ? ['--headless=new'] : []),
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-gpu',
-    '--hide-scrollbars',
-    '--mute-audio',
-    'about:blank',
-  ]
-  const child = spawn(browser, args, { stdio: ['ignore', 'ignore', 'pipe'] })
-  let stderr = ''
-  const endpoint = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`Browser did not expose a DevTools endpoint in time:\n${stderr.slice(-800)}`))
-    }, 25_000)
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', chunk => {
-      stderr += chunk
-      const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/)
-      if (match !== null) {
+  const child = spawnOwned(browser, [
+    '--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+    '--user-data-dir=' + userDataDir,
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-sync', '--disable-component-update', '--disable-crash-reporter',
+    '--disable-breakpad', '--no-proxy-server', '--disable-gpu', '--hide-scrollbars', '--mute-audio',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let control
+  try {
+    const endpoint = await new Promise((resolve, reject) => {
+      const fail = () => reject(new Error('Browser failed to expose a local DevTools endpoint'))
+      const timer = setTimeout(fail, 25_000)
+      let buffer = ''
+      child.stderr.setEncoding('utf8')
+      const read = chunk => {
+        buffer = (buffer + chunk).slice(-4096)
+        const match = buffer.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]+)\s/)
+        if (!match) return
         clearTimeout(timer)
+        child.stderr.off('data', read)
+        child.stderr.resume()
         resolve(match[1])
       }
+      child.stderr.on('data', read)
+      child.once('error', fail)
+      child.once('exit', () => { clearTimeout(timer); fail() })
     })
-    child.once('error', error => {
-      clearTimeout(timer)
-      reject(new Error(`Could not start ${browser}: ${error.message}`))
-    })
-    child.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`Browser exited before the DevTools endpoint was ready (code ${String(code)}):\n${stderr.slice(-800)}`))
-    })
-  })
-  return {
-    endpoint,
-    async close() {
-      if (child.exitCode === null && child.signalCode === null) child.kill()
-      await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
-    },
+    control = await connect(endpoint)
+    const { browserContextId } = await control.send('Target.createBrowserContext', { disposeOnDetach: true })
+    const { targetId } = await control.send('Target.createTarget', { url: 'about:blank', browserContextId })
+    return {
+      endpoint, targetId,
+      async close() {
+        control.close()
+        stopOwned(child)
+      },
+    }
+  } catch (error) {
+    control?.close()
+    stopOwned(child)
+    throw error
   }
 }
 
@@ -129,8 +126,11 @@ function connect(webSocketUrl) {
       },
     }
     socket.addEventListener('open', () => resolve(client))
-    socket.addEventListener('error', () => reject(new Error(`Cannot connect to ${webSocketUrl}`)))
-    socket.addEventListener('close', () => reject(new Error(`CDP socket ${webSocketUrl} closed`)))
+    socket.addEventListener('error', () => reject(new Error('Cannot connect to DevTools')))
+    socket.addEventListener('close', () => {
+      client.close()
+      reject(new Error('DevTools connection closed'))
+    })
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined) {
@@ -146,13 +146,13 @@ function connect(webSocketUrl) {
   })
 }
 
-/** Attach to the browser's first page target. */
+/** Attach only to the new private page, never the browser's default page. */
 export async function openPage(browser) {
   const base = browser.endpoint
     .replace(/^ws:\/\//, 'http://')
     .replace(/\/devtools\/browser\/.*$/, '')
   const targets = await (await fetch(`${base}/json/list`)).json()
-  const target = targets.find(entry => entry.type === 'page')
+  const target = targets.find(entry => entry.id === browser.targetId && entry.type === 'page')
   if (target === undefined) throw new Error('The browser exposes no page target to attach to')
   const cdp = await connect(target.webSocketDebuggerUrl)
   await cdp.send('Page.enable')
@@ -167,17 +167,18 @@ export async function openPage(browser) {
 /** Bundle a source module for an isolated page. Live smoke tests need no bundler. */
 export async function loadBrowserModule(cdp, entry, globalName) {
   const { build } = await import('esbuild')
+  // Keep the fixture in the checkout, but resolve its component imports against
+  // the current package root. The npm tarball does not contain an e2e directory.
+  const entryPoint = entry === 'e2e/lib/hub-fixture.js' ? fileURLToPath(new URL('./hub-fixture.js', import.meta.url)) : entry
   const { outputFiles } = await build({
-    entryPoints: [entry], bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
-    // A module outside this checkout (a preserved baseline copy) still resolves
-    // its bare imports from here.
-    nodePaths: [join(process.cwd(), 'node_modules')],
+    entryPoints: [entryPoint], alias: { 'dsh-toolbox': process.cwd() },
+    bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
   })
   const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
   if (exceptionDetails) throw new Error(`Failed to load ${entry}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
 }
 
-/** Keep the isolated page alive through setup, assertions and screenshots. */
+/** Keep the isolated page alive through setup and assertions. */
 export async function withIsolatedPage(width, height, run) {
   const browser = await launchBrowser()
   let cdp
@@ -209,9 +210,7 @@ export async function evaluate(cdp, fn, ...args) {
 
 /** Navigate and wait until the new document finished loading. */
 export async function navigate(cdp, url) {
-  const loaded = cdp.once('Page.loadEventFired', 30_000)
-  await cdp.send('Page.navigate', { url })
-  await loaded
+  await Promise.all([cdp.once('Page.loadEventFired', 30_000), cdp.send('Page.navigate', { url })])
   await waitFor(cdp, () => document.readyState === 'complete', { label: 'document.readyState=complete', timeoutMs: 15_000 })
 }
 
@@ -271,6 +270,9 @@ export async function typeInto(cdp, selector, text) {
 }
 
 const KEYS = {
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+  Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 },
   Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
   Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
   ControlA: { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 },
@@ -281,7 +283,8 @@ export async function pressKey(cdp, name) {
   const descriptor = KEYS[name]
   if (descriptor === undefined) throw new Error(`Unsupported key ${name}`)
   const { modifiers = 0, ...rest } = descriptor
-  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', modifiers, ...rest })
+  const down = name === 'Enter' ? { type: 'keyDown', text: '\r' } : { type: 'rawKeyDown' }
+  await cdp.send('Input.dispatchKeyEvent', { ...down, modifiers, ...rest })
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, ...rest })
 }
 
@@ -317,9 +320,3 @@ export async function openContextMenu(cdp, selector) {
   }, selector)
 }
 
-/** Save a PNG of the current viewport (used on failure for triage). */
-export async function screenshot(cdp, filePath) {
-  const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
-  await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, Buffer.from(data, 'base64'))
-}

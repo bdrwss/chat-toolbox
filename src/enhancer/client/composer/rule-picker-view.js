@@ -1,34 +1,55 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { CheckIcon, SlidersIcon } from '../icons.js'
 import { pickerPosition } from './rule-picker.js'
 
 const h = React.createElement
 
 /** The shortcut can open this menu even when the composer has no draft. */
-export function RulePicker({ controller, form, state, selection, t }) {
+export function RulePicker({ controller, form, state, selection, t, openSettings }) {
   const { active, options } = selection
   const selected = Math.max(0, options.indexOf(selection.current))
   const [highlight, setHighlight] = useState(selected)
+  const [navigationError, setNavigationError] = useState(null)
   const listRef = useRef(null)
   const rootRef = useRef(null)
   const position = pickerPosition(state.anchor, globalThis.innerWidth ?? 1024)
 
   useEffect(() => { setHighlight(selected) }, [active, selected, options.length])
+  useEffect(() => {
+    const opener = document.activeElement
+    listRef.current?.querySelector?.('[tabindex="0"]')?.focus?.()
+    return () => {
+      if (opener?.isConnected && document.activeElement === document.body) opener.focus?.()
+    }
+  }, [])
+  const showSettings = async () => {
+    setNavigationError(null)
+    try {
+      if (!await openSettings?.()) throw new Error('unavailable')
+      controller.close()
+    } catch (error) {
+      setNavigationError(error?.code === 'foreign-shell' ? 'foreignShell' : 'openFailed')
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = event => {
+      if (event.isComposing || event.defaultPrevented) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         controller.close()
         return
       }
+      if (event.target?.closest?.('[data-pe-settings]')) return
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         event.stopPropagation()
-        setHighlight(current => {
-          const delta = event.key === 'ArrowDown' ? 1 : -1
-          return options.length === 0 ? 0 : (current + delta + options.length) % options.length
-        })
+        const delta = event.key === 'ArrowDown' ? 1 : -1
+        const next = options.length === 0 ? 0 : (highlight + delta + options.length) % options.length
+        setHighlight(next)
+        listRef.current?.querySelectorAll?.('[role="option"]')?.[next]?.focus?.()
         return
       }
       if (event.key === 'Enter') {
@@ -73,8 +94,12 @@ export function RulePicker({ controller, form, state, selection, t }) {
     left: `${position.left}px`,
     ...(position.top === undefined ? { bottom: `${position.bottom}px` } : { top: `${position.top}px` }),
   }
-  return h('div', {
+  return createPortal(h('div', {
     ref: rootRef,
+    onBlur: event => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)
+        && !event.relatedTarget.closest?.('[data-dsh-pe-rule-trigger]')) controller.close()
+    },
     className: 'dsh-pe-rule-picker',
     style,
     role: 'dialog',
@@ -95,17 +120,25 @@ export function RulePicker({ controller, form, state, selection, t }) {
     className: 'dsh-pe-rule-option'
       + (option.id === active ? ' is-active' : '')
       + (index === highlight ? ' is-highlighted' : ''),
+    tabIndex: index === highlight ? 0 : -1,
+    onFocus: () => setHighlight(index),
     onMouseEnter: () => setHighlight(index),
     onClick: () => { void controller.select(form, option.id) },
   },
   h('span', { className: 'dsh-pe-rule-badge', 'aria-hidden': true }, option.badge),
   h('span', { className: 'dsh-pe-rule-name' }, option.name),
-  option.id === active ? h('span', { className: 'dsh-pe-rule-check', 'aria-hidden': true }, '✓') : null))),
+  option.id === active ? h('span', { className: 'dsh-pe-rule-check', 'aria-hidden': true }, h(CheckIcon)) : null))),
   state.error === 'activateFailed'
     ? h('p', { className: 'dsh-pe-rule-error', role: 'alert' }, t('activateFailed'))
     : null,
   state.shortcutConflict
     ? h('p', { className: 'dsh-pe-rule-error' }, t('shortcutConflict'))
     : null,
-  h('div', { className: 'dsh-pe-rule-hint' }, t('rulePickerHint')))
+  h('div', { className: 'dsh-pe-rule-hint' }, t('rulePickerHint')),
+  h('div', { className: 'dsh-pe-rule-actions' },
+    h('button', {
+      type: 'button', className: 'dsh-pe-rule-option', 'data-pe-settings': 'open',
+      disabled: state.busy, onClick: showSettings,
+    }, h(SlidersIcon), t('settingsRow'))),
+  navigationError ? h('p', { className: 'dsh-pe-rule-error', role: 'alert' }, t(navigationError)) : null), document.body)
 }

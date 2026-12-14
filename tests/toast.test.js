@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { act, h, renderPage, textOf } from './hub-ui.js'
-import { ToastViewport, useToasts } from '../src/client/toast.js'
+import { act, h, renderPage, textOf } from './fixtures/hub-ui.js'
+import { ToastViewport, useToasts } from '../src/shared/toast.js'
 
 /** Mount the viewport with its hook and hand the hook's API to the test. */
 async function mount(api) {

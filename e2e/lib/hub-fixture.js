@@ -1,14 +1,14 @@
 /** Browser entry for the isolated Hub check. All data stays on this page. */
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { HubPage } from '../../src/hub/page.js'
-import { hubEn } from '../../src/hub/locale.js'
-import { mountStylesheet } from '../../src/client/stylesheet.js'
-import { mcpSettingsEn } from '../../src/mcp/page.js'
-import { RetentionSettingsPage, settingsEn } from '../../src/settings-page.js'
-import { ProfileSettingsPage } from '../../src/enhancer/client/settings/page.js'
-import { createProfileDraftStore } from '../../src/enhancer/client/settings/draft-store.js'
-import { en } from '../../src/enhancer/client/locale.js'
+import { HubPage } from 'dsh-toolbox/src/hub-surface.js'
+import { hubEn } from 'dsh-toolbox/src/hub/locale.js'
+import { mountStylesheet } from 'dsh-toolbox/src/styles/stylesheet.js'
+import { mcpSettingsEn } from 'dsh-toolbox/src/mcp/page.js'
+import { RetentionSettingsPage, settingsEn } from 'dsh-toolbox/src/settings-page.js'
+import { ProfileSettingsPage } from 'dsh-toolbox/src/enhancer/client/settings/page.js'
+import { createProfileDraftStore } from 'dsh-toolbox/src/enhancer/client/settings/draft-store.js'
+import { en } from 'dsh-toolbox/src/enhancer/client/locale.js'
 
 const removeStyles = mountStylesheet()
 
@@ -46,11 +46,16 @@ export function unmount() {
   removeStyles()
 }
 const store = value => ({ getSnapshot: () => value, subscribe: () => () => {} })
+export const writes = []
 export function settings(prompt) {
   root.render(React.createElement(prompt ? ProfileSettingsPage : RetentionSettingsPage, {
-    form: store({ status: 'ready', writable: true, value: {} }), t: key => (prompt ? en : settingsEn)[key] ?? key,
+    form: {
+      ...store({ status: 'ready', writable: true, value: {} }),
+      mutate(ops) { writes.push(ops); return true },
+    },
+    t: key => (prompt ? en : settingsEn)[key] ?? key,
     draftStore: createProfileDraftStore(), listModels: async () => ({ ok: true, value: { routes: [] } }),
-    shortcuts: { catalog: store([{ id: 'prompt-enhancer.enhance', keys: ['Ctrl', 'E'] }]), config: store({ status: 'ready' }) },
+    shortcuts: { catalog: store([{ id: 'prompt-enhancer.enhance', keys: ['Ctrl', '+', 'E'] }]), config: store({ status: 'ready' }) },
   }))
 }
 root.render(React.createElement(HubPage, { remote, t: key => hubEn[key] ?? mcpSettingsEn[key] ?? key }))

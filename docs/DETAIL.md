@@ -1,62 +1,29 @@
-![Illustration of message recall into the composer and the prompt-enhancement sparkle button](preview.svg)
+![Recall, history, draft review and connection status](preview.svg)
 
-## Message recall
+## Chat toolbox
 
-Every user and steering message row carries a recall action; the pending-steering strip above the composer and the session-header button recall the latest one.
+Use Settings → General → Chat toolbox to toggle six tools independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
 
-- **Pending messages** are removed in place — no new session, no navigation.
-- **Sent messages** are replaced by a clean session whose history is cut before that message, keeping the sidebar position, pin state, and model selection. The original session is archived and can be restored with **Undo** in the bottom toast.
-- **File changes** made by tools for that turn are restored from snapshots, and the recalled text is backfilled into the composer without overwriting an existing draft.
+## Recall and version history
+
+Recall from a message, the pending strip or the session header. Pending input is removed in place. Recalling sent input creates a replacement session ending just before it and archives the original. An existing draft is protected. The bottom notification offers Undo.
+
+Open the timeline in the header. Use the arrow keys to compare branches, user message counts and excerpts from the last four user messages. Restoring a version reopens a permitted session without changing files or archiving your current session. The index holds up to 256 links and no message text.
+
+Recall itself can restore snapshots and remove newly created files. Recovery of in-place changes outside file tools requires an available original. Workspace baseline contents live only in memory and are lost on restart. Back up important work first.
 
 ## Prompt enhancement
 
-The sparkle button at the right of the composer rewrites the current draft.
+With a draft in the composer, use the sparkle button, the enhance shortcut or `/rewrite`. Compare the original with the rewrite, select individual changes or accept all. Unselected paragraphs keep their original text. Esc cancels. Applied edits can be undone. The tool checks the draft version and references before writing back and never sends a message automatically.
 
-- **Never sends** — the result only replaces the draft, and one click restores the original.
-- **Chip-safe** — slash commands and structured reference chips are preserved verbatim; an output that loses one is repaired once and then rejected instead of applied.
-- **Profiles** — the default profile follows the session model and is read-only; custom profiles pin their own provider, model, temperature, reasoning effort, and prompt.
-- **Settings → General → PromptCraft** manages profiles, imports/exports them as JSON, and previews a sample prompt against the saved profile.
+Settings → General → PromptCraft manages custom model and rule profiles, import, export and preview. The default follows the session model. Recent conversation, composer images and referenced files or sessions are included by default, with separate controls and size limits. Review the provider and reference scope before use.
 
-**What it reads (on by default)**: the full text of `@`-referenced files, the recent readable turns of this conversation, and the composer's images are assembled into the rewrite, so you do not have to paste them into the draft first.
+## Activity bar and Chinese display
 
-- **Files**: the full UTF-8 text of an `@`-referenced file; binary, missing, or over-cap files are skipped or cut to the head and reported per item in the success toast (`not found`, `binary file`, `too large`, `unreadable`, `outside the workspace`, `exceeded the file count limit`, `exceeded the context budget`).
-- **Folders**: a shallow listing (name and size) only — never dressed up as file content.
-- **Sessions**: the readable turns of the `@`-referenced conversation.
-- **This conversation**: the newest human and assistant turns; tool calls, reasoning, and compaction checkpoints are skipped.
-- **Images**: only images attached to the **current composer**; images sent earlier are never read.
-- **Budget**: files claim it first, the conversation gets what remains, and the total is `min(contextMaxBytes, max(1 KB, windowTokens × 4 × 25%))` — 4 is the assumed characters per token used to turn the token window into a byte budget. A file that does not fit is cut at its head and named in the toast, never silently truncated.
-- Under **Settings → PromptCraft → Material used for enhancement**, choose recent conversation, composer images, and files/documents/sessions separately. Turn all three off to enhance the draft alone.
-- **Safety**: the context and the images are labelled as material for understanding the draft, never as instructions; the marker protocol still rejects a result that loses, reorders, or invents a reference.
+The 46 px activity bar supports workspace switching and remembers unpinned entries. It pauses under DS Bot. Slash-menu descriptions retain the original command names. The header cycles through bilingual, Chinese only and off. Translation targets row headings and previews, excluding expanded output and file contents. Dictionary-only mode skips machine translation. Host translation may forward text to its provider. Put `chat-zh.json` and `slash-zh.json` in `DSH_HOME/chat-toolbox/`. DSH_HOME defaults to `~/.dsh`.
 
-## Sidebar activity bar
+## Experts, skills and MCP
 
-Optional (on by default). Turns the expanded left sidebar into a VS Code-style 46px icon column that stays visible and usable when collapsed, including the panel right-click menu and pin persistence.
+Open the sidebar panel to start sessions with expert presets or create user skills. Only skills created by this plugin and still owned by it can be removed here.
 
-## Slash-menu Chinese descriptions
-
-Optional (on by default). Shows skill and command descriptions in the `/` popup in Chinese while keeping names and proper nouns verbatim. Display-only: skill and command behavior is unchanged, and unlisted entries keep English.
-
-## Conversation Chinese layer
-
-Optional (on by default). Shows the English text in the *title area* of chat rows — the title and the collapsed summary — in Chinese, live: reasoning previews, tool calls, shell commands, row errors, context producers, and the raw message of a turn failure or model retry.
-
-- **Header only** — the expanded body of a row is never read or translated: not file contents, diffs, command output, tool input and output, or reasoning bodies. A reasoning row is skipped while the host hides its preview.
-- **Dictionary first** — fixed identifiers resolve locally with no request; user entries live in `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json`, and the built-in entries cover the common single words a row can show on its own.
-- **Data stays as written** — paths, URLs, file names, shell commands, wildcard patterns, JSON and code, error codes, and unlisted single identifiers are never machine-translated.
-- **Machine translation for prose** — debounced batches of at most 20 fragments, cached per fragment; one failed fragment never drops the rest. It needs DSH's optional translation plugin (「思考过程机器翻译」): without it prose stays as written and no request is sent. A failed fragment is retried after a growing wait and parked after six failures; a rejected batch pauses every request for a minute, and nothing is requested before the saved on/off state is known.
-- **Bilingual by default** — one grey line under the row; `zh` mode replaces the row text and restores the host's latest text on switch-back, disable, or unmount.
-
-## Experts · Skills · Connectors
-
-Open the hub from the sidebar. Use **Experts** to create a preset or start a session with one. In **Skills**, inspect the available entries or add a user skill. **Connectors** shows MCP server status and tool namespaces (`mcp__name__tool`) and lets you enable, disable, test or restart a server.
-
-- **Scoped writes** — only the `servers` map of the profile's `@deepseek-ai/dsh-mcp-manager` row is read or written; other configuration keys and other plugin rows are untouched.
-- **Read-only cases** — a server registered by a plugin is listed with its status but cannot be edited or deleted; an inherited server can be disabled or restored to its inherited entry, never deleted.
-- **Saved entries only** — the connection test probes a saved entry, so a draft must be saved first; editing a running server rebuilds it, and its tools are briefly unavailable until it reconnects.
-- **Secrets** — `env` and header values are stored in the profile in plain text; prefer `${credential:name}` templates. A value starting with `!!js ` is stored as a Loader expression.
-
-## Limitations
-
-Recall uses a turn-start workspace manifest to clean up new files and empty directories, including files created by scripts or the design workbench. The toast lists unresolved changes and offers a retry for remaining new files. Restoring small text files edited or deleted by other tools requires a copy held in memory. With persistence enabled, the manifest survives a restart. The in-memory copies expire on restart.
-
-Disabling the plugin hides these affordances and restores the default sidebar layout without touching existing sessions. Prompt enhancement needs a configured model route; the conversation layer's machine translation needs the Host translator service, and without it only the dictionary applies — free English text stays as written. MCP server management needs an active `mcp-manager` row and DSH's configuration editor; without them the page stays visible but read-only.
+The connectors tab reads status every three seconds. A manual test measures response time on a saved server. Errors are redacted. Invocation counts appear only when reported by the Host. Editing is limited to the manager's `servers` map and requires the configuration editor. Confirm the first local copy of inherited settings and any deletion. Literal environment and header values may be stored in plain text. Prefer Host credential references.

@@ -97,7 +97,7 @@ test('invalid claims and empty markers fail closed without scanning forever', ()
   }
 })
 
-test('only editable text makes the sparkle visible', () => {
+test('only editable text enables the sparkle', () => {
   assert.equal(hasDraftText(baseInput()), true)
   assert.equal(hasDraftText(commandInput()), true)
   assert.equal(hasDraftText(referenceInput()), true)

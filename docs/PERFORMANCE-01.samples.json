@@ -1,0 +1,2767 @@
+{
+  "schema": 1,
+  "measuredAt": "2026-12-15 03:52:14 +08:00",
+  "baseline": {
+    "description": "PromptCraft UI03",
+    "clientSHA256": "06a75019889610e048aca66614f52221468cd93a0b6a3bac218d32ca838f0390",
+    "clientBytes": 582134,
+    "packageSHA256": "bdbd7f162c2cb11b4816fadf6092c1f2a2306e5f53867618d7685bcedadef1be",
+    "packageBytes": 548514,
+    "sourceZipSHA256": "cfbdb2232ba6eea67436bca4dcc45be71107703e1ebb8f70047cff46aadda037"
+  },
+  "candidate": {
+    "description": "Performance 01",
+    "clientSHA256": "f4737e6308b7cc4724ed857050a0975ebfc4b249edd6627b7c05b00a2ec36018",
+    "clientBytes": 589054,
+    "packageSHA256": "a01763d5bd139bd16aad9a41a65deb91dac48cc4d6ec3412c0b78a5db199f48d",
+    "packageBytes": 554679
+  },
+  "environment": {
+    "os": "Windows 10 10.0.19045 x64",
+    "cpu": "Intel Core i5-12400F",
+    "logicalProcessors": 12,
+    "ramGiB": 16,
+    "node": "v26.13.1",
+    "pnpm": "12.26.0",
+    "browser": "Edg/159.0.4402.55",
+    "dsh": "0.2.2-rc.5",
+    "mode": "headless, GPU disabled, isolated browser contexts"
+  },
+  "method": {
+    "unit": "milliseconds per batch for synthetic, per action for web",
+    "percentile": "nearest rank, sorted samples, one-based ceil(p*n)",
+    "synthetic": {
+      "workspaces": 120,
+      "sessions": 2400,
+      "mountedGroups": 30,
+      "mountedKeyedSessions": 600,
+      "mountedSearchResults": 120,
+      "chatRows": 32,
+      "viewport": [
+        1280,
+        820
+      ],
+      "frameCallbacks": "manually drained",
+      "counts": "last measured batch of each round",
+      "entry": "e2e/sidebar-performance.mjs",
+      "order": [
+        "before",
+        "after",
+        "after",
+        "before",
+        "before",
+        "after"
+      ]
+    },
+    "web": {
+      "profiles": 12,
+      "viewport": [
+        1280,
+        850
+      ],
+      "warmup": 2,
+      "samplesPerProfile": 9,
+      "start": "beforeinput or click",
+      "end": "first positive layout height in MutationObserver",
+      "entry": "e2e/smoke.mjs",
+      "supplementalStart": "2026-12-15 03:55:43 +08:00",
+      "desktopProcessCountAtSupplementalStart": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "order": [
+        "before",
+        "after",
+        "after",
+        "before",
+        "before",
+        "after",
+        "after",
+        "before",
+        "before",
+        "after",
+        "after",
+        "before"
+      ],
+      "blocks": "1-3 initial, 4-6 supplemental, no samples discarded"
+    },
+    "geometry": "e2e/sidebar-notices.mjs --measure using identical offline fixture"
+  },
+  "gates": {
+    "tests": 989,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0,
+    "testMs": 20436.4287,
+    "coverageTests": 989,
+    "coverageMs": 20516.8961,
+    "coveragePercent": {
+      "lines": 96.15,
+      "branches": 86.12,
+      "functions": 91.99
+    },
+    "floors": {
+      "lines": 90,
+      "branches": 77
+    },
+    "syntaxFiles": 218,
+    "artifactTests": 5,
+    "identicalBuilds": 2,
+    "packageFiles": 155,
+    "packagedSourceFiles": 137,
+    "webSmokePasses": 12,
+    "suites": [
+      "smoke",
+      "hub",
+      "workspace",
+      "sidebar-icons",
+      "sidebar-footer",
+      "sidebar-notices",
+      "sidebar-performance"
+    ],
+    "footerGapsPx": {
+      "remoteToUpdate": 4,
+      "updateToAccount": 4
+    }
+  },
+  "geometry": {
+    "before": {
+      "before": {
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 10,
+        "right": 290,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      "enabled": {
+        "width": 40,
+        "body": 0,
+        "height": 598,
+        "left": 5,
+        "right": 45,
+        "lines": 20,
+        "close": 0,
+        "action": 0,
+        "more": 36,
+        "hit": false,
+        "icons": 3,
+        "marked": 3
+      },
+      "stable": {
+        "width": 40,
+        "body": 0,
+        "height": 598,
+        "left": 5,
+        "right": 45,
+        "lines": 20,
+        "close": 0,
+        "action": 0,
+        "more": 36,
+        "hit": false,
+        "icons": 3,
+        "marked": 3
+      }
+    },
+    "after": {
+      "before": {
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 10,
+        "right": 290,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      "enabled": {
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 52,
+        "right": 332,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      "stable": {
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 52,
+        "right": 332,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      }
+    }
+  },
+  "notices": {
+    "before": {
+      "width": 280,
+      "body": 240,
+      "height": 146,
+      "left": 10,
+      "right": 290,
+      "lines": 2,
+      "close": 18,
+      "action": 83,
+      "more": 73,
+      "hit": true,
+      "icons": 0,
+      "marked": 0
+    },
+    "enabled": {
+      "width": 280,
+      "body": 240,
+      "height": 146,
+      "left": 52,
+      "right": 332,
+      "lines": 2,
+      "close": 18,
+      "action": 83,
+      "more": 73,
+      "hit": true,
+      "icons": 0,
+      "marked": 0
+    },
+    "sizes": [
+      {
+        "limit": 300,
+        "width": 236,
+        "body": 196,
+        "height": 146,
+        "left": 52,
+        "right": 288,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      {
+        "limit": 320,
+        "width": 256,
+        "body": 216,
+        "height": 146,
+        "left": 52,
+        "right": 308,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      {
+        "limit": 360,
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 52,
+        "right": 332,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      },
+      {
+        "limit": 420,
+        "width": 280,
+        "body": 240,
+        "height": 146,
+        "left": 52,
+        "right": 332,
+        "lines": 2,
+        "close": 18,
+        "action": 83,
+        "more": 73,
+        "hit": true,
+        "icons": 0,
+        "marked": 0
+      }
+    ],
+    "unwrapped": {
+      "width": 280,
+      "body": 240,
+      "height": 146,
+      "left": 52,
+      "right": 332,
+      "lines": 2,
+      "close": 18,
+      "action": 83,
+      "more": 73,
+      "hit": true,
+      "icons": 0,
+      "marked": 0
+    },
+    "hidden": true,
+    "stack": [
+      "none",
+      -1,
+      "true"
+    ],
+    "updateMode": {
+      "visible": true,
+      "source": 0,
+      "cta": 83,
+      "ordinary": 69
+    },
+    "borrowed": false,
+    "triggerWidth": 36,
+    "recycled": [
+      false,
+      false
+    ],
+    "streamScans": 0,
+    "modeChanges": [
+      true,
+      false,
+      true
+    ],
+    "multiple": [
+      false,
+      false,
+      true
+    ],
+    "byClass": [
+      false,
+      false,
+      true
+    ],
+    "bot": {
+      "width": 280,
+      "body": 240,
+      "height": 146,
+      "left": 10,
+      "right": 290,
+      "lines": 2,
+      "close": 18,
+      "action": 83,
+      "more": 73,
+      "hit": true,
+      "icons": 0,
+      "marked": 0
+    },
+    "same": true,
+    "focused": true,
+    "restored": {
+      "width": 280,
+      "body": 240,
+      "height": 146,
+      "left": 10,
+      "right": 290,
+      "lines": 2,
+      "close": 18,
+      "action": 83,
+      "more": 73,
+      "hit": true,
+      "icons": 0,
+      "marked": 0
+    },
+    "clicks": {
+      "close": 1,
+      "action": 1,
+      "more": 1,
+      "account": 1,
+      "ordinary": 1,
+      "update": 1
+    }
+  },
+  "synthetic": {
+    "node": "v26.13.1",
+    "rounds": 3,
+    "samplesPerRound": 9,
+    "warmup": 3,
+    "runs": [
+      {
+        "round": 1,
+        "label": "before",
+        "cssBytes": 111203,
+        "has": 824,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 4,
+            "headers": 128
+          },
+          "changedHeader": {
+            "scans": 4,
+            "headers": 128
+          }
+        },
+        "eventLength": 5467,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              16,
+              14.1,
+              13,
+              14,
+              14,
+              21.9,
+              17.3,
+              15.1,
+              15.5
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              61.3,
+              53.4,
+              57,
+              66.2,
+              63.4,
+              74.9,
+              48.3,
+              54.3,
+              58.9
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              8,
+              6.9,
+              6.7,
+              8.1,
+              7,
+              8.2,
+              6.3,
+              7.4,
+              6.7
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              15.9,
+              11.8,
+              11.5,
+              12.1,
+              11,
+              11.6,
+              10.7,
+              10.6,
+              11.1
+            ],
+            "callsLastSample": {
+              "list": 20,
+              "spans": 0,
+              "global": 20,
+              "probes": 0,
+              "writes": 170
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              6.5,
+              6.5,
+              7.5,
+              6.2,
+              7.3,
+              6.3,
+              6.6,
+              6.2,
+              6.3
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.4,
+              0.4,
+              0.5,
+              0.4,
+              0.5,
+              0.4,
+              0.5,
+              0.3,
+              0.4
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 200,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              23.3,
+              16.6,
+              22.8,
+              16.4,
+              17.6,
+              19.6,
+              15.8,
+              14.9,
+              14.7
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 96
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              13.9,
+              13.7,
+              14.5,
+              14.4,
+              14.6,
+              14.5,
+              14.2,
+              13.7,
+              15.3
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 102
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              10.4,
+              12.3,
+              9.4,
+              9.2,
+              9.5,
+              10.7,
+              13.7,
+              9.3,
+              10
+            ],
+            "callsLastSample": {
+              "list": 16,
+              "spans": 960,
+              "global": 0,
+              "probes": 0,
+              "writes": 68
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              5.5,
+              6.9,
+              6.2,
+              5.5,
+              7,
+              6,
+              5.5,
+              6.4,
+              5.8
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 10,
+              "probes": 0,
+              "writes": 290
+            }
+          }
+        }
+      },
+      {
+        "round": 1,
+        "label": "after",
+        "cssBytes": 68330,
+        "has": 376,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 0,
+            "headers": 0
+          },
+          "changedHeader": {
+            "scans": 0,
+            "headers": 4
+          }
+        },
+        "eventLength": 3751,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              7.4,
+              7.5,
+              7.2,
+              7,
+              7,
+              7.1,
+              7.1,
+              7.1,
+              7.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              27.3,
+              29.4,
+              33.7,
+              42.9,
+              37.4,
+              28,
+              27.9,
+              34.4,
+              31.5
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              0,
+              0.1,
+              0,
+              0,
+              0.1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              0.1,
+              0.2,
+              0.1,
+              0.1,
+              0.1,
+              0.1,
+              0.1,
+              0.2,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 10
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              3,
+              3.1,
+              2.9,
+              3.1,
+              3.5,
+              3.1,
+              3,
+              2.9,
+              3
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.5,
+              0.3,
+              0.3,
+              0.3
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              0,
+              0,
+              0.1,
+              0,
+              0,
+              0,
+              0.1,
+              0,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              0,
+              0.1,
+              0,
+              0.2,
+              0,
+              0.2,
+              0,
+              0,
+              0.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 12,
+              "global": 0,
+              "probes": 0,
+              "writes": 6
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              5.6,
+              6.7,
+              5.1,
+              5.4,
+              5.5,
+              5.2,
+              5.8,
+              5.3,
+              5.6
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 4
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              5.1,
+              4.9,
+              4.6,
+              4.3,
+              4.4,
+              4.8,
+              4.5,
+              4.3,
+              4.4
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 240
+            }
+          }
+        }
+      },
+      {
+        "round": 2,
+        "label": "after",
+        "cssBytes": 68330,
+        "has": 376,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 0,
+            "headers": 0
+          },
+          "changedHeader": {
+            "scans": 0,
+            "headers": 4
+          }
+        },
+        "eventLength": 3751,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              7.8,
+              7.9,
+              13.3,
+              12.6,
+              11.4,
+              14,
+              9.2,
+              9.6,
+              9
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              29,
+              27.5,
+              26.7,
+              27.2,
+              26.6,
+              25.9,
+              26,
+              32.4,
+              26.8
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              0.1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              0,
+              0.2,
+              0,
+              0,
+              0.2,
+              0,
+              0.1,
+              0,
+              0.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 10
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              3.1,
+              3,
+              3.1,
+              3,
+              3.1,
+              3.2,
+              3,
+              3.1,
+              3.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.2,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              0,
+              0,
+              0.1,
+              0,
+              0,
+              0.1,
+              0,
+              0,
+              0.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              0.2,
+              0,
+              0.1,
+              0,
+              0.2,
+              0,
+              0,
+              0.2,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 12,
+              "global": 0,
+              "probes": 0,
+              "writes": 6
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              5.9,
+              5.9,
+              5.6,
+              5.5,
+              5.7,
+              8.2,
+              5.5,
+              5.8,
+              5.6
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 4
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              4.3,
+              4.4,
+              4.8,
+              4.6,
+              4.3,
+              5.3,
+              4.3,
+              4.2,
+              4.5
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 240
+            }
+          }
+        }
+      },
+      {
+        "round": 2,
+        "label": "before",
+        "cssBytes": 111203,
+        "has": 824,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 4,
+            "headers": 128
+          },
+          "changedHeader": {
+            "scans": 4,
+            "headers": 128
+          }
+        },
+        "eventLength": 5467,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              15.7,
+              13.2,
+              13.2,
+              13,
+              12.9,
+              13.2,
+              15,
+              15.6,
+              16.5
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              48.3,
+              48,
+              47.7,
+              51.3,
+              50.8,
+              49.3,
+              49.3,
+              58.8,
+              49.8
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              6.5,
+              6.3,
+              6.9,
+              6.1,
+              6.5,
+              6.2,
+              6.1,
+              6.2,
+              6.4
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              11.3,
+              11,
+              10.6,
+              11.8,
+              10.5,
+              10.2,
+              10.3,
+              10,
+              10.3
+            ],
+            "callsLastSample": {
+              "list": 20,
+              "spans": 0,
+              "global": 20,
+              "probes": 0,
+              "writes": 170
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              6.5,
+              6.6,
+              6.4,
+              6.1,
+              7,
+              6.1,
+              6.5,
+              6.5,
+              6.3
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.4,
+              0.4,
+              0.4,
+              0.5,
+              0.4,
+              0.6,
+              0.4,
+              0.3,
+              0.4
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 200,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              14.2,
+              15.7,
+              14.5,
+              15.3,
+              14.7,
+              13.2,
+              13.9,
+              13.6,
+              14.4
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 96
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              15.9,
+              13.7,
+              15.8,
+              13.8,
+              13.3,
+              13.8,
+              17.8,
+              14.6,
+              14.7
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 102
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              8.7,
+              9,
+              9,
+              8.8,
+              8.5,
+              9.3,
+              9,
+              9.5,
+              8.9
+            ],
+            "callsLastSample": {
+              "list": 16,
+              "spans": 960,
+              "global": 0,
+              "probes": 0,
+              "writes": 68
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              5.6,
+              5.8,
+              6,
+              5.5,
+              6.4,
+              5.8,
+              5.4,
+              6,
+              5.7
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 10,
+              "probes": 0,
+              "writes": 290
+            }
+          }
+        }
+      },
+      {
+        "round": 3,
+        "label": "before",
+        "cssBytes": 111203,
+        "has": 824,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 4,
+            "headers": 128
+          },
+          "changedHeader": {
+            "scans": 4,
+            "headers": 128
+          }
+        },
+        "eventLength": 5467,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              12.9,
+              12.8,
+              13,
+              12.7,
+              13.6,
+              15.3,
+              12.6,
+              12.3,
+              12.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              53.2,
+              50.1,
+              47.5,
+              48,
+              48.1,
+              47.6,
+              53.2,
+              46.9,
+              48
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              6.2,
+              6.1,
+              5.8,
+              6.1,
+              6.3,
+              6,
+              6.1,
+              6.1,
+              6.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              10.9,
+              10.4,
+              10.5,
+              11.7,
+              9.9,
+              12.1,
+              14.1,
+              11.9,
+              10.1
+            ],
+            "callsLastSample": {
+              "list": 20,
+              "spans": 0,
+              "global": 20,
+              "probes": 0,
+              "writes": 170
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              6.2,
+              5.9,
+              6.3,
+              6.2,
+              6.1,
+              6,
+              6.3,
+              6,
+              6.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.3,
+              0.4,
+              0.4,
+              0.5,
+              0.4,
+              0.4,
+              0.4,
+              0.3,
+              0.4
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 200,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              13.7,
+              14,
+              14.1,
+              14.7,
+              13.1,
+              14.3,
+              13,
+              13.6,
+              13.2
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 96
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              13.9,
+              13.8,
+              14.5,
+              15.2,
+              14.2,
+              13,
+              13.5,
+              13.1,
+              16.9
+            ],
+            "callsLastSample": {
+              "list": 24,
+              "spans": 1440,
+              "global": 0,
+              "probes": 0,
+              "writes": 102
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              8.8,
+              9.3,
+              9.1,
+              8.7,
+              9,
+              9.5,
+              9.7,
+              8.7,
+              9.4
+            ],
+            "callsLastSample": {
+              "list": 16,
+              "spans": 960,
+              "global": 0,
+              "probes": 0,
+              "writes": 68
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              5.4,
+              5.7,
+              5.9,
+              6,
+              5.6,
+              5.5,
+              5.4,
+              5.5,
+              5.5
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 10,
+              "probes": 0,
+              "writes": 290
+            }
+          }
+        }
+      },
+      {
+        "round": 3,
+        "label": "after",
+        "cssBytes": 68330,
+        "has": 376,
+        "geometry": {
+          "collapsed": 46,
+          "expanded": 320,
+          "inset": 46
+        },
+        "chat": {
+          "expandedBody": {
+            "scans": 0,
+            "headers": 0
+          },
+          "changedHeader": {
+            "scans": 0,
+            "headers": 4
+          }
+        },
+        "eventLength": 3751,
+        "measurements": {
+          "parseCSS": {
+            "cycles": 10,
+            "samples": [
+              6.8,
+              7,
+              6.8,
+              7.4,
+              6.5,
+              6.9,
+              6.6,
+              6.5,
+              7.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "toggleLayout": {
+            "cycles": 12,
+            "samples": [
+              27.3,
+              26.9,
+              30.3,
+              28.5,
+              27.4,
+              26.3,
+              27.1,
+              26.6,
+              29.5
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "layout": {
+            "cycles": 20,
+            "samples": [
+              0.1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "menu": {
+            "cycles": 20,
+            "samples": [
+              0.1,
+              0.1,
+              0.1,
+              0.1,
+              0,
+              0.2,
+              0,
+              0,
+              0.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 10
+            }
+          },
+          "catalog": {
+            "cycles": 20,
+            "samples": [
+              2.9,
+              3.4,
+              3.2,
+              3.3,
+              4.9,
+              4.8,
+              3.8,
+              3.1,
+              3.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "stream": {
+            "cycles": 100,
+            "samples": [
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.3,
+              0.2,
+              0.3,
+              0.3,
+              0.2
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "search": {
+            "cycles": 12,
+            "samples": [
+              0.1,
+              0,
+              0,
+              0,
+              0.1,
+              0,
+              0.1,
+              0,
+              0
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 0
+            }
+          },
+          "recycle": {
+            "cycles": 12,
+            "samples": [
+              0.1,
+              0.1,
+              0,
+              0.1,
+              0.1,
+              0.1,
+              0,
+              0.1,
+              0.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 12,
+              "global": 0,
+              "probes": 0,
+              "writes": 6
+            }
+          },
+          "searchCatalog": {
+            "cycles": 8,
+            "samples": [
+              6.1,
+              5.7,
+              5.3,
+              5.2,
+              5,
+              5.2,
+              5.7,
+              5.1,
+              5.1
+            ],
+            "callsLastSample": {
+              "list": 0,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 4
+            }
+          },
+          "switchView": {
+            "cycles": 10,
+            "samples": [
+              7,
+              6.6,
+              4.3,
+              4.3,
+              4.4,
+              4.3,
+              4.8,
+              4.4,
+              4.5
+            ],
+            "callsLastSample": {
+              "list": 10,
+              "spans": 0,
+              "global": 0,
+              "probes": 0,
+              "writes": 240
+            }
+          }
+        }
+      }
+    ],
+    "browser": "Edg/159.0.4402.55"
+  },
+  "syntheticStats": {
+    "parseCSS": {
+      "before": {
+        "n": 27,
+        "p50": 13.6,
+        "p95": 17.3,
+        "max": 21.9,
+        "roundP50": [
+          15.1,
+          13.2,
+          12.8
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 7.2,
+        "p95": 13.3,
+        "max": 14,
+        "roundP50": [
+          7.1,
+          9.6,
+          6.8
+        ]
+      }
+    },
+    "toggleLayout": {
+      "before": {
+        "n": 27,
+        "p50": 50.1,
+        "p95": 66.2,
+        "max": 74.9,
+        "roundP50": [
+          58.9,
+          49.3,
+          48
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 27.5,
+        "p95": 37.4,
+        "max": 42.9,
+        "roundP50": [
+          31.5,
+          26.8,
+          27.3
+        ]
+      }
+    },
+    "layout": {
+      "before": {
+        "n": 27,
+        "p50": 6.3,
+        "p95": 8.1,
+        "max": 8.2,
+        "roundP50": [
+          7,
+          6.3,
+          6.1
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 0,
+        "p95": 0.1,
+        "max": 0.1,
+        "roundP50": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "menu": {
+      "before": {
+        "n": 27,
+        "p50": 11,
+        "p95": 14.1,
+        "max": 15.9,
+        "roundP50": [
+          11.5,
+          10.5,
+          10.9
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 0.1,
+        "p95": 0.2,
+        "max": 0.2,
+        "roundP50": [
+          0.1,
+          0,
+          0.1
+        ]
+      }
+    },
+    "catalog": {
+      "before": {
+        "n": 27,
+        "p50": 6.3,
+        "p95": 7.3,
+        "max": 7.5,
+        "roundP50": [
+          6.5,
+          6.5,
+          6.1
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 3.1,
+        "p95": 4.8,
+        "max": 4.9,
+        "roundP50": [
+          3,
+          3.1,
+          3.3
+        ]
+      }
+    },
+    "stream": {
+      "before": {
+        "n": 27,
+        "p50": 0.4,
+        "p95": 0.5,
+        "max": 0.6,
+        "roundP50": [
+          0.4,
+          0.4,
+          0.4
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 0.3,
+        "p95": 0.3,
+        "max": 0.5,
+        "roundP50": [
+          0.3,
+          0.3,
+          0.3
+        ]
+      }
+    },
+    "search": {
+      "before": {
+        "n": 27,
+        "p50": 14.5,
+        "p95": 22.8,
+        "max": 23.3,
+        "roundP50": [
+          16.6,
+          14.4,
+          13.7
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 0,
+        "p95": 0.1,
+        "max": 0.1,
+        "roundP50": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "recycle": {
+      "before": {
+        "n": 27,
+        "p50": 14.2,
+        "p95": 16.9,
+        "max": 17.8,
+        "roundP50": [
+          14.4,
+          14.6,
+          13.9
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 0.1,
+        "p95": 0.2,
+        "max": 0.2,
+        "roundP50": [
+          0,
+          0,
+          0.1
+        ]
+      }
+    },
+    "searchCatalog": {
+      "before": {
+        "n": 27,
+        "p50": 9.3,
+        "p95": 12.3,
+        "max": 13.7,
+        "roundP50": [
+          10,
+          9,
+          9.1
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 5.6,
+        "p95": 6.7,
+        "max": 8.2,
+        "roundP50": [
+          5.5,
+          5.7,
+          5.2
+        ]
+      }
+    },
+    "switchView": {
+      "before": {
+        "n": 27,
+        "p50": 5.7,
+        "p95": 6.9,
+        "max": 7,
+        "roundP50": [
+          6,
+          5.8,
+          5.5
+        ]
+      },
+      "after": {
+        "n": 27,
+        "p50": 4.4,
+        "p95": 6.6,
+        "max": 7,
+        "roundP50": [
+          4.5,
+          4.4,
+          4.4
+        ]
+      }
+    }
+  },
+  "web": [
+    {
+      "round": 1,
+      "label": "before",
+      "samples": {
+        "draft": [
+          16.700000002980232,
+          16.700000002980232,
+          16.299999997019768,
+          15.900000005960464,
+          16,
+          16.900000005960464,
+          15.899999991059303,
+          15.599999994039536,
+          16.5
+        ],
+        "settings": [
+          21.799999997019768,
+          21.799999997019768,
+          25.799999997019768,
+          22.200000002980232,
+          23.100000008940697,
+          22.100000008940697,
+          22.299999997019768,
+          22.200000002980232,
+          22.099999994039536
+        ],
+        "editor": [
+          12.400000005960464,
+          10.200000002980232,
+          9.199999988079071,
+          9.599999994039536,
+          9.900000005960464,
+          9.700000002980232,
+          10.299999997019768,
+          10.099999994039536,
+          9.700000002980232
+        ]
+      }
+    },
+    {
+      "round": 1,
+      "label": "after",
+      "samples": {
+        "draft": [
+          18.599999994039536,
+          16,
+          15.700000002980232,
+          15.599999994039536,
+          16.30000001192093,
+          15.799999997019768,
+          15.799999997019768,
+          15.599999994039536,
+          15.099999994039536
+        ],
+        "settings": [
+          20.900000005960464,
+          21.5,
+          20.799999997019768,
+          21.19999998807907,
+          20.80000001192093,
+          22.099999994039536,
+          20.799999997019768,
+          20.599999994039536,
+          23.799999997019768
+        ],
+        "editor": [
+          9.5,
+          9,
+          9.100000008940697,
+          9.599999994039536,
+          9.099999994039536,
+          9.700000002980232,
+          9,
+          9.399999991059303,
+          9.799999997019768
+        ]
+      }
+    },
+    {
+      "round": 2,
+      "label": "after",
+      "samples": {
+        "draft": [
+          16.099999994039536,
+          20.799999997019768,
+          16.299999997019768,
+          18.299999997019768,
+          15.299999997019768,
+          15.799999997019768,
+          16.80000001192093,
+          15.299999997019768,
+          15.200000002980232
+        ],
+        "settings": [
+          28.299999997019768,
+          21.400000005960464,
+          21.200000002980232,
+          20.799999997019768,
+          22,
+          22.700000002980232,
+          21.799999997019768,
+          21.19999998807907,
+          21.5
+        ],
+        "editor": [
+          12.400000005960464,
+          9.700000002980232,
+          9.599999994039536,
+          8.799999997019768,
+          9,
+          10.099999994039536,
+          8.900000005960464,
+          9.799999997019768,
+          11.299999997019768
+        ]
+      }
+    },
+    {
+      "round": 2,
+      "label": "before",
+      "samples": {
+        "draft": [
+          16.600000008940697,
+          16.099999994039536,
+          17,
+          16,
+          15.600000008940697,
+          15.899999991059303,
+          17,
+          15.799999997019768,
+          15.5
+        ],
+        "settings": [
+          21.5,
+          23.19999998807907,
+          22,
+          24.700000002980232,
+          22,
+          23.299999997019768,
+          22,
+          21.200000002980232,
+          22.30000001192093
+        ],
+        "editor": [
+          8.700000002980232,
+          9.5,
+          9.400000005960464,
+          8.899999991059303,
+          13.100000008940697,
+          10.200000002980232,
+          9.200000002980232,
+          9.799999997019768,
+          12.700000002980232
+        ]
+      }
+    },
+    {
+      "round": 3,
+      "label": "before",
+      "samples": {
+        "draft": [
+          16.200000002980232,
+          15.900000005960464,
+          17.299999997019768,
+          16.700000002980232,
+          15.799999997019768,
+          16.600000008940697,
+          16.299999997019768,
+          15.5,
+          16
+        ],
+        "settings": [
+          21.200000002980232,
+          22.5,
+          21.799999997019768,
+          21.600000008940697,
+          21.799999997019768,
+          22.5,
+          21.5,
+          21.700000002980232,
+          20.799999997019768
+        ],
+        "editor": [
+          9.099999994039536,
+          13.800000011920929,
+          9.799999997019768,
+          9.5,
+          10,
+          10.099999994039536,
+          9.400000005960464,
+          9.299999997019768,
+          9.100000008940697
+        ]
+      }
+    },
+    {
+      "round": 3,
+      "label": "after",
+      "samples": {
+        "draft": [
+          16.600000008940697,
+          16.900000005960464,
+          16.30000001192093,
+          16.200000002980232,
+          18,
+          17.400000005960464,
+          26.299999997019768,
+          26.200000002980232,
+          16.299999997019768
+        ],
+        "settings": [
+          22.799999997019768,
+          21.5,
+          20.700000002980232,
+          21.599999994039536,
+          22.799999997019768,
+          35.29999999701977,
+          40,
+          23.700000002980232,
+          20.69999998807907
+        ],
+        "editor": [
+          9.800000011920929,
+          9.5,
+          9.200000002980232,
+          9.200000002980232,
+          11.5,
+          17.599999994039536,
+          15.700000002980232,
+          10.300000011920929,
+          9.199999988079071
+        ]
+      }
+    },
+    {
+      "round": 4,
+      "label": "after",
+      "samples": {
+        "draft": [
+          16.600000008940697,
+          16.600000008940697,
+          15.899999991059303,
+          16.700000002980232,
+          15.799999997019768,
+          15.399999991059303,
+          15.599999994039536,
+          16.700000002980232,
+          24.099999994039536
+        ],
+        "settings": [
+          21.600000008940697,
+          21.399999991059303,
+          21.700000002980232,
+          22.400000005960464,
+          21.19999998807907,
+          22.200000002980232,
+          21.099999994039536,
+          24.69999998807907,
+          29.599999994039536
+        ],
+        "editor": [
+          9,
+          11.400000005960464,
+          9.699999988079071,
+          9.399999991059303,
+          9.599999994039536,
+          10.299999997019768,
+          9.299999997019768,
+          11,
+          10.299999997019768
+        ]
+      }
+    },
+    {
+      "round": 4,
+      "label": "before",
+      "samples": {
+        "draft": [
+          16.400000005960464,
+          16.400000005960464,
+          16.100000008940697,
+          16.400000005960464,
+          16.400000005960464,
+          16.599999994039536,
+          16.19999998807907,
+          16.599999994039536,
+          16.799999997019768
+        ],
+        "settings": [
+          23.599999994039536,
+          21.200000002980232,
+          22.799999997019768,
+          25,
+          24.599999994039536,
+          22.799999997019768,
+          21.799999997019768,
+          22.5,
+          22.299999997019768
+        ],
+        "editor": [
+          10.800000011920929,
+          9.400000005960464,
+          9.799999997019768,
+          9.5,
+          9.799999997019768,
+          10.200000002980232,
+          9.400000005960464,
+          10.599999994039536,
+          10.599999994039536
+        ]
+      }
+    },
+    {
+      "round": 5,
+      "label": "before",
+      "samples": {
+        "draft": [
+          16.299999997019768,
+          17.799999997019768,
+          16.5,
+          16.799999997019768,
+          19.900000005960464,
+          17.5,
+          17.399999991059303,
+          18,
+          17.299999997019768
+        ],
+        "settings": [
+          21.299999997019768,
+          23.099999994039536,
+          22.5,
+          26.900000005960464,
+          23.5,
+          23.900000005960464,
+          23.700000002980232,
+          23,
+          23
+        ],
+        "editor": [
+          10.5,
+          10.700000002980232,
+          9.400000005960464,
+          11.900000005960464,
+          9.800000011920929,
+          11.599999994039536,
+          9.5,
+          10.200000002980232,
+          10.700000002980232
+        ]
+      }
+    },
+    {
+      "round": 5,
+      "label": "after",
+      "samples": {
+        "draft": [
+          16.299999997019768,
+          16.900000005960464,
+          16.900000005960464,
+          16.299999997019768,
+          16.100000008940697,
+          16.700000002980232,
+          16.200000002980232,
+          15.700000002980232,
+          16.200000002980232
+        ],
+        "settings": [
+          21.900000005960464,
+          26.099999994039536,
+          24,
+          22.299999997019768,
+          21.799999997019768,
+          23.900000005960464,
+          21.69999998807907,
+          21.900000005960464,
+          23
+        ],
+        "editor": [
+          9.300000011920929,
+          10.599999994039536,
+          9.299999997019768,
+          9.200000002980232,
+          10.799999997019768,
+          9.900000005960464,
+          9.099999994039536,
+          9.299999997019768,
+          9.299999997019768
+        ]
+      }
+    },
+    {
+      "round": 6,
+      "label": "after",
+      "samples": {
+        "draft": [
+          16.700000002980232,
+          19,
+          24.600000008940697,
+          19.700000002980232,
+          23.299999997019768,
+          17,
+          16.099999994039536,
+          16.399999991059303,
+          18.100000008940697
+        ],
+        "settings": [
+          22.600000008940697,
+          24.599999994039536,
+          24.299999997019768,
+          29.799999997019768,
+          23.299999997019768,
+          22.599999994039536,
+          22.30000001192093,
+          23.5,
+          22
+        ],
+        "editor": [
+          11.599999994039536,
+          10.899999991059303,
+          11.299999997019768,
+          9.700000002980232,
+          10.600000008940697,
+          10,
+          9.299999997019768,
+          10.099999994039536,
+          9.299999997019768
+        ]
+      }
+    },
+    {
+      "round": 6,
+      "label": "before",
+      "samples": {
+        "draft": [
+          21.799999997019768,
+          17.5,
+          16.700000002980232,
+          17.700000002980232,
+          17.299999997019768,
+          18.700000002980232,
+          16.5,
+          21.900000005960464,
+          22.80000001192093
+        ],
+        "settings": [
+          28.200000002980232,
+          25.599999994039536,
+          22,
+          24.5,
+          22,
+          26.200000002980232,
+          24,
+          27.5,
+          25.200000002980232
+        ],
+        "editor": [
+          10.700000002980232,
+          10.299999997019768,
+          10,
+          9.5,
+          10.599999994039536,
+          12,
+          12.700000002980232,
+          12.600000008940697,
+          10.600000008940697
+        ]
+      }
+    }
+  ],
+  "webStats": {
+    "draft": {
+      "before": {
+        "n": 54,
+        "p50": 16.5,
+        "p95": 21.8,
+        "max": 22.8,
+        "roundP50": [
+          16.3,
+          16,
+          16.2,
+          16.4,
+          17.4,
+          17.7
+        ]
+      },
+      "after": {
+        "n": 54,
+        "p50": 16.3,
+        "p95": 24.6,
+        "max": 26.3,
+        "roundP50": [
+          15.8,
+          16.1,
+          16.9,
+          16.6,
+          16.3,
+          18.1
+        ]
+      }
+    },
+    "settings": {
+      "before": {
+        "n": 54,
+        "p50": 22.5,
+        "p95": 26.9,
+        "max": 28.2,
+        "roundP50": [
+          22.2,
+          22,
+          21.7,
+          22.8,
+          23.1,
+          25.2
+        ]
+      },
+      "after": {
+        "n": 54,
+        "p50": 22,
+        "p95": 29.8,
+        "max": 40,
+        "roundP50": [
+          20.9,
+          21.5,
+          22.8,
+          21.7,
+          22.3,
+          23.3
+        ]
+      }
+    },
+    "editor": {
+      "before": {
+        "n": 54,
+        "p50": 10,
+        "p95": 12.7,
+        "max": 13.8,
+        "roundP50": [
+          9.9,
+          9.5,
+          9.5,
+          9.8,
+          10.5,
+          10.6
+        ]
+      },
+      "after": {
+        "n": 54,
+        "p50": 9.6,
+        "p95": 12.4,
+        "max": 17.6,
+        "roundP50": [
+          9.4,
+          9.7,
+          9.8,
+          9.7,
+          9.3,
+          10.1
+        ]
+      }
+    }
+  },
+  "webBlockStats": {
+    "initial": {
+      "draft": {
+        "before": {
+          "n": 27,
+          "p50": 16.1,
+          "p95": 17,
+          "max": 17.3,
+          "roundP50": [
+            16.3,
+            16,
+            16.2
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 16.3,
+          "p95": 26.2,
+          "max": 26.3,
+          "roundP50": [
+            15.8,
+            16.1,
+            16.9
+          ]
+        }
+      },
+      "settings": {
+        "before": {
+          "n": 27,
+          "p50": 22,
+          "p95": 24.7,
+          "max": 25.8,
+          "roundP50": [
+            22.2,
+            22,
+            21.7
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 21.5,
+          "p95": 35.3,
+          "max": 40,
+          "roundP50": [
+            20.9,
+            21.5,
+            22.8
+          ]
+        }
+      },
+      "editor": {
+        "before": {
+          "n": 27,
+          "p50": 9.7,
+          "p95": 13.1,
+          "max": 13.8,
+          "roundP50": [
+            9.9,
+            9.5,
+            9.5
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 9.6,
+          "p95": 15.7,
+          "max": 17.6,
+          "roundP50": [
+            9.4,
+            9.7,
+            9.8
+          ]
+        }
+      }
+    },
+    "supplemental": {
+      "draft": {
+        "before": {
+          "n": 27,
+          "p50": 16.8,
+          "p95": 21.9,
+          "max": 22.8,
+          "roundP50": [
+            16.4,
+            17.4,
+            17.7
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 16.6,
+          "p95": 24.1,
+          "max": 24.6,
+          "roundP50": [
+            16.6,
+            16.3,
+            18.1
+          ]
+        }
+      },
+      "settings": {
+        "before": {
+          "n": 27,
+          "p50": 23.5,
+          "p95": 27.5,
+          "max": 28.2,
+          "roundP50": [
+            22.8,
+            23.1,
+            25.2
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 22.4,
+          "p95": 29.6,
+          "max": 29.8,
+          "roundP50": [
+            21.7,
+            22.3,
+            23.3
+          ]
+        }
+      },
+      "editor": {
+        "before": {
+          "n": 27,
+          "p50": 10.5,
+          "p95": 12.6,
+          "max": 12.7,
+          "roundP50": [
+            9.8,
+            10.5,
+            10.6
+          ]
+        },
+        "after": {
+          "n": 27,
+          "p50": 9.7,
+          "p95": 11.4,
+          "max": 11.6,
+          "roundP50": [
+            9.7,
+            9.3,
+            10.1
+          ]
+        }
+      }
+    }
+  }
+}

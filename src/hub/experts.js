@@ -11,7 +11,7 @@
  * be read, or whose composition fails to mount, stays stored and reports why.
  */
 import { symbols } from '@deepseek-ai/cordis'
-import { readJson, writeJson } from '../host/json-store.js'
+import { readJson, writeJson } from '../shared/json-store.js'
 import { EXPERT_LIMITS, message, storeError as expertError, text, validateFields } from './fields.js'
 import { readPresets } from './status.js'
 

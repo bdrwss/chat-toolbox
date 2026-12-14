@@ -2,7 +2,7 @@ import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
-import { COMBINED_STYLES as styles } from '../../src/client/stylesheet.js'
+import { COMBINED_STYLES as styles } from '../../src/styles/stylesheet.js'
 import {
   createProfileDraftStore, createSettingsNavigation, ProfileSettingsPage, PromptSettingsRow,
   registerPromptContextMenu,
@@ -10,7 +10,7 @@ import {
 } from '../../src/enhancer/settings-page.js'
 import { SYSTEM_PROMPT } from '../../src/enhancer/profiles.js'
 import { serializeProfiles } from '../../src/enhancer/client/settings/transfer.js'
-import { textOf } from '../ui-fixtures.js'
+import { textOf } from '../fixtures/ui-fixtures.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const { act } = TestRenderer
@@ -204,7 +204,7 @@ test('panel header merges profile selection and + button without duplicate statu
   assert.equal(summaryParagraph.findAllByType('button').length, 0)
   assert.equal(renderer.root.findAllByType('style').length, 0)
   // The header renders the flat plugin mark inside a light rounded tile.
-  assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;'))
+  assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px;'))
   const headerTile = renderer.root.findAll(node => node.props?.className === 'dsh-pe-header-icon')[0]
   assert.ok(headerTile, 'settings header renders the icon tile')
   const headerMark = headerTile.findAllByType('svg')[0]
@@ -409,6 +409,9 @@ test('a built-in rule is read-only and can be copied into an editable custom dra
   await tick(10)
   const duplicate = renderer.root.findByProps({ id: 'dsh-pe-duplicate-builtin' })
   assert.equal(duplicate.props.disabled, false)
+  assert.equal(duplicate.props['data-ct-icon'], 'copy')
+  assert.equal(duplicate.props['aria-label'], t('duplicateBuiltin'))
+  assert.equal(findButtonByLabel(renderer.root, t('hidePrompt')).props['aria-expanded'], true)
 
   await act(async () => { duplicate.props.onClick() })
   const nameInput = renderer.root.findAllByProps({ id: 'dsh-pe-profile-name' })[0]
@@ -993,6 +996,7 @@ test('model catalog failure disables + button and provides a retry control', asy
   assert.equal(addButton.props.disabled, true)
   assert.equal(addButton.props.title, t('addProfileDisabled'))
   assert.ok(textOf(renderer.root).includes(t('modelsFailed')))
+  assert.equal(findButtonByLabel(renderer.root, t('retryModels')).props['data-ct-icon'], 'refresh')
   await clickByText(renderer.root, t('retryModels'))
   await tick(5)
   assert.equal(findAddButton(renderer.root).props.disabled, false)
@@ -1370,6 +1374,7 @@ test('preview can be cancelled, aborted by closing, and reports request failures
   await changeById(renderer.root, 'dsh-pe-preview-input', { value: 'sample' })
   await clickById(renderer.root, 'dsh-pe-preview-run')
   assert.equal(textOf(renderer.root.findByProps({ id: 'dsh-pe-preview-run' })), t('cancel'))
+  assert.equal(findButtonByLabel(renderer.root, t('cancel')).props['data-ct-icon'], 'clear')
   await clickById(renderer.root, 'dsh-pe-preview-run')
   assert.ok(textOf(renderer.root.findByProps({ className: 'dsh-pe-preview' })).includes(t('previewCancelled')))
   assert.equal(signal.aborted, true)
@@ -1431,6 +1436,14 @@ test('saving an invalid draft shows the field error and writes nothing', async (
   await unmountRenderer(renderer)
 })
 
+test('the settings page exposes only profile and preference controls, with no release viewer', async () => {
+  const { renderer } = await renderPage()
+  assert.equal(renderer.root.findAllByProps({ id: 'dsh-pe-changelog-toggle' }).length, 0)
+  assert.equal(styles.includes('.dsh-pe-changelog'), false)
+  assert.equal('changelogTitle' in settingsZh, false)
+  assert.ok(renderer.root.findByProps({ id: 'dsh-pe-referenceFiles' }))
+})
+
 test('exporting without custom profiles is a no-op', async () => {
   const { renderer, form } = await renderPage({ value: { activeProfile: 'default', profiles: [] } })
   await clickById(renderer.root, 'dsh-pe-export-profiles')
@@ -1438,26 +1451,26 @@ test('exporting without custom profiles is a no-op', async () => {
   await unmountRenderer(renderer)
 })
 
-test('independent context switches inherit legacy values and write only their own field', async () => {
+test('independent context switches ignore the retired master field and write only their own field', async () => {
   const { renderer, form } = await renderPage({
     value: { activeProfile: 'default', profiles: [], contextEnabled: false },
   })
   const ids = ['dsh-pe-referenceContext', 'dsh-pe-referenceImages', 'dsh-pe-referenceFiles', 'dsh-pe-enhance-shortcut-enabled', 'dsh-pe-rule-picker-shortcut-enabled', 'dsh-pe-rule-badge-visible']
   for (const id of ids.slice(0, 3)) {
-    assert.equal(renderer.root.findByProps({ id }).props.checked, false)
+    assert.equal(renderer.root.findByProps({ id }).props.checked, true)
   }
   assert.equal(renderer.root.findByProps({ id: ids[3] }).props.checked, true)
   assert.equal(renderer.root.findByProps({ id: 'dsh-pe-rule-badge-visible' }).props.checked, true)
   const limit = renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' })
   assert.equal(limit.props.value, 6000)
-  assert.equal(limit.props.disabled, true, 'file references inherit off')
+  assert.equal(limit.props.disabled, false, 'file references default on')
   assert.ok(textOf(renderer.root.findByProps({ className: 'dsh-pe-document-limit' })).includes(t('documentMaxCharsTitle')))
   assert.ok(textOf(renderer.root.findByProps({ className: 'dsh-pe-document-limit' })).includes(t('documentMaxCharsHint')))
 
-  await changeById(renderer.root, 'dsh-pe-referenceImages', { checked: true })
+  await changeById(renderer.root, 'dsh-pe-referenceImages', { checked: false })
   await tick(5)
-  assert.equal(form.getSnapshot().value.referenceImages, true)
-  assert.deepEqual(form.mutations[0], [{ op: 'set', path: ['referenceImages'], value: true }])
+  assert.equal(form.getSnapshot().value.referenceImages, false)
+  assert.deepEqual(form.mutations[0], [{ op: 'set', path: ['referenceImages'], value: false }])
   assert.equal(form.getSnapshot().value.referenceContext, undefined)
   assert.equal(form.getSnapshot().value.referenceFiles, undefined)
 
@@ -1479,6 +1492,8 @@ test('independent context switches inherit legacy values and write only their ow
   assert.equal(form.getSnapshot().value.ruleBadgeVisible, true)
   assert.deepEqual(form.mutations[4], [{ op: 'set', path: ['ruleBadgeVisible'], value: true }])
 
+  await changeById(renderer.root, 'dsh-pe-referenceFiles', { checked: false })
+  assert.equal(renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.disabled, true)
   await changeById(renderer.root, 'dsh-pe-referenceFiles', { checked: true })
   await tick(5)
   assert.equal(renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.disabled, false)
@@ -1488,8 +1503,8 @@ test('independent context switches inherit legacy values and write only their ow
   assert.deepEqual(form.mutations.at(-1), [{ op: 'set', path: ['documentMaxChars'], value: 20000 }])
 
   const readOnly = await renderPage({
-    value: { activeProfile: 'default', profiles: [], contextEnabled: true },
-    form: createForm({ activeProfile: 'default', profiles: [], contextEnabled: true }, { writable: false }),
+    value: { activeProfile: 'default', profiles: [] },
+    form: createForm({ activeProfile: 'default', profiles: [] }, { writable: false }),
   })
   for (const id of ids) assert.equal(readOnly.renderer.root.findByProps({ id }).props.disabled, true)
   assert.equal(readOnly.renderer.root.findByProps({ id: 'dsh-pe-document-max-chars' }).props.disabled, true)

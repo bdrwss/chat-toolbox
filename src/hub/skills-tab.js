@@ -1,6 +1,6 @@
 /** Skills follow the current session. Only plugin-managed entries offer deletion. */
 import React from 'react'
-import { Notice } from '../client/settings-ui.js'
+import { Notice } from '../shared/settings-ui.js'
 import { SkillIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
 import { SKILL_LIMITS as SKILL_FIELD_LIMITS } from './fields.js'

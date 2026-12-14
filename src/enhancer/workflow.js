@@ -2,6 +2,11 @@ const RESERVED_REFERENCE_CHARACTERS = /[\uE100-\uE11D\uFFFC]/u
 const EDITABLE_CHARACTER = /[^\s\uE100-\uE11D\uFFFC]/u
 const DEFAULT_MARKER_BASE = '{{DSH_REF_'
 
+// Each wait has its own limit inside the configurable end-to-end Host budget.
+export const ENHANCEMENT_LIMITS = Object.freeze({
+  material: 15_000, prepare: 30_000, streamIdle: 60_000, total: 180_000, slow: 12_000,
+})
+
 function copyReference(reference, offset = reference.offset) {
   return {
     source: reference.source,
@@ -24,7 +29,7 @@ function copyReference(reference, offset = reference.offset) {
  * the `/` menu picks a skill (that pick deliberately lands plain text instead of
  * a command chip).
  */
-const LITERAL_COMMAND_PREFIX = /^\/([^\s/]+)([ \t]+|[ \t]*\r?\n)/u
+const LITERAL_COMMAND_PREFIX = /^\/([^\s/]+)([ \t]*\r?\n|[ \t]+|$)/u
 
 /**
  * Read the public InputState as a semantic draft. Occurrence ids are editor-local
@@ -162,6 +167,8 @@ export function createEnhancementRun(input) {
     draftRev: input.draftRev,
     originalDraft: input.draft,
     original: structure.snapshot,
+    phase: input.phase,
+    attachmentIds: [...(input.attachmentIds ?? [])],
     argumentStart: structure.argumentStart,
     detectArgumentStart: structure.detectArgumentStart,
     detectArgumentEnd: structure.detectArgumentEnd,
@@ -298,6 +305,8 @@ export function validateEnhancedStructure(request, enhanced) {
 export function createEnhancedSnapshot(run, enhanced) {
   const validation = validateEnhancedStructure(run, enhanced)
   if (!validation.ok) return null
+  // A model must never turn an ordinary draft into a slash command.
+  if (run.command === undefined && LITERAL_COMMAND_PREFIX.test(enhanced.trimStart())) return null
   if (run.references.length === 0) {
     return {
       text: run.originalDraft.slice(0, run.argumentStart) + enhanced,
@@ -388,11 +397,16 @@ function rollbackReferenceEdits(actions, applied, initialRev, detectLength) {
  * No chip is deleted, recreated, or converted to text. A document-end guard
  * rejects unknown atomic nodes (for example quotes) before gap editing starts.
  */
-function replaceReferenceText(actions, input, target) {
+function replaceReferenceText(actions, input, target, includeLiteralPrefix = false) {
   const structure = readStructure(input)
   if (structure === null || structure.references.length === 0
-    || structure.references.length !== target.references.length
-    || structure.command?.token !== target.command?.token
+    || structure.references.length !== target.references.length) return false
+  if (includeLiteralPrefix) {
+    if (input.claim !== undefined) return false
+    // /rewrite is plain text. Consume or restore it in the first gap, so it
+    // participates in the same rollback as the prose around each chip.
+    structure.argumentStart = structure.detectArgumentStart = 0
+  } else if (structure.command?.token !== target.command?.token
     || structure.snapshot.text.slice(0, structure.argumentStart) !== target.text.slice(0, structure.argumentStart)) return false
   for (let index = 0; index < structure.references.length; index += 1) {
     if (!sameChipDefinition(structure.references[index], target.references[index])) return false
@@ -431,15 +445,40 @@ function replaceReferenceText(actions, input, target) {
   return true
 }
 
+/** Check the semantic input too: chips and attachments may change without a text edit. */
+export function matchesEnhancementRun(run, input, removed = false) {
+  if (!run || enhancementBlockReason(input, removed || input?.removed) !== null
+    || input.draftRev !== run.draftRev || input.phase !== run.phase || input.draft !== run.originalDraft) return false
+  const current = readStructure(input)
+  const ids = input.attachmentIds ?? []
+  return current.detectArgumentStart === run.detectArgumentStart && current.command?.name === run.command?.name
+    && sameSnapshot(current.snapshot, run.original) && ids.length === run.attachmentIds.length
+    && run.attachmentIds.every((id, index) => id === ids[index])
+}
+
+function replaceLiteralDraft(actions, input, target) {
+  if (input.claim !== undefined || input.phase !== 'plain') return false
+  if (target.references.length > 0) return replaceReferenceText(actions, input, target, true)
+  if (input.occurrences.length !== 0 || !actions.insertText(target.text, {
+    start: 0, end: input.draft.length, draftRev: input.draftRev,
+  })) return false
+  actions.persistDraft()
+  return true
+}
+
 /**
  * Apply one enhanced draft without auto-sending. Plain text and command-only
  * drafts replace just their editable text span, retaining the actual command
  * chip. Reference-bearing drafts rewrite only the text gaps around the chips.
  */
-export function applyEnhancedDraft(actions, input, run, enhanced) {
-  if (enhancementBlockReason(input) !== null || input.draftRev !== run.draftRev || input.draft !== run.originalDraft) return false
-  const snapshot = createEnhancedSnapshot(run, enhanced)
+export function applyEnhancedDraft(actions, input, run, enhanced, body = run) {
+  if (!matchesEnhancementRun(run, input)) return false
+  const snapshot = createEnhancedSnapshot(body, enhanced)
   if (snapshot === null) return false
+  if (body !== run) {
+    if (run.command?.name !== 'rewrite' || run.originalDraft.slice(run.argumentStart) !== body.originalDraft) return false
+    return replaceLiteralDraft(actions, input, snapshot)
+  }
   if (run.references.length !== 0) return replaceReferenceText(actions, input, snapshot)
   const applied = actions.insertText(snapshot.text.slice(run.argumentStart), {
     start: run.detectArgumentStart,
@@ -460,13 +499,17 @@ export function canRestoreEnhancement(currentSessionId, undoSessionId) {
 export function canUndoEnhancement(undo, input, sessionId, removed = false) {
   return undo !== null && undo !== undefined
     && canRestoreEnhancement(sessionId, undo.sessionId)
-    && enhancementBlockReason(input, removed) === null
+    && enhancementBlockReason(input, removed || input?.removed) === null
+    && (undo.draftRev === undefined || input.draftRev === undo.draftRev)
     && sameSnapshot(snapshotOfInput(input), undo.enhanced)
 }
 
 /** Restore only the unchanged enhanced result; newer edits are never overwritten. */
 export function restoreOriginalDraft(actions, input, original, enhanced) {
   if (enhancementBlockReason(input) !== null || !sameSnapshot(snapshotOfInput(input), enhanced)) return false
+  if (/^\/rewrite\s/u.test(original.command?.token ?? '') && original.command?.token !== enhanced.command?.token) {
+    return replaceLiteralDraft(actions, input, original)
+  }
   if (original.references.length !== 0 || enhanced.references.length !== 0) return replaceReferenceText(actions, input, original)
   const structure = readStructure(input)
   if (structure === null) return false

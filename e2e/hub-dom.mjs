@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { evaluate, loadBrowserModule, pressKey, waitFor, withIsolatedPage } from './lib/cdp.mjs'
 
 await withIsolatedPage(320, 800, async (cdp, resize) => {
+  const regressions = []
   const click = selector => evaluate(cdp, s => {
     const element = document.querySelector(s)
     element.focus()
@@ -12,11 +13,11 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   const focus = selector => waitFor(cdp, s => document.activeElement.matches(s), { label: `focus ${selector}`, args: [selector] })
   const checkActions = async selector => {
     const bad = await evaluate(cdp, s => {
-      const actions = [...document.querySelectorAll(`${s} button[data-ct-icon]`)]
-      return actions.length ? actions.filter(node => !node.title || node.title !== node.getAttribute('aria-label')
-        || node.title !== node.textContent || node.offsetWidth < 32 || node.offsetHeight < 32
+      const actions = [...document.querySelectorAll(`${s} button[data-ct-icon], ${s} .dsh-mcp-action[data-ct-icon] > button`)]
+      return actions.length ? actions.filter(node => !node.textContent.trim() || node.getAttribute('aria-label') !== node.textContent
+        || node.offsetWidth < 32 || node.offsetHeight < 32
         || getComputedStyle(node, '::before').maskImage === 'none')
-        .map(node => node.dataset.ctIcon) : ['missing buttons']
+        .map(node => node.closest('[data-ct-icon]').dataset.ctIcon) : ['missing buttons']
     }, selector)
     assert.deepEqual(bad, [], `named, visible actions in ${selector}`)
   }
@@ -46,6 +47,12 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   await waitFor(cdp, () => !!document.querySelector('.dsh-ct-hub-toolbar .dsh-ct-hub-btn-sm'))
   assert.ok(await evaluate(cdp, () => document.querySelector('input[type=search]').clientWidth > 150))
   await checkActions(experts)
+  await evaluate(cdp, s => document.querySelector(s).focus(), `${experts} [data-ct-icon=clear]`)
+  await waitFor(cdp, () => {
+    const button = document.activeElement
+    const tooltip = document.getElementById(button.getAttribute('aria-describedby'))
+    return tooltip?.matches('[role=tooltip]') && tooltip.textContent === button.getAttribute('aria-label')
+  }, { label: 'focused action tooltip' })
   await click(`${experts} [data-ct-icon=clear]`)
   await focus(`${experts} input[type=search]`)
   assert.equal(await evaluate(cdp, () => document.activeElement.value), '')
@@ -81,9 +88,14 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   })
   assert.equal(await columns(), 1)
   assert.equal(await evaluate(cdp, () => new Set([...document.querySelectorAll('.dsh-mcp-toolbar button')]
-    .map(node => node.offsetTop)).size), 1, 'connector actions stay on the same line')
-  assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dsh-mcp-actions button:last-child')]
-    .map(button => button.dataset.ctIcon)), ['remove', 'reset'])
+    .map(node => Math.round(node.getBoundingClientRect().top + node.offsetHeight / 2))).size), 1, 'connector actions stay on the same line')
+  assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dsh-mcp-actions')]
+    .map(actions => !!actions.querySelector('[data-ct-icon=remove]'))), [true, false])
+  await click('.dsh-mcp-more > button')
+  await waitFor(cdp, () => [...document.querySelectorAll('.dsh-mcp-popover button')]
+    .some(button => button.textContent.includes('inherited-')), { label: 'restore inherited connector in More' })
+  await pressKey(cdp, 'Escape')
+  await focus('.dsh-mcp-more > button[aria-expanded=false]')
   await resize(1000)
   assert.equal(await columns(), 2)
   // Constrain the panel independently of the window, like the settings shell.
@@ -97,17 +109,29 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   assert.ok(await evaluate(cdp, () => [...document.querySelectorAll('.dsh-pe-summary-label,.dsh-pe-panel,.dsh-pe-context-card')]
     .every(el => el.scrollWidth <= el.clientWidth)))
   await click(record)
-  await waitFor(cdp, () => document.activeElement.textContent.includes('Esc') && getComputedStyle(document.activeElement).fontSize !== '0px')
+  await waitFor(cdp, selector => {
+    const button = document.querySelector(selector)
+    return button?.getAttribute('aria-pressed') === 'true' && button.textContent.includes('Esc') && getComputedStyle(button).fontSize !== '0px'
+  }, { label: 'recording with visible Escape hint', args: [record] })
   await pressKey(cdp, 'Escape')
-  await focus(`${record}[aria-pressed=false]`)
+  await waitFor(cdp, selector => {
+    const button = document.querySelector(selector)
+    return button?.getAttribute('aria-pressed') === 'false' && !button.disabled && button.tabIndex === 0
+      && document.querySelector('.dsh-pe-shortcut-keys')?.textContent === 'Ctrl+E'
+  }, { label: 'cancelled recording retains previous binding', args: [record] })
+  if (!await evaluate(cdp, selector => document.activeElement.matches(selector), record)) {
+    regressions.push('Escape did not restore focus to the shortcut recorder')
+  }
   const checkPanel = async (selector, width, cols) => {
-    assert.equal(await evaluate(cdp, (selector, width) => {
+    const metrics = await evaluate(cdp, (selector, width) => {
       const main = document.querySelector('main')
       main.style.width = `${width}px`
       const panels = main.querySelector('.dsh-mr-panels') ?? main
-      if (panels.scrollWidth > panels.clientWidth) return -1
-      return new Set([...main.querySelectorAll(selector)].map(el => el.offsetLeft)).size
-    }, selector, width), cols, `${selector} at ${width}px`)
+      const columns = new Set([...main.querySelectorAll(selector)].map(el => el.offsetLeft)).size
+      return { columns, overflow: panels.scrollWidth - panels.clientWidth }
+    }, selector, width)
+    assert.equal(metrics.columns, cols, `${selector} at ${width}px`)
+    if (metrics.overflow > 0) regressions.push(`${selector} overflows by ${metrics.overflow}px at ${width}px`)
   }
   await checkPanel('.dsh-pe-context-card', 280, 1)
   await checkPanel('.dsh-pe-context-card', 564, 2)
@@ -120,10 +144,18 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   await checkPanel('#dsh-mr-panel-tools .dsh-mr-card', 564, 2)
   await checkPanel('#dsh-mr-panel-tools .dsh-mr-card', 450, 1)
   await checkPanel('#dsh-mr-panel-tools .dsh-mr-card', 280, 1)
-  await checkActions('.dsh-mr-footer')
+  await click('#dsh-mr-hubEnabled')
+  await waitFor(cdp, () => globalThis.HubTest.writes.length === 1, { label: 'immediate tool preference' })
+  assert.deepEqual(await evaluate(cdp, () => globalThis.HubTest.writes[0]), [{ op: 'set', path: ['hubEnabled'], value: false }])
   await click('#dsh-mr-chatZh')
-  assert.ok(await evaluate(cdp, () => document.querySelector('.dsh-mr-card-actions button:enabled') !== null
-    && document.querySelector('.dsh-mr-footer [data-ct-icon=save]').disabled))
+  assert.ok(await evaluate(cdp, () => document.querySelector('.dsh-mr-card-actions [data-ct-icon=save]:enabled') !== null
+    && !document.querySelector('.dsh-mr-footer [data-ct-icon=save]') && globalThis.HubTest.writes.length === 1))
+  await click('.dsh-mr-card-actions [data-ct-icon=save]:enabled')
+  await waitFor(cdp, () => globalThis.HubTest.writes.length === 2, { label: 'translation card save' })
+  assert.deepEqual(await evaluate(cdp, () => globalThis.HubTest.writes[1].map(op => op.path)), [['chatZh'], ['chatZhMode'], ['chatZhTarget']])
+  await click('#dsh-mr-tab-data')
+  await checkActions('.dsh-mr-footer')
+  assert.ok(await evaluate(cdp, () => document.querySelector('.dsh-mr-footer [data-ct-icon=save]').disabled))
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] })
   assert.ok(await evaluate(cdp, () => {
     const footer = document.querySelector('.dsh-mr-footer')
@@ -131,5 +163,7 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   }), 'forced colors retain readable action names and a contained footer')
   await evaluate(cdp, () => globalThis.HubTest.unmount())
   assert.equal(await evaluate(cdp, () => document.body.style.overflow), '')
+  for (const regression of regressions) console.error('Hub regression: ' + regression)
+  assert.deepEqual(regressions, [])
   console.log('Hub cards, actions, dialog focus, connector layout, PromptCraft and toolbox settings passed')
 })

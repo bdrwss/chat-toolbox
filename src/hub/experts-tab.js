@@ -1,6 +1,6 @@
 /** The Host's read-only presets and the plugin's editable expert presets. */
 import React from 'react'
-import { Notice, iconButton } from '../client/settings-ui.js'
+import { Notice, iconButton } from '../shared/settings-ui.js'
 import { ExpertIcon, PresetIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
 import { EXPERT_LIMITS as EXPERT_FIELD_LIMITS } from './fields.js'

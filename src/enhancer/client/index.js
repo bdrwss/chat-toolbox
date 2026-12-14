@@ -1,4 +1,5 @@
-import { createSettingsNavigation } from '../settings-navigation.js'
+import { scopedForm } from '../../config/domains.js'
+import { createSettingsNavigation, openSettingsSection } from '../settings-navigation.js'
 import { registerPromptContextMenu, registerPromptSettings } from './settings/register.js'
 import { en, ja, ko, zh } from './locale.js'
 import { EnhancePromptButton } from './composer/button.js'
@@ -32,7 +33,7 @@ export const CONFIG_FORM_ID = 'chat-toolbox'
  * @param ctx - Client context with `slots`, `locale`, and `remote.promptEnhancer`.
  * @param remote - The `ctx.remote.promptEnhancer` namespace.
  */
-export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
+export function mountEnhancerSurfaces(ctx, remote) {
   ctx.effect(
     () => ctx.locale.register(ENHANCER_NS, { zh, en, ja, ko }),
     'prompt-enhancer: dictionaries',
@@ -40,7 +41,7 @@ export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
   ctx.inject(['configForms'], (formCtx) => {
     let form = null
     try {
-      form = formCtx.configForms.get(CONFIG_FORM_ID) ?? null
+      form = scopedForm(formCtx.configForms.get(CONFIG_FORM_ID), 'enhancer')
     } catch (error) {
       console.warn(`prompt-enhancer: settings page unavailable: ${error?.message ?? error}`)
     }
@@ -84,6 +85,8 @@ export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
       ),
       rulePicker,
       enhanceShortcut,
+      shortcuts,
+      openSettings: () => openSettingsSection(formCtx),
     }
     const inputFor = sessionId => {
       let actx
@@ -99,14 +102,17 @@ export function mountEnhancerSurfaces(ctx, remote, toolboxRemote = {}) {
       collectDocuments: actions.collectDocuments,
       inputFor,
     })
-    formCtx.effect(() => registerRewriteTrigger(ctx, rewrite, t), 'prompt-enhancer: /rewrite trigger')
+    actions.rewrite = rewrite
+    formCtx.effect(() => {
+      const unregister = registerRewriteTrigger(ctx, rewrite, t)
+      return () => { unregister?.(); rewrite.dispose() }
+    }, 'prompt-enhancer: /rewrite trigger')
     registerPromptSettings(formCtx, {
       form,
       navigation,
       listModels: actions.listModels,
       preview: actions.preview,
       shortcuts,
-      changelog: (signal) => toolboxRemote.changelog?.(signal),
     })
     formCtx.inject(['contextMenus'], (menuCtx) => {
       registerPromptContextMenu(menuCtx, { form, navigation, rulePicker })

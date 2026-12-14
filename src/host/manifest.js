@@ -39,7 +39,6 @@ const toolboxMembers = serviceMembers('chatToolbox', {
   archiveChild: 'Archive the temporary replacement session after navigating back to the restored original.',
   purgeResidues: 'Delete untracked file residues listed by a recall toast, confined to the session workspace.',
   uiOptions: 'Read the live UI feature toggles derived from the plugin configuration.',
-  changelog: 'Read the shipped release notes for the settings panel.',
   translateChat: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
   mcpOverview: 'Read the profile MCP manager row: configured servers with drafts and origins, plus registered and retained servers.',
   mcpStatuses: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile.',
@@ -111,7 +110,7 @@ function serviceTypes(order) {
 
 const toolboxTypes = serviceTypes(`
   RecallRequest RecallResult ArchiveSessionRequest ArchiveSessionResult UndoRecallRequest
-  UndoRecallResult PurgeResiduesRequest PurgeResiduesResult UiOptionsResult ChangelogResult
+  UndoRecallResult PurgeResiduesRequest PurgeResiduesResult UiOptionsResult VersionsRequest VersionsResult RestoreVersionRequest RestoreVersionResult
   ScanSlashRequest SlashRow ScanSlashResult TranslateSlashRequest SlashTranslation
   TranslateSlashResult SaveSlashOverridesRequest SaveSlashOverridesResult TranslateChatRequest
   ChatTranslation TranslateChatResult McpConfigValue McpReconnect McpDraft McpStatusView

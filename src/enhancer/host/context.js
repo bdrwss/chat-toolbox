@@ -11,7 +11,7 @@
  * metadata, byte budgets) so the budgeting rules are testable without a Host.
  */
 
-import { readLive as liveValue } from '../../retention-settings.js'
+import { readLive as liveValue } from '../../config/retention-settings.js'
 import { documentCharLimit, normalizeRequestDocuments } from '../documents.js'
 
 /** Bounds shared by the config defaults and this planner. */
@@ -66,12 +66,7 @@ export function limitsFromConfig(config) {
   }
 }
 
-/**
- * Independent material switches. Each new key is tri-state internally:
- * absent inherits the legacy `contextEnabled` value, whose own absence means
- * on. Thus an old `contextEnabled: false` installation stays fully off after
- * upgrading instead of being silently re-enabled by per-source defaults.
- */
+/** Context sources are independent and enabled by default. */
 export const CONTEXT_SWITCHES = Object.freeze({
   history: 'referenceContext',
   files: 'referenceFiles',
@@ -81,10 +76,7 @@ export const CONTEXT_SWITCHES = Object.freeze({
 export function contextSwitchEnabled(config, source) {
   const key = CONTEXT_SWITCHES[source]
   if (key === undefined) return false
-  const explicit = liveValue(config?.[key])
-  if (explicit === false) return false
-  if (explicit === true) return true
-  return liveValue(config?.contextEnabled) !== false
+  return liveValue(config?.[key]) !== false
 }
 
 /** Whether at least one context source may be read. */

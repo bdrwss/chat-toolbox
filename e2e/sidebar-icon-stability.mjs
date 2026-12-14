@@ -12,8 +12,7 @@ import assert from 'node:assert/strict'
 import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
 await withIsolatedPage(1000, 900, async cdp => {
-  await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
-  await loadBrowserModule(cdp, 'src/client/sidebar-markers.js', 'SidebarMarkersTest')
+  await loadBrowserModule(cdp, 'src/styles/activity-bar.js', 'ActivityBarTest')
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
     const style = document.createElement('style')
@@ -218,14 +217,6 @@ await withIsolatedPage(1000, 900, async cdp => {
     const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const settle = async (ms = 380) => { await new Promise(r => setTimeout(r, ms)); await waitFrame() }
 
-    // The shipped stylesheet matches on markers, so run the real module's pass
-    // after every structural change instead of hand-writing attributes here.
-    let markers = { previous: new Map(), agentMode: undefined }
-    const applyMarks = () => { markers = globalThis.SidebarMarkersTest.applySidebarMarks(document, markers).state }
-
-    // Mark first, then settle: the button colour transitions, so the first
-    // snapshot must wait for the restyle the markers themselves trigger.
-    applyMarks()
     await settle()
     // The initial fixture starts collapsed. Expand into the host's fading wide phase.
     const root = document.getElementById('root')
@@ -246,7 +237,6 @@ await withIsolatedPage(1000, 900, async cdp => {
       const scroll = root.querySelector('.scrollArea')
       if (wide) scroll.setAttribute('data-sidebar-scrollport', '')
       else scroll.removeAttribute('data-sidebar-scrollport')
-      applyMarks()
     }
 
     frames.push(snapshot('collapsed'))
@@ -321,6 +311,45 @@ await withIsolatedPage(1000, 900, async cdp => {
       },
     }
   })
+
+  // Dispatch browser input. Synthetic mouse events do not change CSS :hover or :active.
+  const pointer = (type, point, buttons = 0) => cdp.send('Input.dispatchMouseEvent', {
+    type, ...point, buttons, ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 }),
+  })
+  const paint = id => evaluate(cdp, async id => {
+    const button = document.getElementById(id)
+    // Flush style before awaiting any running background transition.
+    await Promise.all(button.getAnimations().map(animation => animation.finished))
+    const css = getComputedStyle(button)
+    return [button.matches('button:hover'), button.matches('button:active'), css.backgroundColor, css.opacity, css.transform]
+  }, id)
+  const clear = 'rgba(0, 0, 0, 0)', highlight = 'rgba(32, 33, 36, 0.08)'
+  for (const id of ['status', 'account', 'panel-two']) {
+    const point = await evaluate(cdp, id => {
+      document.documentElement.setAttribute('data-windows-titlebar', '')
+      const button = document.getElementById(id)
+      button.disabled = false
+      const rect = button.getBoundingClientRect()
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2
+      if (document.elementFromPoint(x, y)?.closest('button') !== button) throw new Error('obscured ' + id)
+      return { x, y }
+    }, id)
+    await pointer('mouseMoved', point)
+    assert.deepEqual(await paint(id), [true, false, highlight, '1', 'none'], id + ' hover')
+    await pointer('mousePressed', point, 1)
+    assert.deepEqual(await paint(id), [true, true, highlight, '1', 'none'], id + ' press')
+    await pointer('mouseReleased', point)
+    await pointer('mouseMoved', { x: 600, y: 200 })
+    assert.deepEqual(await paint(id), [false, false, clear, '1', 'none'], id + ' leave')
+    await evaluate(cdp, id => {
+      const button = document.getElementById(id)
+      if (id === 'status') button.disabled = true
+      else button.setAttribute('aria-disabled', 'true')
+    }, id)
+    await pointer('mouseMoved', point)
+    assert.deepEqual(await paint(id), [true, false, clear, '0.48', 'none'], id + ' disabled hover')
+    await pointer('mouseMoved', { x: 600, y: 200 })
+  }
 
   const byLabel = Object.fromEntries(outcome.frames.map(frame => [frame.label, frame.samples]))
   const reference = byLabel.expanded

@@ -16,7 +16,7 @@ import {
   closeSync, mkdirSync, openSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { writeJson } from '../host/json-store.js'
+import { writeJson } from '../shared/json-store.js'
 import { message, NAME_PATTERN, SKILL_LIMITS, storeError as skillError, text, validateFields } from './fields.js'
 
 const FIELDS = Object.entries(SKILL_LIMITS)

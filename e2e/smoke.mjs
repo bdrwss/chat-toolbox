@@ -1,159 +1,161 @@
 #!/usr/bin/env node
-/**
- * PromptCraft browser smoke test for the merged dsh-chat-toolbox plugin.
- *
- * Drives the PromptCraft surfaces of dsh-chat-toolbox in a real DeepSeek
- * Harness Web UI inside a throwaway Chromium profile: composer button
- * visibility, hover tooltip, right-click "Configure prompt", the settings deep
- * link, and the summary-card/pencil editor toggle. It never sends a message and
- * never writes settings — the draft it types is cleared again before the
- * browser closes.
- *
- * Usage:
- *   node e2e/smoke.mjs "http://127.0.0.1:64752/?token=..."
- *   E2E_DSH_URL="..." node e2e/smoke.mjs
- *
- * Options:
- *   --headed            show the browser window instead of running headless
- *   --url <url>         the authenticated URL (same as the positional argument)
- *   --keep-screenshot   keep the pass screenshot under e2e/artifacts/
- *   --timings           measure draft, settings and editor actions after the checks
- *
- * Environment:
- *   E2E_DSH_URL         authenticated URL printed by `dsh web`
- *   E2E_BROWSER         Chromium/Edge executable path
- *   E2E_ALLOW_DIRTY=1   clear a pre-existing composer draft instead of failing
- */
-
+/** Real PromptCraft checks. Only the isolated launcher supplies a live target. */
 import assert from 'node:assert/strict'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { en, ja, ko, zh } from '../src/enhancer/client/locale.js'
+import { settingsZh, settingsEn } from '../src/locale/toolbox.js'
 import {
-  evaluate, hover, launchBrowser, navigate, openContextMenu, openPage, pressKey, screenshot, typeInto, waitFor,
+  evaluate, hover, navigate, openContextMenu, pressKey, typeInto, waitFor, withIsolatedPage,
 } from './lib/cdp.mjs'
 
-const HERE = fileURLToPath(new URL('.', import.meta.url))
-const ARTIFACTS = join(HERE, 'artifacts')
 const DRAFT = 'Summarize the failing login flow and name the likely root cause'
-
-const MENU_ITEM = /配置提示词|Configure prompt/
-const BUTTON_LABEL = /增强提示词|Enhance prompt/
-const TOOLTIP_LABEL = /增强提示词|Enhance prompt/
 const SPARKLE = 'button.dsh-pe-button'
+const ENABLED = SPARKLE + ':enabled[aria-disabled="false"]'
+const BADGE = 'button[data-dsh-pe-rule-trigger]'
 const COMPOSER = '[data-composer-input]'
+const labels = key => [zh, en, ja, ko].map(locale => locale[key])
 
-function parseArguments(argv) {
-  const options = { headed: false, keepScreenshot: false, url: process.env.E2E_DSH_URL }
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]
-    if (argument === '--headed') options.headed = true
-    else if (argument === '--keep-screenshot') options.keepScreenshot = true
-    else if (argument === '--timings') options.timings = true
-    else if (argument === '--url') { index += 1; options.url = argv[index] }
-    else if (argument.startsWith('-')) throw new Error(`Unknown option ${argument}`)
-    else options.url = argument
-  }
-  return options
-}
-
-const passed = []
-function check(label) {
-  passed.push(label)
-  console.log(`  ✓ ${label}`)
-}
-
-/**
- * Let the harness finish mounting before touching the composer.
- *
- * A fresh profile shows the preview notice roughly a second after the composer
- * exists, and while it is open the page is inert. Dismiss every Continue
- * button as it appears, then require a short quiet window in which the
- * composer can actually take focus.
- */
 async function settleUi(cdp) {
-  const started = Date.now()
-  let quietSince = Date.now()
-  let dismissed = false
-  let escapes = 0
-  while (Date.now() - started < 20_000) {
-    const action = await evaluate(cdp, () => {
-      const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-      for (const dialog of dialogs) {
-        const button = [...dialog.querySelectorAll('button')]
-          .find(candidate => /^(继续|Continue)$/.test(candidate.textContent.trim()))
-        if (button !== undefined) {
-          button.click()
-          return 'dismissed'
-        }
-      }
-      // A fresh profile with no model credentials opens the account sign-in
-      // dialog, which blocks the composer. Dismissing it completes the step;
-      // the sidebar's own dialog ("导航"/"Navigation") is harmless, skip it.
-      const blocking = dialogs.find(dialog => !/^(导航|Navigation)$/.test(dialog.getAttribute('aria-label') ?? ''))
-      if (blocking !== undefined) {
-        const close = [...blocking.querySelectorAll('button')].find(candidate => {
-          const label = (candidate.getAttribute('aria-label') ?? candidate.textContent).trim()
-          return /^(关闭|Close|取消|Cancel|稍后|以后再说|Not now)$/.test(label)
-        })
-        if (close !== undefined) {
-          close.click()
-          return 'dismissed'
-        }
-        return 'escape'
-      }
-      const composer = document.querySelector('[data-composer-input]')
-      if (composer === null) return 'waiting'
-      composer.focus()
-      return document.activeElement === composer || composer.contains(document.activeElement) ? 'ready' : 'blocked'
-    })
-    if (action === 'dismissed') {
-      dismissed = true
-      quietSince = Date.now()
-    } else if (action === 'escape') {
-      if (escapes >= 3) break
-      escapes += 1
-      await pressKey(cdp, 'Escape')
-      quietSince = Date.now()
-    } else if (action === 'ready') {
-      // Late overlays (preview notice, account sign-in) mount seconds after the
-      // composer; require a quiet window long enough to see them.
-      if (Date.now() - quietSince > 4_000) break
-    } else {
-      quietSince = Date.now()
-    }
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  if (dismissed) check('dismissed startup dialogs')
+  await waitFor(cdp, sel => {
+    const composer = document.querySelector(sel)
+    if (!composer?.isContentEditable || composer.closest('[inert]')) return false
+    composer.focus()
+    return document.activeElement === composer || composer.contains(document.activeElement)
+  }, { args: [COMPOSER], label: 'editable composer', timeoutMs: 45_000 })
 }
 
-async function composerText(cdp) {
+function composerText(cdp) {
   return evaluate(cdp, sel => document.querySelector(sel)?.textContent ?? '', COMPOSER)
 }
 
+async function checkEmpty(cdp) {
+  await waitFor(cdp, (sparkle, badge) => document.querySelector('.dsh-pe-owner-anchor')
+    && !document.querySelector(sparkle) && !document.querySelector(badge)
+    && !document.querySelector('.dsh-pe-control, .dsh-pe-tooltip, .dsh-pe-rule-picker'),
+  { label: 'mounted composer without an empty control or tooltip', args: [SPARKLE, BADGE] })
+  assert.equal(await composerText(cdp), '')
+}
+
+// A clean Web profile can ask for sign-in over the already editable composer.
+// Dismiss only that optional prompt with Escape before checking pointer targets.
+async function dismissSignIn(cdp) {
+  const signIn = () => {
+    const dialog = document.querySelector('[role="presentation"] [role="dialog"]')
+    return !!dialog && /登录|sign in|login|ログイン|로그인/iu.test(dialog.textContent)
+  }
+  if (!await evaluate(cdp, signIn)) return
+  await pressKey(cdp, 'Escape')
+  await waitFor(cdp, () => !document.querySelector('[role="presentation"] [role="dialog"]'), { label: 'sign-in dismissed' })
+  await settleUi(cdp)
+}
+
+async function openRulePicker(cdp) {
+  const target = await evaluate(cdp, (sparkle, badge) => {
+    const primary = document.querySelector(sparkle)
+    const rule = document.querySelector(badge)
+    const main = primary.getBoundingClientRect()
+    const box = rule.getBoundingClientRect()
+    const group = primary.closest('.dsh-pe-control').getBoundingClientRect()
+    const middle = rect => [rect.left + rect.width / 2, rect.top + rect.height / 2]
+    const [x, y] = middle(box)
+    const label = rule.querySelector('.dsh-pe-active-rule')
+    return {
+      x, y, width: box.width, height: box.height, dx: box.right - main.right, dy: box.bottom - main.bottom,
+      fits: group.width === main.width && group.height === main.height && main.width === 30 && main.height === 30,
+      hit: document.elementFromPoint(...middle(main))?.closest('button') === primary
+        && document.elementFromPoint(x, y)?.closest('button') === rule,
+      textOnly: !rule.querySelector('svg') && !!label?.textContent && label.scrollWidth <= label.clientWidth,
+    }
+  }, ENABLED, BADGE)
+  assert.deepEqual([target.width, target.height, target.dx, target.dy], [15, 15, 3, 4])
+  assert.ok(target.fits && target.hit && target.textOnly, 'independent hit areas and legible badge within one button slot')
+  const point = { x: target.x, y: target.y, button: 'left', clickCount: 1 }
+  await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed' })
+  await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased' })
+  await waitFor(cdp, () => !!document.querySelector('.dsh-pe-rule-picker [role="option"][aria-selected="true"]'),
+    { label: 'selected rule after clicking the corner badge' })
+}
+
+async function checkPickerSettings(cdp, keyboard) {
+  await openRulePicker(cdp)
+  const point = await evaluate(cdp, names => {
+    const picker = document.querySelector('.dsh-pe-rule-picker')
+    const footer = picker.querySelector('.dsh-pe-rule-actions')
+    const actions = footer.querySelectorAll('button')
+    const button = actions[0]
+    if (actions.length !== 1 || !button.matches('[data-pe-settings="open"]') || button.disabled
+      || picker.querySelector('[data-pe-settings="configure"]') || !names.includes(button.textContent.trim())) return null
+    const rect = button.getBoundingClientRect()
+    const x = rect.right - 12
+    const y = rect.top + rect.height / 2
+    if (rect.width !== footer.getBoundingClientRect().width || document.elementFromPoint(x, y)?.closest('button') !== button) return null
+    return { x, y, button: 'left', clickCount: 1 }
+  }, labels('settingsRow'))
+  assert.ok(point, 'exactly one full-width PromptCraft settings button')
+  if (keyboard) {
+    await pressKey(cdp, 'Tab')
+    await waitFor(cdp, () => document.activeElement?.matches('.dsh-pe-rule-actions [data-pe-settings="open"]'),
+      { label: 'keyboard focus on the sole settings row' })
+    await pressKey(cdp, 'Space')
+  } else {
+    await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed' })
+    await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased' })
+  }
+  await checkEditor(cdp, false)
+  assert.equal(await evaluate(cdp, () => document.querySelector('#dsh-pe-profile-select').value), 'default')
+  await pressKey(cdp, 'Escape')
+  await waitFor(cdp, () => !document.querySelector('.dsh-pe-settings-page, .dsh-pe-rule-picker'))
+  await settleUi(cdp)
+  assert.equal(await composerText(cdp), DRAFT)
+}
+
+async function checkTooltip(cdp, selector, key) {
+  await hover(cdp, selector)
+  await waitFor(cdp, (selector, names) => {
+    const anchor = document.querySelector(selector)
+    const tooltip = document.getElementById(anchor?.getAttribute('aria-describedby'))
+    const name = anchor?.getAttribute('aria-label')
+    return names.includes(name) && tooltip?.matches('.dsh-pe-tooltip[role="tooltip"]')
+      && getComputedStyle(tooltip).visibility === 'visible' && tooltip.getBoundingClientRect().height > 0
+      && tooltip.textContent.includes(name)
+  }, { label: 'localized tooltip associated with its trigger', timeoutMs: 4_000, args: [selector, labels(key)] })
+}
+
 async function openPromptMenu(cdp) {
-  await openContextMenu(cdp, SPARKLE)
-  return waitFor(cdp, () => [...document.querySelectorAll('[role="menuitem"]')]
-    .find(node => /配置提示词|Configure prompt/.test(node.textContent))?.textContent.trim(), { label: 'context menu item' })
+  await openContextMenu(cdp, ENABLED)
+  await waitFor(cdp, (configure, rules) => {
+    const items = [...document.querySelectorAll('[role="menuitem"]')].filter(node => node.getClientRects().length)
+    return [configure, rules].every(names => items.some(item => names.some(name => item.textContent.includes(name))))
+  }, { label: 'configuration and switch-rule menu items', args: [labels('configurePrompt'), labels('switchRules')] })
 }
 
 function configurePrompt(cdp) {
-  return evaluate(cdp, () => [...document.querySelectorAll('[role="menuitem"]')]
-    .find(node => /配置提示词|Configure prompt/.test(node.textContent)).click())
+  return evaluate(cdp, names => [...document.querySelectorAll('[role="menuitem"]')]
+    .find(node => node.getClientRects().length && names.some(name => node.textContent.includes(name))).click(), labels('configurePrompt'))
 }
 
 const toggleEditor = cdp => evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile').click())
 
-async function closeAndClear(cdp, report) {
+async function checkEditor(cdp, expanded) {
+  await waitFor(cdp, expanded => {
+    const page = document.querySelector('.dsh-pe-settings-page')
+    const toggle = page?.querySelector('#dsh-pe-edit-profile')
+    if (!page?.querySelector('#dsh-pe-profile-select') || !page.querySelector('h2')?.textContent.includes('PromptCraft')
+      || toggle?.getAttribute('aria-expanded') !== String(expanded)) return false
+    const editor = document.getElementById(toggle.getAttribute('aria-controls'))
+    const rows = page.querySelectorAll('.dsh-pe-summary-row')
+    return expanded ? editor?.getBoundingClientRect().height > 0 && !rows.length : !editor && rows.length === 4
+  }, { label: 'profile details and summary state', args: [expanded] })
+}
+
+async function closeAndClear(cdp) {
   await pressKey(cdp, 'Escape')
   await waitFor(cdp, () => !document.querySelector('.dsh-pe-settings-page'), { label: 'settings panel to close' })
-  report?.('Escape closes the settings dialog')
-  await evaluate(cdp, sel => document.querySelector(sel)?.focus(), COMPOSER)
+  await settleUi(cdp)
+  assert.equal(await composerText(cdp), DRAFT)
   await pressKey(cdp, 'ControlA')
   await pressKey(cdp, 'Backspace')
-  await waitFor(cdp, sel => !document.querySelector(sel), { label: 'enhancement button to disappear', args: [SPARKLE] })
-  assert.equal(await composerText(cdp), '')
-  report?.('draft cleared and enhancement button hidden again')
+  await checkEmpty(cdp)
 }
 
 // Start and stop on the page clock. Protocol calls and driver waits between
@@ -198,169 +200,120 @@ async function measureInteractions(cdp) {
       return !editor.textContent && document.activeElement === editor && editor.contains(window.getSelection()?.anchorNode)
     }, COMPOSER)
     assert.ok(ready, 'expected a focused, empty composer with a caret')
-    await time('draft', SPARKLE, () => cdp.send('Input.insertText', { text: DRAFT }))
+    await time('draft', ENABLED, () => cdp.send('Input.insertText', { text: DRAFT }))
     assert.equal(await composerText(cdp), DRAFT)
     await openPromptMenu(cdp)
     await time('settings', '#dsh-pe-edit-profile', () => configurePrompt(cdp))
-    await time('editor', '.dsh-pe-editor', () => toggleEditor(cdp))
+    await time('editor', '#dsh-pe-profile-editor', () => toggleEditor(cdp))
     await toggleEditor(cdp)
     await closeAndClear(cdp)
   }
   console.log('PromptCraft samples in ms', JSON.stringify(samples))
 }
 
-async function main() {
-  const options = parseArguments(process.argv.slice(2))
-  if (options.url === undefined || options.url === '') {
-    console.error('Usage: node e2e/smoke.mjs "<authenticated DSH web URL printed by `dsh web`>"')
-    console.error('       or set E2E_DSH_URL')
-    process.exitCode = 64
-    return
-  }
-
-  console.log(`PromptCraft E2E smoke test (dsh-chat-toolbox)\n  target: ${options.url.replace(/token=[^&]+/, 'token=***')}`)
-  const browser = await launchBrowser({ headless: !options.headed })
-  let cdp
-  try {
-    cdp = await openPage(browser)
-    await navigate(cdp, options.url)
-
-    const unauthorized = await evaluate(cdp, () => document.body.innerText.includes('authentication required'))
-    if (unauthorized) {
-      throw new Error('The URL is not authenticated. Use the full URL printed by `dsh web` (it carries ?token=...).')
-    }
-
-    await waitFor(cdp, sel => document.querySelector(sel) !== null, { label: 'composer', args: [COMPOSER], timeoutMs: 30_000 })
-    check('harness UI loaded')
+// Modify only the disposable web profile. Reach the form through native UI and
+// re-read it after a real browser reload, so local React state cannot pass alone.
+async function checkToolPersistence(cdp) {
+  const openTools = async () => {
     await settleUi(cdp)
-
-    if ((await composerText(cdp)) !== '') {
-      if (process.env.E2E_ALLOW_DIRTY === '1') {
-        await pressKey(cdp, 'ControlA')
-        await pressKey(cdp, 'Backspace')
-        await waitFor(cdp, sel => (document.querySelector(sel)?.textContent ?? '') === '', { label: 'composer to empty', args: [COMPOSER] })
-      } else {
-        throw new Error('The composer already has a draft. Run against an isolated profile, or set E2E_ALLOW_DIRTY=1 to clear it.')
-      }
-    }
-
-    assert.equal(
-      await evaluate(cdp, sel => document.querySelector(sel) === null, SPARKLE),
-      true,
-      'the enhancement button must be hidden while the draft is empty',
-    )
-    check('enhancement button hidden for an empty draft')
-
-    await typeInto(cdp, COMPOSER, DRAFT).catch(async error => {
-      // A dialog can still win the race on a slow runner: settle again and retry once.
-      await settleUi(cdp)
-      await typeInto(cdp, COMPOSER, DRAFT).catch(() => { throw error })
-    })
-    await waitFor(cdp, sel => document.querySelector(sel) !== null, { label: 'enhancement button', args: [SPARKLE] })
-    const ariaLabel = await evaluate(cdp, sel => document.querySelector(sel)?.getAttribute('aria-label') ?? '', SPARKLE)
-    assert.match(ariaLabel, BUTTON_LABEL, 'the button must carry a localized accessible name')
-    check(`enhancement button appears (aria-label: ${ariaLabel})`)
-
-    await hover(cdp, SPARKLE)
-    const tooltip = await waitFor(cdp, () => {
-      const node = document.querySelector('.dsh-pe-tooltip[role="tooltip"]')
-      if (node === null) return false
-      return node.textContent.trim() || false
-    }, { label: 'delayed tooltip', timeoutMs: 3_000 })
-    assert.match(tooltip, TOOLTIP_LABEL)
-    check(`tooltip after hover: ${tooltip}`)
-
-    const menuItemText = await openPromptMenu(cdp)
-    assert.match(menuItemText, MENU_ITEM)
-    check(`context menu offers "${menuItemText}"`)
-
+    await checkEmpty(cdp)
+    await typeInto(cdp, COMPOSER, DRAFT)
+    await waitFor(cdp, s => !!document.querySelector(s), { args: [ENABLED] })
+    await dismissSignIn(cdp)
+    await openPromptMenu(cdp)
     await configurePrompt(cdp)
-    await waitFor(cdp, () => document.querySelector('.dsh-pe-settings-page') !== null, { label: 'PromptCraft settings page' })
-    // The page may render inside the settings panel; a narrow viewport can also
-    // expose the sidebar as its own dialog, so anchor on the page, not the first dialog.
-    const navLabel = await evaluate(cdp, () => {
-      const page = document.querySelector('.dsh-pe-settings-page')
-      const dialog = page?.closest('[role="dialog"]')
-      return [...(dialog?.querySelectorAll('button, a') ?? [])]
-        .map(node => node.textContent.trim())
-        .find(text => /^PromptCraft$/i.test(text)) ?? ''
-    })
-    assert.match(navLabel, /PromptCraft/i)
-    check('deep link opened Settings on the PromptCraft section')
-
-    assert.equal(
-      await evaluate(cdp, () => document.querySelector('#dsh-pe-profile-select') !== null),
-      true,
-      'the profile selector must render',
-    )
-    assert.equal(
-      await evaluate(cdp, () => document.querySelector('.dsh-pe-summary') !== null),
-      true,
-      'the current profile must collapse into a summary card',
-    )
-    assert.equal(
-      await evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile')?.getAttribute('aria-expanded')),
-      'false',
-      'the editor must start collapsed',
-    )
-    check('summary card, selector and collapsed editor render')
-
-    await toggleEditor(cdp)
-    await waitFor(cdp, () => document.querySelector('.dsh-pe-editor') !== null, { label: 'editor to expand' })
-    assert.equal(
-      await evaluate(cdp, () => document.querySelector('#dsh-pe-edit-profile')?.getAttribute('aria-expanded')),
-      'true',
-    )
-    await toggleEditor(cdp)
-    await waitFor(cdp, () => document.querySelector('.dsh-pe-editor') === null, { label: 'editor to collapse' })
-    check('pencil icon expands and collapses the editor')
-
-    await closeAndClear(cdp, check)
-    if (options.timings) await measureInteractions(cdp)
-
-    if (options.keepScreenshot) {
-      await mkdir(ARTIFACTS, { recursive: true })
-      const screenshotPath = join(ARTIFACTS, `smoke-${Date.now()}.png`)
-      await screenshot(cdp, screenshotPath)
-      console.log(`  screenshot: ${screenshotPath}`)
-    }
-
-    console.log(`\nPASS — ${String(passed.length)} checks`)
-  } catch (error) {
-    console.error(`\nFAIL — ${error.message}`)
-    if (cdp !== undefined) {
-      try {
-        const diagnostics = await evaluate(cdp, () => {
-          const composer = document.querySelector('[data-composer-input]')
-          return {
-            url: location.origin + location.pathname,
-            hasFocus: document.hasFocus(),
-            dialogs: [...document.querySelectorAll('[role="dialog"]')].map(dialog => ({
-              aria: dialog.getAttribute('aria-label'),
-              buttons: [...dialog.querySelectorAll('button')].map(button => button.textContent.trim()).filter(Boolean),
-            })),
-            composer: composer !== null,
-            composerPhase: composer?.getAttribute('data-phase') ?? null,
-            composerEditable: composer?.getAttribute('contenteditable') ?? null,
-            composerDisabled: composer?.getAttribute('aria-disabled') ?? null,
-            enhancementButton: document.querySelector('button.dsh-pe-button') !== null,
-            bodyStart: document.body.innerText.replace(/\s+/g, ' ').slice(0, 300),
-          }
-        })
-        console.error(`diagnostics: ${JSON.stringify(diagnostics)}`)
-      } catch {}
-      try {
-        await mkdir(ARTIFACTS, { recursive: true })
-        const failurePath = join(ARTIFACTS, `failure-${Date.now()}.png`)
-        await screenshot(cdp, failurePath)
-        console.error(`  screenshot: ${failurePath}`)
-      } catch {}
-    }
-    process.exitCode = 1
-  } finally {
-    try { cdp?.close() } catch {}
-    await browser.close()
+    await checkEditor(cdp, false)
+    await waitFor(cdp, labels => {
+      const control = [...document.querySelectorAll('button,[role=tab],[role=menuitem]')]
+        .find(node => node.getClientRects().length && labels.includes(node.textContent.trim()))
+      if (!control) return false
+      control.click()
+      return true
+    }, { args: [[settingsZh.settingsNav, settingsEn.settingsNav]], label: 'toolbox navigation' })
+    await waitFor(cdp, () => ['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'mcpEnabled']
+      .every(name => document.getElementById('dsh-mr-' + name)?.disabled === false), { label: 'six live switches' })
   }
+  const checkBar = expected => waitFor(cdp, on => {
+    const toggle = document.getElementById('dsh-mr-sidebarActivityBar')
+    const sheets = document.head.querySelectorAll('style[data-dsh-toolbox-activity-bar]')
+    return toggle?.checked === on && !toggle.disabled && sheets.length === Number(on)
+      && document.getElementById('dsh-mr-enhancerEnabled')?.checked === true
+  }, { args: [expected], label: 'saved activity bar setting and style ownership' })
+  const toggle = () => evaluate(cdp, () => document.getElementById('dsh-mr-sidebarActivityBar').click())
+  console.log('  Open the native toolbox section and check all six switches')
+  await openTools()
+  await checkBar(true)
+  console.log('  Turn off the activity bar in the isolated profile')
+  await toggle()
+  await checkBar(false)
+  await closeAndClear(cdp)
+  console.log('  Reload the client and confirm the saved choice')
+  await Promise.all([cdp.once('Page.loadEventFired', 30_000), cdp.send('Page.reload', { ignoreCache: true })])
+  await openTools()
+  await checkBar(false)
+  console.log('  Re-enable the activity bar and check a single stylesheet')
+  await toggle()
+  await checkBar(true)
+  await closeAndClear(cdp)
 }
 
-await main()
+export async function runSmoke(address) {
+  await withIsolatedPage(1280, 850, async cdp => {
+    // Progress is a fixed list of check names. No host strings, URLs, exception
+    // payloads, screenshots or dumps of a potentially unauthenticated page.
+    const check = name => console.log('  ' + name)
+    check('Load the isolated composer')
+    await navigate(cdp, address)
+    await settleUi(cdp)
+    check('Empty composer hides both controls without reserving space')
+    await checkEmpty(cdp)
+    check('Typing shows the sparkle and a 15px square badge at its lower right')
+    await typeInto(cdp, COMPOSER, DRAFT)
+    await waitFor(cdp, sel => !!document.querySelector(sel), { label: 'enabled button', args: [ENABLED] })
+    assert.equal(await composerText(cdp), DRAFT)
+    await dismissSignIn(cdp)
+    await checkTooltip(cdp, ENABLED, 'enhance')
+    await checkTooltip(cdp, BADGE, 'switchRules')
+    await openRulePicker(cdp)
+    await pressKey(cdp, 'Escape')
+    await waitFor(cdp, () => !document.querySelector('.dsh-pe-rule-picker'))
+    check('Switch to a two-letter rule and back without widening the corner or changing the draft')
+    for (const key of ['badgeWorkbuddy', 'badgeDefault']) {
+      await openRulePicker(cdp)
+      await evaluate(cdp, names => [...document.querySelectorAll('.dsh-pe-rule-option[role="option"]')]
+        .find(row => names.includes(row.querySelector('.dsh-pe-rule-badge')?.textContent)).click(), labels(key))
+      await waitFor(cdp, (selector, names) => !document.querySelector('.dsh-pe-rule-picker')
+        && names.includes(document.querySelector(selector)?.textContent),
+      { args: [BADGE, labels(key)], label: 'updated badge after rule switch' })
+      assert.equal(await composerText(cdp), DRAFT)
+    }
+    check('Only PromptCraft settings remains in the footer, clickable across the whole row')
+    await checkPickerSettings(cdp, false)
+    check('Tab and Space open that same settings row and preserve the draft')
+    await checkPickerSettings(cdp, true)
+    check('Right-click offers rule switching and opens PromptCraft settings')
+    await openPromptMenu(cdp)
+    await configurePrompt(cdp)
+    await checkEditor(cdp, false)
+    check('Expand details, reveal the built-in read-only prompt, then restore the summary')
+    await toggleEditor(cdp)
+    await checkEditor(cdp, true)
+    await evaluate(cdp, () => document.querySelector('button[aria-controls="dsh-pe-default-prompt"]').click())
+    await waitFor(cdp, () => {
+      const prompt = document.querySelector('#dsh-pe-default-prompt')
+      return prompt?.readOnly && prompt.value.length > 0
+    })
+    await toggleEditor(cdp)
+    await checkEditor(cdp, false)
+    check('Escape keeps the draft and clearing it hides both controls')
+    await closeAndClear(cdp)
+    await checkToolPersistence(cdp)
+    if (process.env.E2E_TIMINGS === '1') await measureInteractions(cdp)
+  })
+}
+
+// Preserve the package's test:e2e script without accepting a URL or a dirty profile.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { runCli } = await import('./isolated.mjs')
+  await runCli([...process.argv.slice(2), 'smoke'], runSmoke)
+}

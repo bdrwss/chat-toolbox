@@ -2,14 +2,13 @@
 /**
  * One-command release: rebuild, verify, bump the version, commit, tag, push.
  *
- *   npm run release patch            # 2.1.1 -> 2.1.2
- *   npm run release minor            # -> 2.2.0
- *   npm run release major            # -> 3.0.0
- *   npm run release 2.5.0            # explicit version
+ *   pnpm run release patch            # 2.1.1 -> 2.1.2
+ *   pnpm run release minor            # -> 2.2.0
+ *   pnpm run release major            # -> 3.0.0
+ *   pnpm run release 2.5.0            # explicit version
  *
  * Flags: --dry-run  print the plan and change nothing
  *        --no-push  commit and tag locally, do not push
- *        --skip-tests  skip `npm test`
  *        --skip-changelog-check  allow a missing `## <version>` CHANGELOG section
  *
  * Pushing the tag starts .github/workflows/release.yml, which re-runs the checks,
@@ -21,7 +20,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
 const git = 'git'
 
 const argv = process.argv.slice(2)
@@ -31,7 +30,6 @@ const target = positional[0]
 
 const dryRun = flags.has('--dry-run')
 const push = !flags.has('--no-push')
-const skipTests = flags.has('--skip-tests')
 const skipChangelogCheck = flags.has('--skip-changelog-check')
 
 function fail(message) {
@@ -48,7 +46,7 @@ function run(command, args, { capture = false } = {}) {
       stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
       // Windows needs a shell only for the .cmd shim; running git through cmd.exe
       // would strip the quotes around commit messages and tag annotations.
-      shell: process.platform === 'win32' && command === npm,
+      shell: process.platform === 'win32' && command === pnpm,
     })
     return capture ? output.trim() : ''
   } catch (error) {
@@ -64,7 +62,10 @@ function gitOutput(args) {
 function nextVersion(current, spec) {
   if (spec === undefined) fail('missing version argument: patch | minor | major | <x.y.z>')
   if (/^\d+\.\d+\.\d+$/.test(spec)) {
-    if (spec === current) fail(`version ${spec} equals the current version`)
+    const before = current.split('.').map(Number)
+    const after = spec.split('.').map(Number)
+    const changed = after.findIndex((value, index) => value !== before[index])
+    if (after.join('.') !== spec || changed < 0 || after[changed] <= before[changed]) fail('expected a higher canonical version')
     return spec
   }
   const [major, minor, patch] = current.split('.').map(Number)
@@ -91,15 +92,19 @@ if (branch !== 'main') fail(`expected branch main, found "${branch}"`)
 
 console.log(`\nrelease ${current} -> ${next}  (tag ${tag})${dryRun ? '  [dry run]' : ''}`)
 
-run(npm, ['run', 'build'])
+if (gitOutput(['tag', '--list', tag])) fail('a release tag with this name already exists')
+if (!dryRun) run(pnpm, ['install', '--frozen-lockfile'])
+if (!dryRun) run(pnpm, ['run', 'build'])
 const drift = execFileSync(git, ['status', '--porcelain', '--', 'client.js'], {
   cwd: root,
   encoding: 'utf8',
 }).trim()
 if (drift !== '') fail('client.js is out of date with src/client.js: commit the rebuilt bundle first')
 
-run(npm, ['run', 'check'])
-if (!skipTests) run(npm, ['test'])
+if (!dryRun) {
+  for (const command of ['check', 'lint', 'test', 'coverage']) run(pnpm, ['run', command])
+  if (gitOutput(['status', '--porcelain']) !== '') fail('checks changed the working tree')
+}
 
 const changelog = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
 if (!skipChangelogCheck && !new RegExp(`^## ${next.replaceAll('.', '\\.')}\\b`, 'm').test(changelog)) {
@@ -124,12 +129,12 @@ writeFileSync(manifestPath, bumped, 'utf8')
 
 run(git, ['add', 'package.json'])
 run(git, ['commit', '-m', message])
-run(git, ['tag', '-a', tag, '-m', `chat-toolbox ${tag}`])
+run(git, ['tag', '-a', tag, '-m', `${manifest.name} ${tag}`])
 
 if (push) {
   run(git, ['push', 'origin', 'main'])
   run(git, ['push', 'origin', tag])
-  console.log(`\n✓ released ${tag}; the Release workflow builds the tarball and publishes the release`)
+  console.log(`\n✓ pushed ${tag}. Check the Release workflow for publication status.`)
 } else {
   console.log(`\n✓ committed and tagged ${tag} locally; push main and the tag to publish`)
 }

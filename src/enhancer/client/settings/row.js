@@ -9,18 +9,19 @@ const h = React.createElement
 /** One General-settings row for the prompt-enhancement page. */
 export function PromptSettingsRow({ form, openPage, t }) {
   const snapshot = useConfig(form)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState(null)
+  const onFailure = error => setFailed(error?.code === 'foreign-shell' ? 'foreignShell' : 'openFailed')
   const current = snapshot.value === undefined ? t('loading') : activeProfileName(snapshot.value, t)
   return h('div', { className: 'dsh-pe-settings-row' },
     h('button', {
       type: 'button',
       className: 'dsh-pe-settings-link',
       onClick: () => {
-        setFailed(false)
+        setFailed(null)
         try {
           const opened = openPage()
-          if (opened && typeof opened.catch === 'function') opened.catch(() => setFailed(true))
-        } catch { setFailed(true) }
+          if (opened && typeof opened.catch === 'function') opened.catch(onFailure)
+        } catch (error) { onFailure(error) }
       },
     },
     h('span', { className: 'dsh-pe-settings-text' },
@@ -29,5 +30,5 @@ export function PromptSettingsRow({ form, openPage, t }) {
     h('span', { className: 'dsh-pe-settings-value' },
       h('span', null, `${t('currentProfile')}: `, h('span', { className: 'dsh-pe-settings-value-name' }, current)),
       h(ChevronIcon))),
-    failed ? h(Notice, { kind: 'error' }, t('openFailed')) : null)
+    failed ? h(Notice, { kind: 'error' }, t(failed)) : null)
 }

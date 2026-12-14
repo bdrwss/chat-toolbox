@@ -18,11 +18,18 @@ coverage/
 
 # Local test artifacts
 e2e/artifacts/
+# Local knowledge graph output
+graphify-out/
 # A pasted/synthetic env value once produced a literal "undefined" temp path.
 /undefined/
 
-# Graphify knowledge graph output (local artifact)
-graphify-out/
+# Local verification artifacts
+.validation/
+artifacts/
+*.tgz
+session-versions.json
+experts.json
+created-skills.json
 
 # Chat-toolbox runtime state (normally under %USERPROFILE%\.dsh\chat-toolbox,
 # never in the repo; ignored here too so an accidental copy cannot be committed)

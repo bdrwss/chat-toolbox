@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import React from 'react'
 import renderer from 'react-test-renderer'
-import { CopyButton } from '../src/client/copy-button.js'
+import { CopyButton } from '../src/shared/copy-button.js'
 
 const { act } = renderer
 const h = React.createElement

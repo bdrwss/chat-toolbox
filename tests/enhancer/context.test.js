@@ -228,22 +228,21 @@ test('config readers unwrap volatile handles and fall back per field', () => {
     maxFileCount: CONTEXT_LIMITS.maxFileCount,
   })
   assert.equal(contextEnabled(undefined), true)
-  assert.equal(contextEnabled({ contextEnabled: true }), true)
-  assert.equal(contextEnabled({ contextEnabled: live(false) }), false)
-  assert.equal(contextEnabled({ contextEnabled: false, referenceImages: true }), true)
+  assert.equal(contextEnabled({ contextEnabled: live(false) }), true)
+  assert.equal(contextEnabled({ referenceContext: false, referenceFiles: live(false), referenceImages: false }), false)
 })
 
-test('per-source switches inherit legacy contextEnabled and can override it individually', async () => {
-  const { contextSwitchEnabled } = await import('../../src/enhancer/host/context.js')
-  for (const source of ['history', 'files', 'images']) {
+test('all three independent switches default on and ignore the removed master field', async () => {
+  const { CONTEXT_SWITCHES, contextSwitchEnabled } = await import('../../src/enhancer/host/context.js')
+  for (const [source, key] of Object.entries(CONTEXT_SWITCHES)) {
     assert.equal(contextSwitchEnabled(undefined, source), true)
-    assert.equal(contextSwitchEnabled({ contextEnabled: false }, source), false)
-    assert.equal(contextSwitchEnabled({ contextEnabled: false, [source === 'history' ? 'referenceContext' : source === 'files' ? 'referenceFiles' : 'referenceImages']: true }, source), true)
+    assert.equal(contextSwitchEnabled({ contextEnabled: false }, source), true)
+    const config = { [key]: { get: () => false } }
+    for (const name of Object.keys(CONTEXT_SWITCHES)) {
+      assert.equal(contextSwitchEnabled(config, name), name !== source)
+    }
   }
-  const enabledLegacy = { contextEnabled: true, referenceContext: false }
-  assert.equal(contextSwitchEnabled(enabledLegacy, 'history'), false)
-  assert.equal(contextSwitchEnabled(enabledLegacy, 'files'), true)
-  assert.equal(contextSwitchEnabled(enabledLegacy, 'images'), true)
+  assert.equal(contextSwitchEnabled({}, 'unknown'), false)
 })
 
 test('context budget scales with the window and never exceeds the cap', () => {

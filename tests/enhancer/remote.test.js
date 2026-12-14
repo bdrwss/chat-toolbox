@@ -5,7 +5,7 @@ import remote from '../../remote.js'
 
 // The merged bundle publishes one Remote info for both namespaces, so the
 // enhancement endpoints are selected by id instead of by declaration index.
-const PACKAGE = 'dsh-chat-toolbox'
+const PACKAGE = 'dsh-toolbox'
 const byId = endpoint => {
   const found = remote.descriptors.find(descriptor => descriptor.id === `${PACKAGE}#${endpoint}`)
   assert.ok(found, `missing Remote descriptor: ${endpoint}`)
@@ -18,7 +18,7 @@ const valid = { sessionId: 'session-1', prompt: 'Fix the login bug' }
 
 test('Remote exposes cancellable strict enhancement and model catalog endpoints', () => {
   assert.equal(remote.package, PACKAGE)
-  assert.equal(remote.descriptors.length, 29)
+  assert.equal(remote.descriptors.length, 30)
   assert.equal(descriptor.id, `${PACKAGE}#promptEnhancer/enhance`)
   assert.equal(descriptor.namespace, 'promptEnhancer')
   assert.equal(descriptor.method, 'enhance')

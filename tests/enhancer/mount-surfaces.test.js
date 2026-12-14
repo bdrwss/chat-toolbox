@@ -77,11 +77,7 @@ test('mounting the enhancement half reads the merged config form and registers e
     listModels: (...args) => { calls.push(['listModels', args]); return Promise.resolve({ ok: true }) },
     preview: (...args) => { calls.push(['preview', args]); return Promise.resolve({ ok: true }) },
   }
-  const toolboxRemote = {
-    changelog: (...args) => { calls.push(['changelog', args]); return Promise.resolve({ ok: true, value: { text: 'notes', truncated: false } }) },
-  }
-
-  mountEnhancerSurfaces(harness.ctx, remote, toolboxRemote)
+  mountEnhancerSurfaces(harness.ctx, remote)
 
   // The merged row owns the only configuration form.
   assert.deepEqual(harness.lookups, ['chat-toolbox'])
@@ -105,9 +101,12 @@ test('mounting the enhancement half reads the merged config form and registers e
   // The composer button receives the merged form and the enhancement Remote calls.
   const button = harness.registered.at(-1)
   const actions = button.options.inject()
-  assert.equal(actions.profileForm, harness.formCtxs.length > 0 ? actions.profileForm : null)
-  assert.ok(actions.profileForm, 'the button keeps the shared config form')
-  assert.deepEqual(Object.keys(actions).sort(), ['collectDocuments', 'collectImages', 'enhance', 'enhanceShortcut', 'listModels', 'preview', 'profileForm', 'rulePicker'])
+  assert.equal(typeof actions.rewrite.matchEnter, 'function')
+  assert.equal('configurePrompt' in actions, false)
+  const menu = harness.menus[0].resolve({ profileId: 'default' })
+  assert.deepEqual(menu.map(item => item.id), ['switch-rules', 'configure-prompt'])
+  assert.equal(await menu[1].run(), true)
+  assert.equal(await actions.openSettings(), true)
   actions.enhance({ sessionId: 's-1', prompt: 'x' })
   actions.listModels({})
   actions.preview({ prompt: 'x' })
@@ -116,8 +115,23 @@ test('mounting the enhancement half reads the merged config form and registers e
   assert.deepEqual(await actions.collectDocuments([], new AbortController().signal), { documents: [], skipped: 0 })
   const settingsRegistration = harness.registered.find(entry => entry.options.name === 'settings.section')
   const sectionActions = settingsRegistration.options.inject()
-  await sectionActions.changelog()
-  assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview', 'changelog'])
+  assert.equal(sectionActions.form, actions.profileForm)
+  assert.equal('changelog' in sectionActions, false)
+  assert.deepEqual(calls.map(entry => entry[0]), ['enhance', 'listModels', 'preview'])
+})
+
+test('PromptCraft reads and writes only its settings domain', async () => {
+  const writes = []
+  const snapshot = { value: { tools: { enhancerEnabled: true }, enhancer: { referenceFiles: false }, recallEnabled: true } }
+  const form = { getSnapshot: () => snapshot, mutate: ops => { writes.push(ops); return true } }
+  const harness = createHarness({ form })
+  mountEnhancerSurfaces(harness.ctx, {})
+  const scoped = harness.registered.at(-1).options.inject().profileForm
+  assert.deepEqual(scoped.getSnapshot().value, { referenceFiles: false })
+  assert.equal(scoped.getSnapshot(), scoped.getSnapshot())
+  await scoped.mutate([{ op: 'set', path: ['referenceImages'], value: false }])
+  assert.deepEqual(writes, [[{ op: 'set', path: ['enhancer', 'referenceImages'], value: false }]])
+  assert.throws(() => scoped.mutate([{ op: 'set', path: ['recallEnabled'], value: false }]), RangeError)
 })
 
 test('removing the form releases the rewrite trigger tied to it', () => {

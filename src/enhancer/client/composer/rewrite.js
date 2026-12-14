@@ -1,12 +1,14 @@
 import {
-  applyEnhancedDraft, createEnhancementRun, enhancementBlockReason, enhancementErrorKey,
+  applyEnhancedDraft, canUndoEnhancement, createEnhancedSnapshot, createEnhancementRun,
+  ENHANCEMENT_LIMITS, enhancementBlockReason, enhancementErrorKey, matchesEnhancementRun, restoreOriginalDraft,
 } from '../../workflow.js'
 import { describeContextNotes } from './notes.js'
+import { createPromptDiff, mergePromptDiff } from './diff.js'
 import { safeEnhancementCode } from './error-detail.js'
 import { prepareEnhancement, readFacadeInput } from './run-enhancement.js'
 
 export const REWRITE_COMMAND = 'rewrite'
-const PREFIX = /^\/rewrite(?:[ \t]+|[ \t]*\r?\n|$)/u
+const PREFIX = /^\/rewrite(?:[ \t]*\r?\n|[ \t]+|$)/u
 
 /**
  * Split a literal `/rewrite` token from the draft. The returned input has
@@ -41,133 +43,202 @@ export function readRewriteInput(state) {
   }
 }
 
-/**
- * Session-scoped `/rewrite` execution. Enter adjudication returns `handled`
- * immediately, releasing the composer while the request continues in the
- * background. A per-session set prevents duplicate jobs, and draft CAS checks
- * before the model call and before write-back protect newer edits. Completion
- * is routed through the original SessionInput facade.
- */
-export function createRewriteController(deps) {
-  const active = new Set()
-  const runs = new Map()
+const IDLE = Object.freeze({})
 
-  const notify = (facade, level, text) => {
-    try { facade?.notify?.(level, text) } catch { /* session may be gone */ }
+/** The button, shortcut and /rewrite all own the same per-session edit transaction. */
+export function createRewriteController(deps) {
+  const states = new Map()
+  const jobs = new Map()
+  const active = new Set()
+  const listeners = new Set()
+  const notices = new Map()
+  const getSnapshot = id => states.get(id) ?? IDLE
+  const publish = (id, state) => {
+    if (state === IDLE) states.delete(id)
+    else states.set(id, state)
+    for (const listener of listeners) listener()
+  }
+  const notify = (id, facade, kind, text, error) => {
+    try {
+      if (notices.has(id)) return notices.get(id)(kind, text, error)
+      const detail = error === undefined ? '' : ' (' + safeEnhancementCode(error) + ')'
+      facade.notify?.(kind === 'error' ? 'error' : 'info', text + detail)
+    } catch { /* the originating session may be gone */ }
+  }
+  const current = run => getSnapshot(run.id).run === run
+  const finish = (run, state = IDLE) => {
+    if (!current(run)) return false
+    active.delete(run.id)
+    run.detach?.()
+    publish(run.id, state)
+    return true
+  }
+  const cancel = (id, reason = 'cancelled', expected) => {
+    const { run, review } = getSnapshot(id)
+    if (!run || run.applying || (expected && review !== expected)) return false
+    finish(run)
+    run.controller.abort()
+    if (reason) notify(run.id, run.facade, reason === 'cancelled' ? 'info' : 'error', deps.t(reason))
+    return true
+  }
+  const valid = run => current(run) && matchesEnhancementRun(run.source, readFacadeInput(run.facade))
+  const fail = (run, key, error) => {
+    if (finish(run)) notify(run.id, run.facade, 'error', deps.t(key), error)
   }
 
-  async function run(sessionId, facade, parsed, actions, signal) {
-    const currentDraft = input => input?.phase === 'plain' && !input.removed && input.claim === undefined
-      && input.draftRev === parsed.draftRev && input.draft === parsed.originalDraft
-    const blockReason = enhancementBlockReason(parsed.input, parsed.input.removed === true)
-    if (blockReason !== null) {
-      notify(facade, 'error', deps.t(blockReason))
-      return 'handled'
-    }
-    if (typeof actions?.insertText !== 'function' || typeof actions.captureInsertion !== 'function') {
-      notify(facade, 'error', deps.t('rewriteUnavailable'))
-      return 'handled'
-    }
-    active.add(sessionId)
+  async function execute(run, input) {
+    const { signal } = run.controller
+    const { id, facade } = run
+    let timer, slow, onAbort
+    const timeout = () => { if (current(run)) cancel(id, 'error.timeout') }
     try {
-      const profileSnapshot = deps.profileForm.getSnapshot()
-      const planned = await prepareEnhancement({
-        input: parsed.input,
-        profileSnapshot,
-        collectImages: deps.collectImages,
-        collectDocuments: deps.collectDocuments,
-        signal,
+      // A host or attachment resolver may ignore AbortSignal. Release the UI
+      // and the tracked job even when such an operation never settles.
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
       })
-      if (signal?.aborted) return 'handled'
-      if (planned.reason !== undefined) {
-        notify(facade, 'error', deps.t(planned.reason))
-        return 'handled'
+      const profileSnapshot = deps.profileForm.getSnapshot()
+      timer = setTimeout(timeout, ENHANCEMENT_LIMITS.material)
+      const planned = await Promise.race([aborted, prepareEnhancement({
+        input, profileSnapshot, collectImages: deps.collectImages, collectDocuments: deps.collectDocuments, signal,
+      })])
+      if (!valid(run)) return fail(run, 'conflict')
+      if (planned.reason) return fail(run, planned.reason)
+      clearTimeout(timer)
+      const budget = profileSnapshot.value?.timeoutMs ?? ENHANCEMENT_LIMITS.total
+      timer = setTimeout(timeout, Math.min(2_147_483_647, budget + 5_000))
+      slow = setTimeout(() => {
+        if (current(run)) publish(id, { run, progress: 'progressSlow' })
+      }, ENHANCEMENT_LIMITS.slow)
+      publish(id, { run, progress: 'progressModel' })
+      const result = await Promise.race([aborted, deps.enhance({ sessionId: id, ...planned.request }, signal)])
+      if (!valid(run)) return fail(run, 'conflict')
+      if (!result?.ok) return fail(run, enhancementErrorKey(result?.error), result?.error)
+      const { text, notes } = result.value
+      if (text === planned.prepared.prompt) {
+        if (finish(run)) notify(id, facade, 'info', deps.t('noRewrite'))
+        return
       }
-      if (!currentDraft(readFacadeInput(facade))) {
-        notify(facade, 'error', deps.t('conflict'))
-        return 'handled'
-      }
-      notify(facade, 'info', deps.t('rewriteStarted'))
-      const result = await deps.enhance({ sessionId, ...planned.request }, signal)
-      if (signal?.aborted) return 'handled'
-      if (!result?.ok) {
-        const error = result?.error
-        notify(facade, 'error', `${deps.t(enhancementErrorKey(error))} (${safeEnhancementCode(error)})`)
-        return 'handled'
-      }
-      if (result.value.text === planned.prepared.prompt) {
-        notify(facade, 'info', deps.t('noRewrite'))
-        return 'handled'
-      }
-      const current = readFacadeInput(facade)
-      if (!currentDraft(current)) {
-        notify(facade, 'error', deps.t('conflict'))
-        return 'handled'
-      }
-      // Keep the literal /rewrite prefix during the ordinary in-place edit so
-      // a failed gap write leaves the complete original line untouched. Only
-      // after the enhanced argument text is committed is the token consumed.
-      const writeRun = createEnhancementRun(current)
-      if (writeRun === null || writeRun.prompt !== planned.prepared.prompt
-        || !applyEnhancedDraft(actions, current, writeRun, result.value.text)) {
-        notify(facade, 'error', deps.t('conflict'))
-        return 'handled'
-      }
-      const applied = readFacadeInput(facade)
-      if (applied === null || !applied.draft.startsWith(parsed.originalDraft.slice(0, parsed.prefixLength))
-        || !actions.insertText('', { start: 0, end: parsed.prefixLength, draftRev: applied.draftRev })) {
-        notify(facade, 'error', deps.t('rewritePrefixRemovalFailed'))
-        return 'handled'
-      }
-      actions.persistDraft?.()
-      const notes = describeContextNotes(deps.t, result.value.notes)
-      notify(
-        facade,
-        'info',
-        notes === ''
-          ? deps.t('rewriteApplied')
-          : deps.t('contextApplied', { applied: deps.t('rewriteApplied'), notes }),
-      )
-      return 'handled'
+      const diff = createPromptDiff(planned.prepared, text)
+      if (diff === null) return fail(run, 'error.structure-mismatch')
+      publish(id, { run, review: { diff, notes } })
     } catch (error) {
-      if (!signal?.aborted && error?.name !== 'AbortError') {
-        notify(facade, 'error', `${deps.t('error.failed')} (${safeEnhancementCode(error)})`)
-      }
-      return 'handled'
+      if (!signal.aborted) fail(run, 'error.failed', error)
     } finally {
-      active.delete(sessionId)
+      clearTimeout(timer)
+      clearTimeout(slow)
+      signal.removeEventListener('abort', onAbort)
+      if (current(run)) active.delete(id)
+    }
+  }
+
+  function start(id, facade, signal) {
+    if (signal?.aborted) return false
+    if (getSnapshot(id).run) {
+      notify(id, facade, 'info', deps.t('rewriteAlreadyRunning'))
+      return false
+    }
+    const original = readFacadeInput(facade)
+    const parsed = readRewriteInput(original)
+    const input = parsed?.input ?? original
+    const actions = facade?.actions ?? facade
+    const reason = enhancementBlockReason(input, original?.removed)
+    if (reason || (parsed && original.phase !== 'plain') || typeof actions?.insertText !== 'function'
+      || typeof actions.captureInsertion !== 'function' || typeof actions.persistDraft !== 'function') {
+      notify(id, facade, 'error', deps.t(reason ?? 'rewriteUnavailable'))
+      return false
+    }
+    const source = createEnhancementRun(original)
+    if (!source) return false
+    const run = { id, facade, actions, source, parsed: Boolean(parsed), controller: new AbortController() }
+    const abort = () => { if (current(run)) cancel(id) }
+    signal?.addEventListener('abort', abort, { once: true })
+    run.detach = () => signal?.removeEventListener('abort', abort)
+    active.add(id)
+    publish(id, { run, progress: 'progressMaterial' })
+    const job = execute(run, input)
+    jobs.set(id, job)
+    const clear = () => { if (jobs.get(id) === job) jobs.delete(id) }
+    void job.then(clear, clear)
+    return true
+  }
+
+  function accept(id, review, choices) {
+    const state = getSnapshot(id)
+    const run = state.run
+    if (!run || run.applying || !review || state.review !== review) return false
+    const input = readFacadeInput(run.facade)
+    if (!matchesEnhancementRun(run.source, input)) {
+      fail(run, 'conflict')
+      return false
+    }
+    const { diff, notes } = review
+    const text = choices === undefined ? diff.text : mergePromptDiff(diff, choices)
+    if (text === diff.run.prompt) return cancel(id, null, review)
+    const enhanced = createEnhancedSnapshot(diff.run, text)
+    if (!enhanced) return false
+    run.applying = true
+    try {
+      if (!applyEnhancedDraft(run.actions, input, run.source, text, run.parsed ? diff.run : run.source)) {
+        fail(run, 'conflict')
+        return false
+      }
+      const undo = {
+        sessionId: id, original: run.source.original, enhanced,
+        draftRev: run.actions.captureInsertion().draftRev, facade: run.facade, actions: run.actions,
+      }
+      finish(run, { undo })
+      const summary = describeContextNotes(deps.t, notes)
+      const applied = deps.t('applied')
+      notify(run.id, run.facade, 'success', summary ? deps.t('contextApplied', { applied, notes: summary }) : applied)
+      return true
+    } catch (error) {
+      fail(run, 'conflict', error)
+      return false
     }
   }
 
   return {
-    active,
-    settled(sessionId) {
-      return runs.get(sessionId) ?? Promise.resolve()
+    active, getSnapshot, start, accept, cancel,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
     },
+    bind(id, onNotice) {
+      notices.set(id, onNotice)
+      return () => {
+        if (notices.get(id) !== onNotice) return
+        notices.delete(id)
+        this.clear(id)
+      }
+    },
+    clear(id) {
+      if (!cancel(id, null) && getSnapshot(id).undo) publish(id, IDLE)
+    },
+    dispose() {
+      for (const id of states.keys()) cancel(id, null)
+      states.clear()
+      notices.clear()
+      listeners.clear()
+    },
+    undo(id) {
+      const { undo } = getSnapshot(id)
+      if (!undo) return false
+      const input = readFacadeInput(undo.facade)
+      publish(id, IDLE)
+      if (canUndoEnhancement(undo, input, id) && restoreOriginalDraft(undo.actions, input, undo.original, undo.enhanced)) return true
+      notify(id, undo.facade, 'error', deps.t('conflict'))
+      return false
+    },
+    settled(id) { return jobs.get(id) ?? Promise.resolve() },
     async matchEnter(session, line, signal) {
-      if (typeof line !== 'string') return undefined
-      if (!/^\/rewrite(?=$|\s)/u.test(line)) return undefined
-      const sessionId = session.sessionId
+      if (typeof line !== 'string' || !/^\/rewrite(?=$|\s)/u.test(line)) return undefined
+      const id = session.sessionId
       let facade
-      try { facade = deps.inputFor(sessionId) } catch { facade = undefined }
-      if (facade === undefined) {
-        // Never fall through to DSH's default sink: an unknown slash command
-        // must not be sent to the model just because its input facade is gone.
-        throw new Error(deps.t('rewriteUnavailable'))
-      }
-      const parsed = readRewriteInput(readFacadeInput(facade))
-      if (parsed === null) throw new Error(deps.t('rewriteUnavailable'))
-      if (signal?.aborted) return 'handled'
-      if (active.has(sessionId)) {
-        notify(facade, 'info', deps.t('rewriteAlreadyRunning'))
-        return 'handled'
-      }
-      const job = run(sessionId, facade, parsed, facade.actions ?? facade, signal)
-      runs.set(sessionId, job)
-      const clear = () => {
-        if (runs.get(sessionId) === job) runs.delete(sessionId)
-      }
-      void job.then(clear, clear)
+      try { facade = deps.inputFor(id) } catch { /* fail closed below */ }
+      if (!readRewriteInput(readFacadeInput(facade))) throw new Error(deps.t('rewriteUnavailable'))
+      start(id, facade, signal)
       return 'handled'
     },
   }

@@ -133,7 +133,7 @@ test('reference offsets are rebased after the removed command token', () => {
   })), null, 'a chip inside the removed token is invalid')
 })
 
-test('successful Enter adjudication writes back without the command and never submits', async () => {
+test('Enter requires an explicit review before consuming the command and supports exact undo', async () => {
   const { controller, facade, calls } = harness()
   const outcome = await controller.matchEnter(
     { sessionId: 's1' },
@@ -146,8 +146,15 @@ test('successful Enter adjudication writes back without the command and never su
   assert.equal(calls[0].sessionId, 's1')
   assert.equal(calls[0].prompt, '请改进')
   assert.equal('command' in calls[0], false)
-  assert.equal(facade.drafts.at(-1), '增强后的正文')
-  assert.ok(facade.notices.some(notice => notice.level === 'info' && notice.text.includes(t('rewriteApplied'))))
+  assert.equal(facade.drafts.length, 0)
+  const { review } = controller.getSnapshot('s1')
+  assert.ok(review)
+  assert.equal(controller.accept('s1', review), true)
+  assert.deepEqual(facade.drafts, ['增强后的正文'])
+  assert.equal(controller.accept('s1', review), false)
+  assert.equal(controller.undo('s1'), true)
+  assert.equal(facade.drafts.at(-1), '/rewrite 请改进')
+  assert.ok(facade.notices.some(notice => notice.level === 'info' && notice.text.includes(t('applied'))))
   assert.equal(facade.notices.some(notice => notice.text.includes('/rewrite 增强后的正文')), false)
 })
 
@@ -168,12 +175,18 @@ test('successful write-back preserves reference chips at their new offsets', asy
   })
   await controller.matchEnter({ sessionId: 's1' }, initial.draft, new AbortController().signal)
   await controller.settled('s1')
+  assert.equal(facade.drafts.length, 0)
+  const { review } = controller.getSnapshot('s1')
+  assert.equal(controller.accept('s1', review), true)
   assert.equal(facade.drafts.at(-1), '请分析 @report 的用途')
   const current = facade.state.getSnapshot()
   assert.equal(current.occurrences.length, 1)
   assert.equal(current.occurrences[0].offset, 4)
   assert.equal(current.occurrences[0].clipboardText, '@report')
   assert.equal(current.claim, undefined)
+  assert.equal(controller.undo('s1'), true)
+  assert.equal(facade.state.getSnapshot().draft, initial.draft)
+  assert.deepEqual(facade.state.getSnapshot().occurrences, [occurrence])
 })
 
 test('a changed draft is never overwritten when the result arrives', async () => {
@@ -208,9 +221,13 @@ test('a background result is written and notified only in its original session',
   await controller.matchEnter({ sessionId: 's1' }, '/rewrite 请改进', new AbortController().signal)
   release({ ok: true, value: { text: 'A 的结果' } })
   await controller.settled('s1')
+  assert.equal(original.drafts.length, 0)
+  const { review } = controller.getSnapshot('s1')
+  assert.equal(controller.accept('s2', review), false)
+  assert.equal(controller.accept('s1', review), true)
   assert.equal(original.drafts.at(-1), 'A 的结果')
   assert.equal(visible.drafts.length, 0, 'the visible session B is never touched')
-  assert.ok(original.notices.some(notice => notice.text.includes(t('rewriteApplied'))))
+  assert.ok(original.notices.some(notice => notice.text.includes(t('applied'))))
   assert.equal(visible.notices.length, 0)
 })
 

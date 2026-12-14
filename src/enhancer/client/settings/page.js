@@ -1,4 +1,5 @@
 import React from 'react'
+import { iconButton } from '../../../shared/settings-ui.js'
 import { ChevronDownIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, PromptLogoIcon, TrashIcon, UploadIcon } from '../icons.js'
 import {
   ContextToggle, CustomEditor, DefaultEditor, DocumentLimitSelect, Notice,
@@ -9,7 +10,6 @@ import { ruleProfileOptions } from './helpers.js'
 import { CONTEXT_PREFERENCES, preferenceEnabled, preferenceWrite } from './preferences.js'
 import { downloadTextFile } from './transfer.js'
 import { ShortcutPreference } from './shortcut-controls.js'
-import { ChangelogPanel } from './changelog-panel.js'
 import { ENHANCE_SHORTCUT_COMMAND_ID } from '../composer/enhance-shortcut.js'
 import { RULE_PICKER_SHORTCUT_COMMAND_ID } from '../composer/shortcuts.js'
 import { usePreviewRunner } from './use-preview.js'
@@ -65,7 +65,7 @@ const ProfilePreferences = React.memo(function ProfilePreferences({ section, val
 
 /** The Prompt enhancement settings section. */
 export function ProfileSettingsPage(section) {
-  const { form, navigation, listModels, draftStore, t, preview, changelog } = section
+  const { form, navigation, listModels, draftStore, t, preview } = section
   const {
     snapshot, value, active, profiles, activeProfile, activeBuiltin, activeExists,
     models, loadModels, busy, notice, error,
@@ -201,7 +201,7 @@ export function ProfileSettingsPage(section) {
           models.status === 'loading' ? h('span', { className: 'dsh-pe-hint' }, t('modelsLoading')) : null,
           models.status === 'error' ? h(React.Fragment, null,
             h('span', { className: 'dsh-pe-hint dsh-pe-hint-warn' }, t('modelsFailed')),
-            h('button', { type: 'button', className: 'dsh-pe-btn', onClick: () => { void loadModels() } }, t('retryModels'))) : null,
+            iconButton('refresh', t('retryModels'), { className: 'dsh-pe-btn', onClick: () => { void loadModels() } })) : null,
           models.status === 'ready' && models.routes.length === 0 ? h('span', { className: 'dsh-pe-hint' }, t('noModelsHint')) : null) : null,
         detailsOpen ? null : h(ProfileSummaryCard, {
           t, profile: activeProfile, activeBuiltin, active, activeExists, isCreating,
@@ -242,8 +242,7 @@ export function ProfileSettingsPage(section) {
         readOnlyNotice ? h(Notice, { kind: 'warn' }, t('readOnly')) : null,
         error !== undefined ? h(Notice, { kind: 'error' }, error) : null,
         notice !== undefined ? h(Notice, { kind: 'ok' }, notice.text) : null) : null,
-      value === null ? null : h(ProfilePreferences, { section, value, disabled: busy || !writable, write: actions.write }),
-      h(ChangelogPanel, { changelog, t }))
+      value === null ? null : h(ProfilePreferences, { section, value, disabled: busy || !writable, write: actions.write }))
 
   return h('div', { className: 'dsh-pe-settings-page', 'aria-busy': busy }, body)
 }

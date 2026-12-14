@@ -1,90 +1,28 @@
-/**
- * Settings page for the chat toolbox: the optional sidebar activity bar plus
- * message snapshot / undo-recall retention and cleanup. A row in General
- * settings, a section in the settings sidebar, and a section icon. Values are
- * written through the plugin's config form, which persists them in the DSH
- * profile.
- *
- * The page is split into three tabs so the twelve persisted settings fit in one
- * content viewport: Tools, Data retention, and Cleanup timing. Every field stays
- * mounted (inactive panels are only hidden) so drafts and test ids survive a tab
- * switch, and the two save scopes stay exactly as they were: the sticky footer
- * writes the nine retention/tool keys, while the conversation-Chinese card keeps
- * its own three-key Save.
- */
+/** Tool switches save immediately. Data and cleanup keep separate drafts. */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, readLive, RETENTION_DEFAULTS, RETENTION_LIMITS,
-} from './retention-settings.js'
-import { getSlashLive, setSlashLive } from './client/slash/live.js'
+} from './config/retention-settings.js'
+import { SWITCHES } from './config/domains.js'
+import { collectDiagnostics, isDsBotActive } from './shared/dom-probes.js'
 import { findOpenSection } from './enhancer/settings-navigation.js'
 import {
-  ChevronIcon, iconButton, Notice, SETTINGS_STYLES, SettingsCard, SettingsRow, Switch, ToggleCell,
-} from './client/settings-ui.js'
+  ChevronIcon, Details, iconButton, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SettingsRow, Switch, ToggleCell,
+} from './shared/settings-ui.js'
 import {
   SlashDictionarySection,
   makeSlashTools,
-  slashSettingsRows,
-} from './client/slash/settings.js'
-import { ChatZhSection, chatZhSettingsRows } from './client/zh/settings.js'
-import { localeColumns } from './client/locale-columns.js'
+} from './zh/slash/settings.js'
+import { ChatZhSection } from './zh/chat/settings.js'
 
 const NS = 'chat-toolbox'
 const h = React.createElement
 export const SETTINGS_SECTION_ID = 'chat-toolbox'
 
 /** Tool toggles that live beside the retention settings in the same config form. */
-export const TOOL_KEYS = Object.freeze(['sidebarActivityBar', 'slashMenuZh'])
+export const TOOL_KEYS = Object.freeze([...SWITCHES, 'slashMenuZh'])
 
-export const [settingsZh, settingsEn] = localeColumns({
-  settingsRow: ['会话工具箱', 'Chat toolbox'],
-  settingsRowDescription: ['消息撤回的数据保留、侧边栏活动栏与斜杠菜单中文说明等工具设置', 'Tools and data retention for message recall, the sidebar activity bar, and slash-menu Chinese descriptions'],
-  settingsNav: ['会话工具箱', 'Chat toolbox'],
-  settingsDescription: ['会话工具箱把几项小功能装在一起：撤回消息时，插件用消息快照还原文件改动，用撤销撤回数据把文件放回撤回前的状态；侧边栏活动栏把展开的左侧栏改成图标导航栏；斜杠菜单中文说明把 / 弹窗里技能与命令的说明文字显示为中文，名称保持原文；对话区英文中文化把对话行里的英文实时显示为中文（原文保留，可切换为仅中文）。这里控制这些工具是否启用，以及撤回数据保留多少、何时清理。', 'The chat toolbox bundles a few small tools. Recalling a message restores its file changes from message snapshots and keeps undo-recall data so undo can put files back; the sidebar activity bar turns the expanded left sidebar into an icon column; the slash-menu tool shows skill and command descriptions in the / popup in Chinese while keeping names verbatim; the conversation Chinese layer shows the English text of chat rows in Chinese, live (original kept, or Chinese only). These settings control whether the tools are enabled and how much recall data is kept and when it is cleaned up.'],
-  sectionTools: ['工具', 'Tools'],
-  sectionData: ['数据保留', 'Data retention'],
-  sectionCleanup: ['清理时机', 'Cleanup timing'],
-  sectionAutoCleanup: ['自动清理', 'Automatic cleanup'],
-  sectionStorage: ['存储', 'Storage'],
-  aboutSettings: ['功能说明', 'About these settings'],
-  tabsLabel: ['设置分类', 'Settings categories'],
-  saveScopeHint: ['保留上限、存储、清理、侧栏与斜杠开关', 'Limits, storage, cleanup, sidebar and slash switches'],
-  sidebarActivityBar: ['侧边栏活动栏', 'Sidebar activity bar'],
-  sidebarActivityBarHint: ['把展开的左侧栏改成 46px 图标导航栏，收起后仍然可见可用。', 'Turns the expanded left sidebar into a 46px icon column that stays visible and usable when the sidebar collapses.'],
-  slashMenuZh: ['斜杠菜单中文说明', 'Slash menu Chinese descriptions'],
-  slashMenuZhShort: ['把 / 菜单的技能与命令说明显示为中文', 'Show / menu skill and command descriptions in Chinese'],
-  slashMenuZhHint: ['输入 / 时，把弹窗中技能与命令的说明文字显示为中文；名称与专有名词保持原文。未收录的条目保留英文，可在 %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json 中增补翻译（键为 技能名 或 skill:技能名 / command:命令名，值为中文说明）。', 'Shows skill and command descriptions in the / popup in Chinese; names and proper nouns stay verbatim. Unlisted entries keep English; add translations in %USERPROFILE%\\.dsh\\chat-toolbox\\slash-zh.json (key: skill name, or skill:name / command:name; value: the Chinese description).'],
-  ...slashSettingsRows,
-  ...chatZhSettingsRows,
-  sectionLimits: ['保留上限', 'Limits'],
-  maxMessages: ['消息快照保留条数', 'Message snapshots to keep'],
-  maxMessagesHint: ['只为最近这么多条消息保留文件快照（{min}–{max}）。更早的消息仍可撤回对话，但不再还原文件。', 'Keep file snapshots for this many most recent messages ({min}–{max}). Older messages can still be recalled, but their file changes are not restored.'],
-  maxRedo: ['撤销撤回保留次数', 'Undo-recall entries to keep'],
-  maxRedoHint: ['只为最近这么多次撤回保留撤销数据（{min}–{max}）。', 'Keep undo data for this many most recent recalls ({min}–{max}).'],
-  maxAgeDays: ['最长保留天数', 'Maximum age (days)'],
-  maxAgeDaysHint: ['超过这个天数的快照和撤销数据会被清理（{min}–{max}，0 表示不按时间清理）。', 'Snapshots and undo data older than this are removed ({min}–{max}; 0 disables age-based cleanup).'],
-  pruneOnLimit: ['超出上限时自动清理', 'Clean up when limits are exceeded'],
-  pruneOnLimitHint: ['在处理新消息、每轮结束和撤回时检查并清理，保留仍在处理的消息快照。', 'Check when a message starts, a turn ends or a recall saves undo data. Keep snapshots for active turns.'],
-  pruneOnStartup: ['启动时清理', 'Clean up on startup'],
-  pruneOnStartupHint: ['插件加载（含 DSH 启动、插件重载）时清理一次。', 'Runs once when the plugin loads, including DSH start and plugin reloads.'],
-  pruneIntervalMinutes: ['定期清理间隔（分钟）', 'Periodic cleanup interval (minutes)'],
-  pruneIntervalMinutesHint: ['每隔这么多分钟清理一次（{min}–{max}，0 表示关闭）。', 'Clean up every this many minutes ({min}–{max}; 0 disables).'],
-  persist: ['保存到磁盘', 'Save to disk'],
-  persistHint: ['开启后插件重载或 DSH 重启后仍可还原文件；关闭会删除磁盘上的状态文件，数据只留在内存里。', 'Keeps restore data across plugin reloads and DSH restarts. Turning it off deletes the state file and keeps data in memory only.'],
-  on: ['开', 'on'],
-  off: ['关', 'off'],
-  notInteger: ['请输入整数', 'Enter a whole number'],
-  outOfRange: ['请输入 {min}–{max} 之间的整数', 'Enter a whole number from {min} to {max}'],
-  save: ['保存', 'Save'],
-  reset: ['恢复默认', 'Restore defaults'],
-  saved: ['已保存，下次触发清理时生效', 'Saved. Applies at the next cleanup trigger'],
-  saveFailed: ['保存失败', 'Could not save'],
-  loading: ['正在读取设置…', 'Reading settings…'],
-  readOnly: ['设置文档不可写', 'The settings document is not writable.'],
-  unavailable: ['会话工具箱设置不可用', 'Chat toolbox settings are unavailable.'],
-  invalidStored: ['已保存的部分设置无效，已按默认值显示', 'Some stored settings were invalid and are shown with their defaults'],
-  summary: ['快照 {messages} 条 · 撤销 {redo} 次 · 活动栏 {bar}', '{messages} snapshots · {redo} undo · bar {bar}'],
-})
+export { settingsZh, settingsEn } from './locale/toolbox.js'
 
 function format(text, values) {
   return String(text).replace(/\{(\w+)\}/g, (_, key) => (values[key] === undefined ? `{${key}}` : String(values[key])))
@@ -100,7 +38,6 @@ function toDraft(settings) {
   const draft = {}
   for (const key of INTEGER_KEYS) draft[key] = String(settings[key])
   for (const key of BOOLEAN_KEYS) draft[key] = settings[key]
-  for (const key of TOOL_KEYS) draft[key] = settings[key] !== false
   return draft
 }
 
@@ -121,7 +58,6 @@ export function validateRetentionDraft(draft) {
     else errors[key] = parsed.error
   }
   for (const key of BOOLEAN_KEYS) value[key] = draft[key] === true
-  for (const key of TOOL_KEYS) value[key] = draft[key] !== false
   return { ok: Object.keys(errors).length === 0, value, errors }
 }
 
@@ -168,10 +104,10 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   const snapshot = useConfig(form)
   const { settings: stored, issues } = normalizeRetention(snapshot.value ?? {})
   const tools = toolState(snapshot.value)
-  const view = { ...stored, ...tools }
-  const storedKey = JSON.stringify(view)
-  const [draft, setDraft] = useState(() => toDraft(view))
-  const [dirty, setDirty] = useState(false)
+  const [edits, setEdits] = useState({})
+  const draft = { ...toDraft(stored), ...edits }
+  const [checks, setChecks] = useState(() => collectDiagnostics())
+  const dsBot = isDsBotActive()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState(undefined)
   const [error, setError] = useState(undefined)
@@ -179,8 +115,6 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   const tabRefs = useRef([])
   const panelsRef = useRef(null)
 
-  // Follow external changes until the user starts editing.
-  useEffect(() => { if (!dirty) setDraft(toDraft(view)) }, [storedKey, dirty])
   useEffect(() => {
     if (notice === undefined) return undefined
     const timer = setTimeout(() => setNotice(undefined), 2000)
@@ -194,26 +128,36 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
 
   const writable = snapshot.writable !== false
   const validation = validateRetentionDraft(draft)
-  const update = (key, value) => { setDraft(current => ({ ...current, [key]: value })); setDirty(true); setError(undefined); setNotice(undefined) }
-
-  const write = async (value) => {
-    if (busy) return
+  const keys = activeTab === 1 ? ['maxMessages', 'maxRedo', 'maxAgeDays', 'persist']
+    : ['pruneIntervalMinutes', 'pruneOnLimit', 'pruneOnStartup']
+  const dirty = keys.some(key => Object.hasOwn(edits, key))
+  const valid = keys.every(key => !validation.errors[key])
+  const update = (key, value) => {
+    setEdits(current => ({ ...current, [key]: value }))
+    setError(undefined)
+    setNotice(undefined)
+  }
+  const commit = async (ops, immediate) => {
+    if (busy || !writable) return
     setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
     try {
-      const ops = [...INTEGER_KEYS, ...BOOLEAN_KEYS, ...TOOL_KEYS].map(key => ({ op: 'set', path: [key], value: value[key] }))
-      const accepted = await form.mutate(ops)
-      if (!accepted) { setError(t('saveFailed')); return }
-      setDirty(false)
-      setDraft(toDraft(value))
-      setNotice(t('saved'))
-      // React at once in this client instead of waiting for the Host poll cycle.
-      setSlashLive(value.slashMenuZh !== false, getSlashLive().dict)
+      if (!await form.mutate(ops)) { setError(t('saveFailed')); return }
+      if (!immediate) setEdits(current => {
+        const next = { ...current }
+        for (const key of keys) delete next[key]
+        return next
+      })
+      setNotice(t(immediate ? 'updated' : 'saved'))
     } catch {
       setError(t('saveFailed'))
     } finally {
       setBusy(false)
     }
   }
+  const saveTool = (key, value) => commit([{ op: 'set', path: [key], value }], true)
+  const write = value => commit(keys.map(key => ({ op: 'set', path: [key], value: value[key] })), false)
 
   const disabled = busy || !writable
   const summaryText = format(t('summary'), {
@@ -253,22 +197,19 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
     })
   }
 
-  const toolCard = key => h(SettingsCard, {
-    key,
-    title: t(key),
-    hint: t(`${key}Hint`),
-    titleId: `dsh-mr-${key}-card-title`,
-    hintId: `dsh-mr-${key}-card-hint`,
-    controlId: `dsh-mr-${key}`,
-    control: h(Switch, {
-      inputId: `dsh-mr-${key}`,
-      checked: draft[key] !== false,
-      disabled,
-      onChange: value => update(key, value),
-      labelledBy: `dsh-mr-${key}-card-title`,
-      describedById: `dsh-mr-${key}-card-hint`,
-    }),
-  })
+  const toolRow = key => {
+    const blocked = key === 'sidebarActivityBar' && dsBot
+    const id = 'dsh-mr-' + key
+    return h(SettingsRow, {
+      key, title: t(key), hint: t(blocked ? 'sidebar.dsBotDisabled' : key + 'Hint'),
+      titleId: id + '-title', hintId: id + '-hint', controlId: id,
+      control: h(Switch, {
+        inputId: id, checked: tools[key], disabled: disabled || blocked,
+        onChange: value => saveTool(key, value),
+        labelledBy: id + '-title', describedById: id + '-hint',
+      }),
+    })
+  }
 
   const boolRow = key => h(SettingsRow, {
     key,
@@ -300,6 +241,8 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   })
 
   const activateTab = index => {
+    setNotice(undefined)
+    setError(undefined)
     setActiveTab(index)
     if (panelsRef.current) panelsRef.current.scrollTop = 0
   }
@@ -357,16 +300,32 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
       }, t(tab.label)))),
     h('div', { className: 'dsh-mr-panels', ref: panelsRef },
       panel(0, 'tools',
-        toolCard('sidebarActivityBar'),
+        h(SettingsCard, { key: 'features', title: t('sectionTools'), titleId: 'dsh-mr-features-title' },
+          SWITCHES.map(toolRow)),
+        h(SettingsCard, { key: 'translator', title: t('translatorMode'), titleId: 'dsh-mr-translator-title',
+          hint: t('translatorModeHint'), control: h(Segmented, {
+            name: 'dsh-mr-translatorMode', labelledBy: 'dsh-mr-translator-title',
+            value: snapshot.value?.translatorMode === 'dictionary' ? 'dictionary' : 'host',
+            disabled: disabled || !tools.zhEnabled,
+            onChange: value => saveTool('translatorMode', value),
+            options: [{ id: 'dsh-mr-translator-host', value: 'host', label: t('hostTranslator') },
+              { id: 'dsh-mr-translator-dictionary', value: 'dictionary', label: t('dictionaryOnly') }],
+          }) }),
         h(SlashDictionarySection, {
-          key: 'slash',
-          slashTools,
-          t,
-          checked: draft.slashMenuZh !== false,
-          disabled,
-          onChange: value => update('slashMenuZh', value),
+          key: 'slash', slashTools: tools.zhEnabled ? slashTools : undefined, t,
+          checked: tools.slashMenuZh, disabled: disabled || !tools.zhEnabled,
+          dictionaryOnly: snapshot.value?.translatorMode === 'dictionary',
+          onChange: value => saveTool('slashMenuZh', value),
         }),
-        h(ChatZhSection, { key: 'chatZh', form, t })),
+        h(ChatZhSection, { key: 'chatZh', form, t, suspended: !tools.zhEnabled }),
+        h(Details, { key: 'diagnostics', summary: t('diagnostic') },
+          h('div', { className: 'dsh-mr-card-actions' },
+            h('p', { className: 'dsh-mr-details-text' }, t('diagnosticHint')),
+            iconButton('refresh', t('probe.refresh'), { onClick: () => setChecks(collectDiagnostics()) })),
+          h('div', { 'aria-live': 'polite' }, checks.map(({ id, state }) => h(SettingsRow, {
+            key: id, title: t('probe.' + id), titleIsLabel: false, titleId: 'dsh-mr-probe-' + id,
+            control: h('span', { className: state === 'missing' ? 'dsh-mr-row-error' : 'dsh-mr-page-sub' }, t('probe.' + state)),
+          }))))),
       panel(1, 'data',
         h(SettingsCard, { key: 'limits', title: t('sectionLimits'), titleId: 'dsh-mr-limits-card-title' },
           intRow('maxMessages'), intRow('maxRedo'), intRow('maxAgeDays')),
@@ -382,11 +341,11 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
         ? h('span', { className: 'dsh-mr-footer-status dsh-mr-footer-status-error', role: 'alert' }, error)
         : notice !== undefined
           ? h('span', { className: 'dsh-mr-footer-status dsh-mr-footer-status-ok', role: 'status' }, notice)
-          : h('span', { className: 'dsh-mr-footer-status' }, t('saveScopeHint')),
-      h('div', { className: 'dsh-mr-footer-actions' },
-        iconButton('reset', t('reset'), { disabled, onClick: () => write({ ...RETENTION_DEFAULTS, ...toolState({}) }) }),
+          : h('span', { className: 'dsh-mr-footer-status' }, t(activeTab === 0 ? 'switchHint' : 'saveScopeHint')),
+      activeTab === 0 ? null : h('div', { className: 'dsh-mr-footer-actions' },
+        iconButton('reset', t('reset'), { disabled, onClick: () => write(RETENTION_DEFAULTS) }),
         iconButton(busy ? 'busy' : 'save', t('save'), {
-          className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: disabled || !dirty || !validation.ok,
+          className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: disabled || !dirty || !valid,
           onClick: () => write(validation.value),
         }))))
 }

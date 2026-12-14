@@ -1,15 +1,7 @@
 {
-  "name": "dsh-chat-toolbox",
-  "version": "4.1.0",
-  "description": "Chat toolbox for DeepSeek Harness: one-click recall of pending or sent user messages with file restore, an optional VS Code-style sidebar activity bar, and one-click prompt enhancement that reads the draft's context and preserves command and reference chips.",
-  "homepage": "https://github.com/bdrwss/chat-toolbox#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/bdrwss/chat-toolbox.git"
-  },
-  "bugs": {
-    "url": "https://github.com/bdrwss/chat-toolbox/issues"
-  },
+  "name": "dsh-toolbox",
+  "version": "0.0.1",
+  "description": "DeepSeek Harness toolbox for session recall, workspace navigation, Chinese UI, PromptCraft, experts, skills and MCP health.",
   "keywords": [
     "dsh",
     "chat",
@@ -41,45 +33,41 @@
     "docs/DETAIL.zh.md",
     "docs/DETAIL.ja.md",
     "docs/DETAIL.ko.md",
-    "docs/GUIDE.md",
-    "docs/GUIDE.en.md",
-    "docs/RELEASES.md",
     "docs/preview.svg",
-    "docs/usage.png",
-    "docs/usage.svg",
     "icon.svg",
     "README.md",
     "CHANGELOG.md",
-    "src"
+    "src",
+    "NOTICE.md"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:watch": "node scripts/build.mjs --watch",
-    "benchmark": "node scripts/benchmark.mjs",
     "check": "node scripts/check.mjs",
     "coverage": "node scripts/coverage.mjs",
-    "graphify:edges": "node scripts/graphify-literal-edges.mjs",
-    "graphify:edges:apply": "node scripts/graphify-literal-edges.mjs --apply",
     "lint": "oxlint --deny-warnings",
     "release": "node scripts/release.mjs",
-    "test": "node --test tests/*.test.js tests/enhancer/*.test.js",
+    "test": "node --test \"tests/**/*.test.js\"",
     "test:e2e": "node e2e/smoke.mjs",
     "test:e2e:workspace": "node e2e/workspace-dom.mjs",
     "test:e2e:hub": "node e2e/hub-dom.mjs",
     "test:e2e:sidebar-icons": "node e2e/sidebar-icon-stability.mjs",
     "test:e2e:sidebar-footer": "node e2e/sidebar-footer-spacing.mjs",
-    "test:e2e:perf": "node e2e/nav-performance.mjs --scenario wheel --assert --samples 1 --condition after"
+    "test:e2e:sidebar-notices": "node e2e/sidebar-notices.mjs",
+    "test:e2e:performance": "node e2e/sidebar-performance.mjs",
+    "test:e2e:isolated": "node e2e/isolated.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "3.20.0",
     "zod": "4.6.6"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-typert-loader": "0.2.3-alpha.2",
-    "esbuild": "^0.27.0",
+    "@deepseek-ai/dsh-typert-loader": "0.3.0-rc.2",
+    "esbuild": "0.27.7",
     "oxlint": "1.95.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
@@ -104,5 +92,10 @@
       ]
     }
   },
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "node": ">=22",
+    "dsh": "0.3.0-rc.2"
+  },
+  "packageManager": "pnpm@12.26.0"
 }

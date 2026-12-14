@@ -29,13 +29,14 @@ export function normalizeEnhancedText(raw, originalPrompt = '') {
  * Aggregate one model stream, accepting only an explicit normal stop and text/reasoning blocks.
  * Exported for deterministic stream tests.
  */
-export async function collectEnhancedText(chunks, { maxOutputBytes, signal, originalPrompt = '' }) {
+export async function collectEnhancedText(chunks, { maxOutputBytes, signal, originalPrompt = '', onChunk }) {
   const assembler = new BlockAssembler()
   const deltaBytes = new Map()
   let outputBytes = 0
   let terminal
   for await (const chunk of chunks) {
     signal?.throwIfAborted()
+    onChunk?.()
     if (chunk.type === 'block-start' && chunk.blockType !== 'text' && chunk.blockType !== 'reasoning') {
       throw failure('invalid-output', 'The model returned unsupported content')
     }

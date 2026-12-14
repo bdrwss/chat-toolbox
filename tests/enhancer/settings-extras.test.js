@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
 import { ShortcutPreference } from '../../src/enhancer/client/settings/shortcut-controls.js'
-import { ChangelogPanel } from '../../src/enhancer/client/settings/changelog-panel.js'
 import { settingsZh as zh } from '../../src/enhancer/client/locale.js'
-import { textOf } from '../ui-fixtures.js'
+import { textOf } from '../fixtures/ui-fixtures.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 if (globalThis.document === undefined) {
@@ -218,53 +217,3 @@ test('unmount ends native recording and a missing catalog entry hides rebinding 
   assert.equal(harness.recording.at(-1), false)
 })
 
-async function renderChangelog(changelog) {
-  let renderer
-  await act(async () => {
-    renderer = TestRenderer.create(React.createElement(ChangelogPanel, { changelog, t }))
-  })
-  mounted.add(renderer)
-  return renderer
-}
-
-test('changelog loads once on expand, renders plain text, and keeps truncation notice', async () => {
-  let calls = 0
-  const renderer = await renderChangelog(async signal => {
-    assert.ok(signal instanceof AbortSignal)
-    calls += 1
-    return { ok: true, value: { text: '# 4.2.0\n<script>alert(1)</script>', truncated: true } }
-  })
-  assert.equal(calls, 0)
-  assert.equal(renderer.root.findAllByType('pre').length, 0)
-  await act(async () => { buttonById(renderer.root, 'dsh-pe-changelog-toggle').props.onClick() })
-  await act(async () => { await Promise.resolve() })
-  const pre = renderer.root.findByType('pre')
-  assert.equal(pre.props.children, '# 4.2.0\n<script>alert(1)</script>')
-  assert.equal(renderer.root.findAllByType('script').length, 0)
-  assert.ok(textOf(renderer.root).includes(t('changelogTruncated')))
-
-  await act(async () => { buttonById(renderer.root, 'dsh-pe-changelog-toggle').props.onClick() })
-  await act(async () => { buttonById(renderer.root, 'dsh-pe-changelog-toggle').props.onClick() })
-  assert.equal(calls, 1)
-})
-
-test('changelog failure can be retried and an empty file has a distinct state', async () => {
-  let calls = 0
-  const renderer = await renderChangelog(async () => {
-    calls += 1
-    if (calls === 1) return { ok: false, error: { code: 'failed' } }
-    return { text: 'Release notes', truncated: false }
-  })
-  await act(async () => { buttonById(renderer.root, 'dsh-pe-changelog-toggle').props.onClick() })
-  await act(async () => { await Promise.resolve() })
-  assert.ok(textOf(renderer.root).includes(t('changelogFailed')))
-  await act(async () => { buttonById(renderer.root, 'dsh-pe-changelog-retry').props.onClick() })
-  await act(async () => { await Promise.resolve() })
-  assert.equal(calls, 2)
-  assert.ok(textOf(renderer.root).includes('Release notes'))
-
-  const empty = await renderChangelog(async () => ({ value: { text: '', truncated: false } }))
-  await act(async () => { buttonById(empty.root, 'dsh-pe-changelog-toggle').props.onClick() })
-  await act(async () => { await Promise.resolve() })
-  assert.ok(textOf(empty.root).includes(t('changelogEmpty')))
-})

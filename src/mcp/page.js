@@ -12,10 +12,10 @@
  * what the Host answers.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ConfirmDialog, DIALOG_STYLES, Modal } from '../client/dialog.js'
-import { Details, iconButton, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SkeletonLines, Switch } from '../client/settings-ui.js'
-import { TOAST_STYLES, ToastViewport, useToasts } from '../client/toast.js'
-import { hasNamedRows, remoteValueOf, useRemoteKey } from '../client/utils.js'
+import { ConfirmDialog, DIALOG_STYLES, Modal } from '../shared/dialog.js'
+import { Details, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SkeletonLines, Switch } from '../shared/settings-ui.js'
+import { TOAST_STYLES, ToastViewport, useToasts } from '../shared/toast.js'
+import { hasNamedRows, remoteValueOf, useRemoteKey } from '../shared/utils.js'
 import {
   MAX_TIMER_MS,
   draftValueText as textOf,
@@ -31,11 +31,12 @@ import {
   serverJsonText,
   suggestServerName,
   validateDraft,
-} from './draft.js'
-import { CopyButton } from '../client/copy-button.js'
-import { localeColumns } from '../client/locale-columns.js'
+} from '../shared/mcp-draft.js'
+import { action, ProfileActions, SecretField } from './controls.js'
+import { safeDiagnostic, toolCallCount } from './health.js'
 
 const POLL_MS = 3000
+const EMPTY_SERVERS = []
 
 const h = React.createElement
 
@@ -49,146 +50,7 @@ export function McpSectionIcon({ size = 16 }) {
     h('path', { d: 'M11 4.75h1.4M11 11.25h1.4', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }))
 }
 
-export const [mcpSettingsZh, mcpSettingsEn] = localeColumns({
-  mcpTitle: ['MCP 服务', 'MCP servers'],
-  mcpSubtitle: ['管理 MCP 服务器的连接、启停与工具命名空间', 'Manage MCP servers, their connections, and tool namespaces'],
-  mcpAbout: ['功能说明', 'About these settings'],
-  mcpDescription: ['这里管理当前 profile 的 MCP 服务器：每个服务器的连接状态、启用与停用、连接测试与重启，以及它提供的工具命名空间（mcp__名称__工具）。写入会保存到 profile 的 cordis.patch.yml 的 mcp-manager 行；插件自己注册的服务器只读，继承来的服务器可以停用或恢复继承值，但不能删除。修改一个已连接的服务器会重建它，工具在重新连接完成前短暂不可用。', 'This page manages the MCP servers of the current profile: connection state, enable/disable, connection test and restart, and the tool namespace each server provides (mcp__name__tool). Writes are saved to the mcp-manager row of the profile cordis.patch.yml. Servers registered by a plugin are read-only; inherited servers can be disabled or restored to their inherited entry but not deleted. Changing a connected server rebuilds it, so its tools are briefly unavailable until it reconnects.'],
-  mcpAdd: ['添加服务', 'Add server'],
-  mcpRefresh: ['刷新', 'Refresh'],
-  mcpRefreshing: ['刷新中…', 'Refreshing…'],
-  mcpSearch: ['搜索名称、命令或地址', 'Search by name, command, or URL'],
-  mcpNoMatch: ['没有匹配的 MCP 服务。', 'No matching MCP servers.'],
-  mcpClearSearch: ['清空', 'Clear'],
-  mcpExportJson: ['复制 JSON', 'Copy JSON'],
-  mcpCopied: ['已复制', 'Copied'],
-  mcpCopyFailed: ['复制失败，请手动选择文本后按 Ctrl+C。', 'Copy failed; select the text and press Ctrl+C.'],
-  mcpImported: ['已从 JSON 添加 {count} 个服务。', 'Added {count} server(s) from JSON.'],
-  mcpImportPartial: ['已保存 {count} 个服务；其余没有保存。', 'Saved {count} server(s); the rest were not saved.'],
-  mcpTabForm: ['表单', 'Form'],
-  mcpTabJson: ['JSON', 'JSON'],
-  mcpJsonHint: ['粘贴常见的 mcpServers 配置，可以一次添加多个服务；保存前会逐项检查。', 'Paste a common mcpServers document to add several servers at once; every entry is checked before saving.'],
-  mcpJsonEditHint: ['这个服务只接受一项配置。改完后切回「表单」检查，再保存。', 'Exactly one server entry is accepted here. Apply it to the form to review, then save.'],
-  mcpImportRun: ['导入并添加', 'Import and add'],
-  mcpImporting: ['导入中…', 'Importing…'],
-  mcpJsonApply: ['应用到表单', 'Apply to form'],
-  mcpImportReady: ['配置有效，可以添加 {count} 个服务。', 'Valid configuration: {count} server(s) can be added.'],
-  mcpImportJsonSyntax: ['JSON 格式有误：{detail}', 'Invalid JSON: {detail}'],
-  mcpImportShape: ['没有找到服务列表。请粘贴包含 mcpServers 的 JSON，或单个「名称: 配置」对象。', 'No server map found. Paste a document containing mcpServers, or a single name → entry object.'],
-  mcpImportNoEntries: ['服务列表是空的；请先添加至少一项。', 'The server map is empty; add at least one entry.'],
-  mcpImportEntryShape: ['这一项不是有效的服务配置对象。', 'This entry is not a server configuration object.'],
-  mcpImportUnsupportedTransport: ['不支持的传输方式「{transport}」；目前只支持 stdio 和 HTTP（streamable-http）。', 'Unsupported transport “{transport}”; only stdio and HTTP (streamable-http) are supported.'],
-  mcpImportArgsShape: ['args 必须是由字符串、数字或布尔值组成的数组，例如 ["-y", "包名"]。', 'args must be an array of strings, numbers, or booleans, for example ["-y", "package"].'],
-  mcpImportPairsShape: ['{field} 必须是“名称: 值”的 JSON 对象。', '{field} must be a JSON object of name: value pairs.'],
-  mcpImportPairValue: ['{field} 的值只能是字符串、数字或布尔值。', '{field} values may only be strings, numbers, or booleans.'],
-  mcpImportSingleOnly: ['编辑时只能放一个服务；添加多个服务请用「添加服务」的 JSON 标签页。', 'Editing accepts one server only; use Add server → JSON to import several.'],
-  mcpImportEmpty: ['先粘贴要导入的 JSON。', 'Paste the JSON to import first.'],
-  mcpLoading: ['正在读取 MCP 服务…', 'Loading MCP servers…'],
-  mcpEmpty: ['还没有 MCP 服务。添加一个 stdio 或 HTTP 服务器后，它的工具会以 mcp__名称__工具 的形式出现。', 'No MCP servers yet. Add a stdio or HTTP server and its tools appear as mcp__name__tool.'],
-  mcpUnavailableManager: ['当前 DSH 没有可用的 MCP 管理器（@deepseek-ai/dsh-mcp-manager），服务状态与测试/重启不可用。', 'This DSH build has no MCP manager (@deepseek-ai/dsh-mcp-manager); status, test, and restart are unavailable.'],
-  mcpUnavailableEditor: ['当前 DSH 不提供配置编辑器，MCP 设置只读。', 'This DSH build provides no configuration editor, so MCP settings are read-only.'],
-  mcpUnavailableEntry: ['没有找到 MCP 管理器的配置行（mcp-manager）。', 'No mcp-manager configuration row was found.'],
-  mcpSave: ['保存', 'Save'],
-  mcpSaving: ['保存中…', 'Saving…'],
-  mcpCancel: ['取消', 'Cancel'],
-  mcpEdit: ['编辑', 'Edit'],
-  mcpDelete: ['删除', 'Delete'],
-  mcpDeleteConfirm: ['确认删除', 'Confirm delete'],
-  mcpRestore: ['恢复继承', 'Restore inherited'],
-  mcpRestoreConfirm: ['确认恢复', 'Confirm restore'],
-  mcpProbe: ['测试连接', 'Test connection'],
-  mcpProbing: ['测试中…', 'Testing…'],
-  mcpRestart: ['重启', 'Restart'],
-  mcpRestarting: ['重启中…', 'Restarting…'],
-  mcpSaved: ['已保存；该服务会重建，工具在重新连接后可用。', 'Saved; the server is rebuilt and its tools return once it reconnects.'],
-  mcpRemoved: ['已删除。', 'Deleted.'],
-  mcpRestored: ['已恢复为继承配置。', 'Restored to the inherited configuration.'],
-  mcpSaveFailed: ['保存失败', 'Save failed'],
-  mcpDeleteFailed: ['删除失败', 'Delete failed'],
-  mcpProbeFailed: ['测试失败', 'Test failed'],
-  mcpRestartFailed: ['重启失败', 'Restart failed'],
-  mcpLoadFailed: ['读取 MCP 服务失败', 'Could not read the MCP servers'],
-  mcpBadgeUser: ['用户添加', 'Added here'],
-  mcpBadgeInherited: ['继承', 'Inherited'],
-  mcpBadgeOverridden: ['已覆盖', 'Overridden'],
-  mcpBadgeRegistered: ['插件注册', 'Plugin-registered'],
-  mcpBadgeRetained: ['清理未完成', 'Cleanup pending'],
-  mcpRegisteredHint: ['由插件注册，设置中不可编辑；可以测试连接或重启。', 'Registered by a plugin and not editable here; you can test or restart it.'],
-  mcpRetainedHint: ['该条目已被移除，但连接没有完全关闭；重启 DSH 后清理。', 'This entry was removed but its connection did not close; restart DSH to clean it up.'],
-  mcpTools: ['工具命名空间', 'Tool namespace'],
-  mcpStatusConnected: ['已连接 · {count} 个工具', 'Connected · {count} tools'],
-  mcpStatusConnecting: ['连接中…', 'Connecting…'],
-  mcpStatusReconnecting: ['重连中 · 第 {attempt}/{max} 次', 'Reconnecting · attempt {attempt}/{max}'],
-  mcpStatusWaiting: ['等待凭据', 'Waiting for credentials'],
-  mcpStatusDisabled: ['已停用', 'Disabled'],
-  mcpStatusFailed: ['失败 · {reason}', 'Failed · {reason}'],
-  mcpStatusClosed: ['已关闭', 'Closed'],
-  mcpStatusUnknown: ['未知（管理器未启用）', 'Unknown (manager unavailable)'],
-  mcpReasonGaveUp: ['重连次数用尽', 'reconnect budget exhausted'],
-  mcpReasonReconnectDisabled: ['连接丢失且未开启重连', 'connection lost with reconnect off'],
-  mcpReasonUnclosed: ['连接未完全关闭', 'connection did not close'],
-  mcpReasonLoad: ['加载失败', 'load failed'],
-  mcpReasonCleanup: ['清理未完成', 'cleanup incomplete'],
-  mcpReasonOther: ['未知原因', 'unknown reason'],
-  mcpLastError: ['最近错误：{message}', 'Last error: {message}'],
-  mcpNewTitle: ['添加 MCP 服务', 'Add an MCP server'],
-  mcpEditTitle: ['编辑 {name}', 'Edit {name}'],
-  mcpFieldName: ['名称', 'Name'],
-  mcpFieldNameHint: ['字母、数字、下划线和连字符，1–32 个字符；同时是工具命名空间 mcp__名称__工具 的一部分。', 'Letters, digits, underscores, and hyphens, 1–32 characters; also part of the tool namespace mcp__name__tool.'],
-  mcpFieldNameAuto: ['留空时自动使用「{name}」。', 'Leave blank to use “{name}”.'],
-  mcpFieldTransport: ['传输方式', 'Transport'],
-  mcpTransportStdio: ['stdio（本地进程）', 'stdio (local process)'],
-  mcpTransportHttp: ['HTTP（远程服务）', 'HTTP (remote service)'],
-  mcpFieldCommand: ['命令', 'Command'],
-  mcpFieldArgs: ['参数', 'Arguments'],
-  mcpFieldArgsHint: ['每行一个参数。', 'One argument per line.'],
-  mcpFieldEnv: ['环境变量', 'Environment'],
-  mcpFieldEnvHint: ['每行一个 KEY=VALUE。', 'One KEY=VALUE per line.'],
-  mcpFieldCwd: ['工作目录', 'Working directory'],
-  mcpFieldUrl: ['服务地址', 'Endpoint URL'],
-  mcpFieldHeaders: ['请求头', 'Headers'],
-  mcpFieldHeadersHint: ['每行一个 Header: value。', 'One Header: value per line.'],
-  mcpFieldEnabled: ['启用', 'Enabled'],
-  mcpFieldEnabledHint: ['关闭后保留条目，但不再连接，也不再提供工具。', 'Off keeps the entry but stops connecting and withdraws its tools.'],
-  mcpAdvanced: ['高级', 'Advanced'],
-  mcpFieldStartupTimeout: ['启动超时（毫秒）', 'Startup timeout (ms)'],
-  mcpFieldToolTimeout: ['工具调用超时（毫秒）', 'Tool call timeout (ms)'],
-  mcpFieldCloseTimeout: ['关闭超时（毫秒）', 'Close timeout (ms)'],
-  mcpFieldReconnect: ['断线重连', 'Reconnect'],
-  mcpFieldReconnectInitial: ['首次重连延迟（毫秒）', 'First retry delay (ms)'],
-  mcpFieldReconnectMax: ['最大重连延迟（毫秒）', 'Maximum retry delay (ms)'],
-  mcpFieldReconnectAttempts: ['最多重连次数', 'Maximum attempts'],
-  mcpExpressionHint: ['字段以 !!js 开头时保存为表达式（例如 !!js process.env.MCP_TOKEN），否则保存为字面值。', 'A value starting with !!js is saved as an expression (for example !!js process.env.MCP_TOKEN); anything else is a literal.'],
-  mcpSecretsHint: ['env 与 headers 的值会明文保存在 profile 配置里；优先使用 ${credential:参考名} 模板。', 'env and header values are stored in the profile in plain text; prefer ${credential:name} templates.'],
-  mcpProbeOk: ['连接成功 · {count} 个工具 · {ms} ms', 'Connected · {count} tools · {ms} ms'],
-  mcpProbeOkServer: ['连接成功 · {server} {version} · {count} 个工具 · {ms} ms', 'Connected · {server} {version} · {count} tools · {ms} ms'],
-  mcpProbeFail: ['测试失败（{stage}）· {message} · {ms} ms', 'Test failed ({stage}) · {message} · {ms} ms'],
-  mcpProbeStageConnect: ['连接', 'connect'],
-  mcpProbeStageList: ['列工具', 'list tools'],
-  mcpProbeTruncated: ['工具列表已截断', 'The tool list was truncated'],
-  mcpProbeCleanup: ['关闭未确认或清理失败：{message}', 'Closure unconfirmed or cleanup failed: {message}'],
-  mcpProbeUnconfirmed: ['关闭未确认', 'Closure was not confirmed'],
-  mcpSummary: ['{total} 个服务 · {connected} 已连接 · {disabled} 已停用', '{total} servers · {connected} connected · {disabled} disabled'],
-  mcpDocument: ['保存位置：{path}', 'Saved to: {path}'],
-  mcpErrorNameRequired: ['请输入名称', 'Enter a name'],
-  mcpErrorNamePattern: ['名称只能包含字母、数字、下划线和连字符（1–32 个字符）', 'Use letters, digits, underscores, and hyphens only (1–32 characters)'],
-  mcpErrorNameTaken: ['已有同名服务', 'A server with this name already exists'],
-  mcpErrorCommandRequired: ['stdio 服务需要命令', 'A stdio server needs a command'],
-  mcpErrorCommandLooksLikeUrl: ['这里要填本地启动命令，不是网址。请切换到 HTTP，并把网址填到「服务地址」。', 'This field starts a local process, not a URL. Switch to HTTP and paste the URL into Endpoint URL.'],
-  mcpUseHttp: ['改用 HTTP', 'Use HTTP instead'],
-  mcpErrorUrlRequired: ['HTTP 服务需要地址', 'An HTTP server needs a URL'],
-  mcpErrorUrlScheme: ['地址必须以 http:// 或 https:// 开头', 'The URL must start with http:// or https://'],
-  mcpErrorTimer: ['请输入 1–2147483647 之间的整数', 'Enter an integer from 1 to 2147483647'],
-  mcpErrorArgsInvalid: ['参数必须是文本行', 'Arguments must be text lines'],
-  mcpErrorPairs: ['有格式不正确的行，请按“每行一个”填写', 'Some lines are malformed; use one entry per line'],
-  mcpErrorFieldInvalid: ['请检查标红的字段', 'Check the highlighted fields'],
-  mcpDeleteTitle: ['删除服务「{name}」？', 'Delete the server “{name}”?'],
-  mcpDeleteMessage: ['删除后它会断开连接，工具不再可用。此操作无法撤销。', 'It disconnects and its tools stop being available. This cannot be undone.'],
-  mcpRestoreTitle: ['恢复「{name}」的继承配置？', 'Restore the inherited entry for “{name}”?'],
-  mcpRestoreMessage: ['你在本机对它的修改会被丢弃，恢复为继承来的配置。', 'Your local changes to it are discarded and the inherited entry comes back.'],
-  mcpCloseDialog: ['关闭弹窗', 'Close dialog'],
-  mcpCloseToast: ['关闭提示', 'Dismiss notification'],
-})
+export { mcpSettingsZh, mcpSettingsEn } from '../locale/toolbox.js'
 
 // ---------------------------------------------------------------------------
 // Draft <-> editor text
@@ -330,9 +192,15 @@ function statusText(t, status) {
 function serverMeta(view) {
   const draft = view.draft
   if (!draft) return ''
-  if (normalizeTransport(draft.transport) !== 'stdio') return textOf(draft.url)
-  const args = Array.isArray(draft.args) ? draft.args.map(textOf).join(' ') : ''
-  return `${textOf(draft.command)}${args === '' ? '' : ` ${args}`}`.trim()
+  // Arguments, URL paths, queries and userinfo can all contain credentials.
+  if (normalizeTransport(draft.transport) === 'stdio') {
+    if (typeof draft.command !== 'string' || /\s|[:=]\/\//.test(draft.command)) return ''
+    return draft.command.split(/[\\/]/).pop()
+  }
+  try {
+    const url = new URL(draft.url)
+    return /^https?:$/.test(url.protocol) ? url.origin : ''
+  } catch { return '' }
 }
 
 function badgeKeys(view) {
@@ -360,11 +228,16 @@ function failureMessage(response) {
 }
 
 // The Gateway counts business arguments separately from the optional signal.
-async function callRemote(method, ...args) {
-  const response = await method(...args, undefined)
-  const value = remoteValueOf(response)
-  if (value === undefined) throw new Error(failureMessage(response) ?? 'remote call failed')
-  return value
+async function callRemote(method, request, signal) {
+  try {
+    const response = await (request === undefined ? method(signal) : method(request, signal))
+    const value = remoteValueOf(response)
+    if (value === undefined) throw new Error(failureMessage(response) ?? 'remote call failed')
+    return value
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw new Error(safeDiagnostic(error?.message, request?.draft) ?? 'MCP operation failed')
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,8 +255,8 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
   const [editorRequest, setEditorRequest] = useState(null)
   const [busy, setBusy] = useState(() => new Map())
   const actions = useRef(busy)
-  const [probes, setProbes] = useState({})
-  const pendingProbes = useRef(new Set())
+  const [history, setHistory] = useState(() => new Map())
+  const [stale, setStale] = useState(false)
   const [confirm, setConfirm] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const [query, setQuery] = useState('')
@@ -395,42 +268,57 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
   tRef.current = t
   // Each tab visit owns its reads. A slower overview supplies fallback statuses
   // only for servers absent from a newer poll.
-  const reads = useMemo(() => ({ overview: 0, status: 0, received: 0 }), [active, remote])
+  const reads = useMemo(() => ({ received: 0, probes: new Map() }), [active, remote])
   const loadStatuses = useCallback(async (poll = false) => {
-    if (!reads.active || (poll && reads.pending) || globalThis.document?.visibilityState === 'hidden') return
-    const request = ++reads.status
-    reads.pending = true
+    if (!reads.active || (poll && reads.status) || globalThis.document?.visibilityState === 'hidden') return
+    reads.status?.abort()
+    const request = new AbortController()
+    reads.status = request
     try {
-      const value = await callRemote(remote.mcpStatuses)
-      if (request !== reads.status || !hasNamedRows(value?.servers)) return
+      const value = await callRemote(remote.mcpStatuses, undefined, request.signal)
+      if (request.signal.aborted) return
+      if (!hasNamedRows(value?.servers) || value.servers.some(row => !row.status?.state)) {
+        setStale(true)
+        return
+      }
       const next = Object.create(null)
       for (const entry of value.servers) next[entry.name] = entry.status
-      reads.received = request
-      setStatuses(current => configEqual(current, next) ? current : next)
-    } catch { /* Keep the last status until a successful refresh. */ }
-    finally { if (request === reads.status) reads.pending = false }
+      reads.received++
+      setStale(false)
+      setStatuses(current => {
+        // A server disappearing from a later poll must not revive an old
+        // connected snapshot. A fresh overview can account for it again.
+        if (poll) {
+          for (const name of Object.keys(current)) next[name] ??= { state: 'unknown' }
+        }
+        return configEqual(current, next) ? current : next
+      })
+    } catch {
+      if (!request.signal.aborted) setStale(true)
+    } finally { if (request === reads.status) reads.status = undefined }
   }, [remote, reads])
 
   const refreshAll = useCallback(async () => {
     if (!reads.active) return
-    const request = ++reads.overview
+    reads.overview?.abort()
+    const request = new AbortController()
+    reads.overview = request
     const previous = reads.received
     setRefreshing(true)
-    const overview = callRemote(remote.mcpOverview)
-    const status = loadStatuses()
+    const overview = callRemote(remote.mcpOverview, undefined, request.signal)
+    void loadStatuses()
     try {
       const value = await overview
-      if (request !== reads.overview) return
+      if (request.signal.aborted) return
       if (!hasNamedRows(value?.servers)) throw new Error(tRef.current('mcpLoadFailed'))
       if (reads.received === previous) setStatuses(Object.create(null))
       setOverview(value)
       setLoadError(undefined)
       onOverview?.(value)
     } catch (error) {
-      if (request === reads.overview) setLoadError(error?.message || tRef.current('mcpLoadFailed'))
+      if (!request.signal.aborted) setLoadError(error?.message || tRef.current('mcpLoadFailed'))
     } finally {
-      await status
-      if (request === reads.overview) setRefreshing(false)
+      if (!request.signal.aborted) setRefreshing(false)
     }
   }, [remote, reads, loadStatuses, onOverview])
 
@@ -441,9 +329,11 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
     const timer = setInterval(() => { void loadStatuses(true) }, POLL_MS)
     return () => {
       reads.active = false
-      reads.overview++
-      reads.status++
       clearInterval(timer)
+      reads.overview?.abort()
+      reads.status?.abort()
+      for (const controller of reads.probes.values()) controller.abort()
+      reads.probes.clear()
     }
   }, [refreshAll, loadStatuses, reads, active])
 
@@ -463,55 +353,99 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       if (action === 'restart') await loadStatuses()
       else await refreshAll()
     } catch (error) {
-      push('error', error?.message || tRef.current(errorKey))
+      if (reads.active) push('error', error?.message || tRef.current(errorKey))
     } finally {
       markBusy(name)
     }
   }
 
+  const servers = overview?.servers ?? EMPTY_SERVERS
+  // When older Hosts cannot distinguish the first write, ask conservatively
+  // but do not send unknown keys to their strict Gateway.
+  const needsConfirmation = overview?.requiresInheritanceConfirmation
+    ?? servers.some(server => server.origin === 'inherited')
+  const confirmation = overview?.requiresInheritanceConfirmation === true ? { confirmInheritance: true } : {}
   const toggle = ({ name, draft }, enabled) => runAction(name, 'toggle', 'mcpSaveFailed', async () => {
-    await callRemote(remote.mcpSaveServer, { name, originalName: name, draft: { ...draft, enabled } })
-    push('ok', tRef.current('mcpSaved'))
+    await callRemote(remote.mcpSaveServer, { name, originalName: name, draft: { ...draft, enabled }, ...confirmation })
+    setConfirm(null)
+    if (reads.active) push('ok', tRef.current('mcpSaved'))
   })
 
   const remove = ({ name }, restore) => runAction(name, 'remove', 'mcpDeleteFailed', async () => {
-    await callRemote(remote.mcpRemoveServer, restore ? { name, restore: true } : { name })
+    await callRemote(remote.mcpRemoveServer, { name, ...(restore ? { restore: true } : {}), ...confirmation })
     setConfirm(null)
-    push('ok', tRef.current(restore ? 'mcpRestored' : 'mcpRemoved'))
+    if (reads.active) push('ok', tRef.current(restore ? 'mcpRestored' : 'mcpRemoved'))
   })
 
   const restart = ({ name }) => runAction(name, 'restart', 'mcpRestartFailed',
     () => callRemote(remote.mcpRestartServer, { name }))
 
-  // A successful test is one line of news, so it becomes a toast; a failure has
-  // to be read next to the server it belongs to and stays on the card.
-  const probe = async view => {
-    if (pendingProbes.current.has(view.name) || probes[view.name]?.pending === true) return
-    pendingProbes.current.add(view.name)
-    setProbes(current => ({ ...current, [view.name]: { pending: true } }))
-    try {
-      const result = await callRemote(remote.mcpProbeServer, { name: view.name })
-      if (result?.ok === true) {
-        setProbes(current => {
-          const next = { ...current }
-          delete next[view.name]
-          return next
-        })
-        push('ok', probeSuccessText(tRef.current, result))
-        return
+  // Preserve the last observed error across recovery. Repeated copies of an old
+  // runtime error must not replace a newer manual test failure.
+  useEffect(() => {
+    const names = new Set(servers.map(server => server.name))
+    for (const [name, controller] of reads.probes) {
+      if (names.has(name)) continue
+      controller.abort()
+      reads.probes.delete(name)
+    }
+    setHistory(current => {
+      const next = new Map(current)
+      let changed = false
+      for (const name of current.keys()) {
+        if (!names.has(name)) { next.delete(name); changed = true }
       }
-      setProbes(current => ({ ...current, [view.name]: result }))
+      for (const { name, draft, status } of servers) {
+        const runtime = statuses[name] ?? status
+        const error = safeDiagnostic(runtime?.lastError, draft)
+          ?? (runtime?.state === 'failed' ? tRef.current(reasonKey(runtime.reason)) : undefined)
+        const record = current.get(name)
+        if (error !== record?.runtimeError) {
+          next.set(name, { ...record, runtimeError: error, lastError: error || record?.lastError })
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [servers, statuses, reads])
+
+  function updateTest(name, patch) {
+    setHistory(current => new Map(current).set(name, { ...current.get(name), ...patch }))
+  }
+  const cancelProbe = name => {
+    reads.probes.get(name)?.abort()
+    reads.probes.delete(name)
+    updateTest(name, { pending: false })
+  }
+  const probe = async ({ name, draft }) => {
+    if (!reads.active || reads.probes.has(name) || actions.current.has(name)) return
+    const controller = new AbortController()
+    reads.probes.set(name, controller)
+    updateTest(name, { pending: true })
+    try {
+      const result = await callRemote(remote.mcpProbeServer, { name }, controller.signal)
+      if (controller.signal.aborted) return
+      const durationMs = Number.isFinite(result?.durationMs) && result.durationMs >= 0 ? result.durationMs : undefined
+      const cleanupError = safeDiagnostic(result?.cleanupError, draft)
+      const sample = { tested: true, durationMs, pending: false }
+      if (result?.ok === true) {
+        if (cleanupError || result.closeConfirmed === false) sample.lastError = cleanupError ?? tRef.current('mcpProbeUnconfirmed')
+        push('ok', probeSuccessText(tRef.current, { ...result, durationMs, cleanupError }))
+      } else {
+        const message = safeDiagnostic(result?.message, draft) ?? tRef.current('mcpProbeFailed')
+        sample.lastError = { stage: result?.stage, message, durationMs }
+      }
+      updateTest(name, sample)
     } catch (error) {
-      setProbes(current => ({
-        ...current,
-        [view.name]: { ok: false, message: error instanceof Error && error.message !== '' ? error.message : tRef.current('mcpProbeFailed') },
-      }))
+      if (!controller.signal.aborted) updateTest(name, {
+        tested: true, pending: false, durationMs: undefined,
+        lastError: safeDiagnostic(error?.message, draft) ?? tRef.current('mcpProbeFailed'),
+      })
     } finally {
-      pendingProbes.current.delete(view.name)
+      if (reads.probes.get(name) === controller) reads.probes.delete(name)
     }
   }
 
-  const servers = overview?.servers ?? []
   const existingNames = useMemo(() => servers.map(server => server.name), [servers])
   const exported = useMemo(() => servers.some(server => server.draft !== undefined)
     ? serverJsonText(servers) : undefined, [servers])
@@ -521,8 +455,6 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
     return servers.filter(server => [
       server.name,
       serverMeta(server),
-      server.draft?.url,
-      typeof server.draft?.command === 'string' ? server.draft.command : '',
     ].some(value => typeof value === 'string' && value.toLowerCase().includes(needle)))
   }, [query, servers])
   const counts = useMemo(() => {
@@ -538,13 +470,15 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
     ? 'mcpUnavailableEditor'
     : overview?.unavailableReason === 'entry-missing'
       ? 'mcpUnavailableEntry'
-      : overview?.unavailableReason === 'manager-missing'
+      : overview?.unavailableReason === 'manager-missing' || overview?.available === false
         ? 'mcpUnavailableManager'
         : undefined
 
   const summary = servers.length === 0 ? undefined : t('mcpSummary', counts)
-  const confirmView = confirm === null ? undefined : servers.find(server => server.name === confirm)
-  const confirmRestore = confirmView?.source === 'configured' && confirmView.origin === 'inherited'
+  const confirmView = confirm === null ? undefined : servers.find(server => server.name === confirm.name)
+  const confirmToggle = confirm?.enabled !== undefined
+  const confirmRestore = confirmView?.origin === 'inherited'
+  const confirmMessage = confirmToggle ? '' : t(confirmRestore ? 'mcpRestoreMessage' : 'mcpDeleteMessage')
 
   return h('div', { className: embedded ? 'dsh-mcp-page dsh-mcp-page-embedded' : 'dsh-mcp-page' },
     // The hub already injects the shared settings, dialog, and toast styles for
@@ -561,6 +495,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       h('p', null, t('mcpDescription'))),
     embedded ? h('p', { className: 'dsh-mr-page-sub dsh-mcp-embedded-summary' }, summary ?? t('mcpSubtitle')) : null,
     loadError === undefined ? null : h(Notice, { kind: 'error' }, loadError),
+    stale ? h(Notice, { kind: 'warn' }, t('mcpPollFailed')) : null,
     unavailableKey === undefined ? null : h(Notice, { kind: 'warn' }, t(unavailableKey)),
     h('div', { className: 'dsh-mcp-toolbar' },
       servers.length === 0 ? null : h('input', {
@@ -571,25 +506,23 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
         'aria-label': t('mcpSearch'),
         onChange: event => setQuery(event.target.value),
       }),
-      iconButton('add', t('mcpAdd'), {
+      action('add', t('mcpAdd'), {
         onClick: () => { setEditorRequest({ mode: 'add' }) },
-        disabled: !writable,
-        className: 'dsh-mr-btn dsh-mr-btn-primary',
+        disabled: !writable, primary: true,
       }),
-      iconButton(refreshing ? 'busy' : 'refresh', refreshing ? t('mcpRefreshing') : t('mcpRefresh'), {
-        disabled: refreshing,
-        onClick: () => { void refreshAll() },
+      action('refresh', refreshing ? t('mcpRefreshing') : t('mcpRefresh'), {
+        busy: refreshing, onClick: () => { void refreshAll() },
       }),
-      exported !== undefined
-        ? h(CopyButton, {
-          text: exported,
-          label: t('mcpExportJson'),
-          copiedLabel: t('mcpCopied'),
-          className: 'dsh-mr-btn',
-          onError: () => { push('error', t('mcpCopyFailed')) },
-        })
-        : null,
+      h(ProfileActions, {
+        t, writable, servers, busy, exported,
+        onError: () => { push('error', t('mcpCopyFailed')) },
+        onImport: () => setEditorRequest({ mode: 'add', json: true }),
+        onRestore: name => setConfirm({ name }),
+      }),
       overview?.documentPath === undefined ? null : h('span', { className: 'dsh-mcp-document', title: overview.documentPath }, t('mcpDocument', { path: overview.documentPath }))),
+    servers.length === 0 ? null : h('div', { className: 'dsh-mcp-health-head' },
+      h('h3', null, t('mcpHealth')),
+      overview.available && !stale ? h('span', null, t('mcpLive')) : null),
     overview === undefined
       ? (loadError === undefined
         ? h(React.Fragment, null,
@@ -601,29 +534,36 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       : servers.length === 0
         ? h('div', { className: 'dsh-mcp-empty' },
           h('p', null, t('mcpEmpty')),
-          writable ? iconButton('add', t('mcpAdd'), { onClick: () => setEditorRequest({ mode: 'add' }) }) : null)
+          writable ? action('add', t('mcpAdd'), { onClick: () => setEditorRequest({ mode: 'add' }) }) : null)
         : visibleServers.length === 0
           ? h('div', { className: 'dsh-mcp-empty' },
             h('p', null, t('mcpNoMatch')),
-            iconButton('clear', t('mcpClearSearch'), { onClick: () => { setQuery(''); searchRef.current?.focus() } }))
-          : h('ul', { className: 'dsh-mcp-list' }, visibleServers.map(server => h(ServerCard, {
+            action('clear', t('mcpClearSearch'), { onClick: () => { setQuery(''); searchRef.current?.focus() } }))
+          : h('ul', { className: 'dsh-mcp-list', 'aria-label': t('mcpHealth') }, visibleServers.map(server => h(ServerCard, {
             key: server.name,
             t,
             view: server,
             status: statuses[server.name] ?? server.status,
             busy: busy.get(server.name),
-            probe: Object.hasOwn(probes, server.name) ? probes[server.name] : undefined,
+            history: history.get(server.name),
+            testing: history.get(server.name)?.pending === true && reads.probes.has(server.name),
+            available: overview.available === true,
             writable,
-            onToggle: next => { void toggle(server, next) },
+            onToggle: enabled => {
+              if (needsConfirmation) setConfirm({ name: server.name, enabled })
+              else void toggle(server, enabled)
+            },
+            onCancelProbe: () => cancelProbe(server.name),
             onProbe: () => { void probe(server) },
             onRestart: () => { void restart(server) },
             onEdit: () => { setEditorRequest({ mode: 'edit', view: server }) },
-            onRemove: () => { setConfirm(server.name) },
+            onRemove: () => { setConfirm({ name: server.name }) },
           }))),
     editorRequest === null ? null : h(ConnectorEditor, {
       key: `${editorRequest.mode}:${editorRequest.view?.name ?? 'new'}`,
       t,
       request: editorRequest,
+      needsConfirmation, confirmation,
       remote,
       existingNames,
       refreshAll,
@@ -631,15 +571,18 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
       onClose: () => { setEditorRequest(null) },
     }),
     confirmView === undefined ? null : h(ConfirmDialog, {
-      title: t(confirmRestore ? 'mcpRestoreTitle' : 'mcpDeleteTitle', { name: confirmView.name }),
+      title: t(confirmToggle ? 'mcpToggleTitle' : confirmRestore ? 'mcpRestoreTitle' : 'mcpDeleteTitle', { name: confirmView.name }),
       titleId: 'dsh-mcp-confirm-title',
-      message: t(confirmRestore ? 'mcpRestoreMessage' : 'mcpDeleteMessage'),
-      confirmLabel: t(confirmRestore ? 'mcpRestoreConfirm' : 'mcpDeleteConfirm'),
+      message: [confirmMessage, needsConfirmation ? t('mcpInheritanceWarning') : ''].filter(Boolean).join(' '),
+      confirmLabel: t(confirmToggle ? 'mcpConfirmToggle' : confirmRestore ? 'mcpRestoreConfirm' : 'mcpDeleteConfirm'),
       cancelLabel: t('mcpCancel'),
       closeLabel: t('mcpCloseDialog'),
-      busy: busy.get(confirmView.name) === 'remove',
+      busy: busy.has(confirmView.name),
       onCancel: () => { setConfirm(null) },
-      onConfirm: () => { void remove(confirmView, confirmRestore) },
+      onConfirm: () => {
+        if (confirmToggle) void toggle(confirmView, confirm.enabled)
+        else void remove(confirmView, confirmRestore)
+      },
     }),
     shared === undefined ? h(ToastViewport, { toasts, onDismiss: dismiss, closeLabel: t('mcpCloseToast') }) : null)
 }
@@ -649,7 +592,7 @@ function ConnectorSettings({ remote, t, embedded = false, active = true, toasts:
  * list. Its request is replaced only when the user opens a different editor,
  * and a Host swap remounts the whole page above it.
  */
-function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, onClose }) {
+function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, onClose, needsConfirmation, confirmation }) {
   const [editor, setEditor] = useState(() => request.mode === 'add'
     ? formOfDraft() : editorOf(request.view))
   const [importing, setImporting] = useState(false)
@@ -658,13 +601,16 @@ function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, 
   const tRef = useRef(t)
   const closeRef = useRef(onClose)
   const refreshRef = useRef(refreshAll)
-  useEffect(() => () => { active.current = false }, [])
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
   tRef.current = t
   closeRef.current = onClose
   refreshRef.current = refreshAll
 
   const save = async payload => {
-    await callRemote(remote.mcpSaveServer, payload)
+    await callRemote(remote.mcpSaveServer, { ...payload, ...confirmation })
     if (!active.current) return
     closeRef.current()
     push('ok', tRef.current('mcpSaved'))
@@ -684,7 +630,7 @@ function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, 
     try {
       for (const entry of parsed.servers) {
         if (!active.current) return { ok: true, cancelled: true }
-        await callRemote(remote.mcpSaveServer, { name: entry.name, draft: entry.draft })
+        await callRemote(remote.mcpSaveServer, { name: entry.name, draft: entry.draft, ...confirmation })
         saved += 1
       }
       if (!active.current) return { ok: true, cancelled: true }
@@ -716,6 +662,8 @@ function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, 
     existingNames,
     saving: editor.saving === true || importing,
     onClose,
+    needsConfirmation,
+    initialMode: request.json ? 'json' : 'form',
     onFormChange: setEditor,
     onSave: save,
     onImport: importJson,
@@ -723,15 +671,18 @@ function ConnectorEditor({ t, request, remote, existingNames, refreshAll, push, 
 }
 
 function ServerCard({
-  t, view, status, busy, probe, writable,
-  onToggle, onProbe, onRestart, onEdit, onRemove,
+  t, view, status, busy, history, testing, writable, available,
+  onToggle, onProbe, onCancelProbe, onRestart, onEdit, onRemove,
 }) {
   const working = busy !== undefined
   const canEdit = writable && view.source === 'configured'
   const meta = serverMeta(view)
   const isInherited = view.source === 'configured' && view.origin === 'inherited'
-  const removeKey = isInherited ? 'mcpRestore' : 'mcpDelete'
-  const detail = status?.lastError
+  const count = toolCallCount(status?.toolCallCount)
+  const detail = history?.lastError ?? safeDiagnostic(status?.lastError, view.draft)
+  const latency = !history?.tested ? t('mcpNoTest')
+    : history.durationMs === undefined ? t('mcpNotReported') : formatDuration(history.durationMs) + ' ms'
+  const message = typeof detail === 'object' ? probeFailureText(t, detail) : detail
   return h('li', { className: `dsh-mcp-card dsh-ct-card dsh-mcp-card-${status?.state ?? 'unknown'}` },
     h('div', { className: 'dsh-mcp-card-head' },
       h('div', { className: 'dsh-mcp-card-title' },
@@ -753,39 +704,41 @@ function ServerCard({
     h('p', { className: 'dsh-mcp-status', role: 'status' },
       h('span', { className: 'dsh-mcp-dot', 'aria-hidden': true }),
       statusText(t, status)),
+    h('dl', { className: 'dsh-mcp-health', 'aria-label': t('mcpHealth') },
+      h('div', null, h('dt', null, t('mcpLatency')), h('dd', null, latency)),
+      h('div', null, h('dt', null, t('mcpUsage')), h('dd', null, count ?? t('mcpNotReported')))),
+    h('p', { className: message ? 'dsh-mcp-error-detail' : 'dsh-mcp-meta' }, t('mcpLastError', { message: message ?? t('mcpNoError') })),
     meta === '' ? null : h('p', { className: 'dsh-mcp-meta' }, meta),
     h('p', { className: 'dsh-mcp-meta' }, `${t('mcpTools')} · ${view.toolNamespace}*`),
-    detail === undefined ? null : h('p', { className: 'dsh-mcp-error-detail' }, t('mcpLastError', { message: detail })),
     view.source === 'registered' ? h('p', { className: 'dsh-mcp-hint' }, t('mcpRegisteredHint')) : null,
     view.source === 'retained' ? h('p', { className: 'dsh-mcp-hint' }, t('mcpRetainedHint')) : null,
-    probe === undefined ? null : h(ProbeResult, { t, result: probe }),
     h('div', { className: 'dsh-mcp-actions' },
-      iconButton(probe?.pending === true ? 'busy' : 'probe', probe?.pending === true ? t('mcpProbing') : t('mcpProbe'), {
-        disabled: working || probe?.pending === true,
-        onClick: onProbe,
+      action('probe', t(testing ? 'mcpProbing' : 'mcpProbe'), {
+        disabled: working || !available, busy: testing, onClick: onProbe,
       }),
-      iconButton(busy === 'restart' ? 'busy' : 'restart', busy === 'restart' ? t('mcpRestarting') : t('mcpRestart'), {
-        disabled: working,
-        onClick: onRestart,
+      testing ? action('clear', t('mcpCancelProbe'), { onClick: onCancelProbe }) : null,
+      action('restart', t(busy === 'restart' ? 'mcpRestarting' : 'mcpRestart'), {
+        disabled: working || !available || testing, busy: busy === 'restart', onClick: onRestart,
       }),
-      canEdit
-        ? iconButton('edit', t('mcpEdit'), { disabled: working, onClick: onEdit })
-        : null,
-      canEdit
-        ? iconButton(isInherited ? 'reset' : 'remove', t(removeKey), { disabled: working, onClick: onRemove })
-        : null))
+      canEdit ? action('edit', t('mcpEdit'), { disabled: working, onClick: onEdit }) : null,
+      canEdit && !isInherited
+        ? action('remove', t('mcpDelete'), { disabled: working, busy: busy === 'remove', onClick: onRemove }) : null))
+}
+
+function formatDuration(ms) {
+  return ms > 0 && ms < 0.1 ? '<0.1' : String(Math.round(ms * 10) / 10)
 }
 
 /** The one-line outcome of a successful connection test, with its caveats. */
 function probeSuccessText(t, result) {
   const summary = result.serverInfo?.name !== undefined
     ? t('mcpProbeOkServer', {
-      server: result.serverInfo.name,
-      version: result.serverInfo.version,
+      server: safeDiagnostic(result.serverInfo.name) ?? '',
+      version: safeDiagnostic(result.serverInfo.version) ?? '',
       count: result.toolNames?.length ?? 0,
-      ms: result.durationMs ?? 0,
+      ms: result.durationMs === undefined ? '—' : formatDuration(result.durationMs),
     })
-    : t('mcpProbeOk', { count: result.toolNames?.length ?? 0, ms: result.durationMs ?? 0 })
+    : t('mcpProbeOk', { count: result.toolNames?.length ?? 0, ms: result.durationMs === undefined ? '—' : formatDuration(result.durationMs) })
   const caveats = []
   if (result.truncated === true) caveats.push(t('mcpProbeTruncated'))
   if (result.closeConfirmed === false) caveats.push(t('mcpProbeUnconfirmed'))
@@ -793,15 +746,12 @@ function probeSuccessText(t, result) {
   return caveats.length === 0 ? summary : `${summary} · ${caveats.join(' · ')}`
 }
 
-/** A failed connection test, kept on the card it belongs to. */
-function ProbeResult({ t, result }) {
-  if (result?.pending === true || result?.ok === true) return null
-  return h('div', { className: 'dsh-mcp-probe dsh-mcp-probe-error' },
-    h('p', null, t('mcpProbeFail', {
-      stage: result?.stage === 'list' ? t('mcpProbeStageList') : t('mcpProbeStageConnect'),
-      message: result?.message ?? t('mcpProbeFailed'),
-      ms: result?.durationMs ?? 0,
-    })))
+function probeFailureText(t, result) {
+  if (result.durationMs === undefined) return result.message
+  return t('mcpProbeFail', {
+    stage: t(result.stage === 'list' ? 'mcpProbeStageList' : 'mcpProbeStageConnect'),
+    message: result.message, ms: formatDuration(result.durationMs),
+  })
 }
 
 function Field({ id, label, hint, error, children }) {
@@ -847,8 +797,10 @@ function ImportIssues({ t, failure }) {
  * one and first maps it back into the form, so a rename still goes through the
  * same validated save. Switching tabs never writes anything.
  */
-function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange, onSave, onImport }) {
-  const [mode, setMode] = useState('form')
+function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange, onSave, onImport, initialMode, needsConfirmation }) {
+  const [mode, setMode] = useState(initialMode)
+  const [confirmed, setConfirmed] = useState(false)
+  const blocked = needsConfirmation && !confirmed
   const [jsonText, setJsonText] = useState('')
   const [failure, setFailure] = useState(undefined)
   const analysis = useMemo(() => (mode === 'json'
@@ -895,6 +847,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
   }
 
   const importAll = async () => {
+    if (blocked) return
     if (jsonText.trim() === '') {
       setFailure({ issues: [{ code: 'mcpImportEmpty' }] })
       return
@@ -911,7 +864,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
     }, t('mcpCancel')),
     mode === 'form'
       ? h('button', {
-        type: 'submit', form: 'dsh-mcp-editor-form', className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: saving,
+        type: 'submit', form: 'dsh-mcp-editor-form', className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: saving || blocked,
       }, saving ? t('mcpSaving') : t('mcpSave'))
       : editor.mode === 'edit'
         ? h('button', {
@@ -919,7 +872,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
           onClick: () => { switchMode('form') },
         }, t('mcpJsonApply'))
         : h('button', {
-          type: 'button', className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: saving,
+          type: 'button', className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: saving || blocked,
           onClick: () => { void importAll() },
         }, saving ? t('mcpImporting') : t('mcpImportRun')))
 
@@ -950,10 +903,17 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
       ],
     })),
   issueView,
+  needsConfirmation ? h(Notice, { kind: 'warn' },
+    h('p', { id: 'dsh-mcp-inheritance-warning' }, t('mcpInheritanceWarning')),
+    h('label', { className: 'dsh-mcp-consent' },
+      h('input', { type: 'checkbox', id: 'dsh-mcp-confirm-inheritance', 'aria-describedby': 'dsh-mcp-inheritance-warning',
+        checked: confirmed, disabled: saving, onChange: event => setConfirmed(event.target.checked) }),
+      t('mcpConfirmInheritance'))) : null,
   mode === 'form'
     ? h(ServerEditor, {
       t,
       form: editor,
+      blocked,
       existingNames,
       onChange: onFormChange,
       onSave,
@@ -961,7 +921,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
     : h('div', { className: 'dsh-mcp-json' },
       h('p', { className: 'dsh-mcp-hint' }, t(editor.mode === 'edit' ? 'mcpJsonEditHint' : 'mcpJsonHint')),
       h('p', { className: 'dsh-mcp-hint' }, t('mcpSecretsHint')),
-      h('textarea', {
+      h(SecretField, { t, label: t('mcpTabJson'), multiline: true, input: {
         id: 'dsh-mcp-json-text',
         className: 'dsh-mcp-textarea dsh-mcp-json-text',
         value: jsonText,
@@ -972,7 +932,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
         placeholder: JSON_EXAMPLE,
         'aria-label': t('mcpTabJson'),
         onChange: event => { setJsonText(event.target.value); setFailure(undefined) },
-      }),
+      } }),
       analysis?.error === undefined && cleanCount > 0 && failure === undefined
         ? h('p', { className: 'dsh-mcp-hint', role: 'status' }, t('mcpImportReady', { count: cleanCount }))
         : null))
@@ -982,7 +942,7 @@ function ServerDialog({ t, editor, existingNames, saving, onClose, onFormChange,
  * The add/edit form. The dialog around it owns the title, the close button,
  * and the Cancel/Save footer; the save button submits this form by id.
  */
-function ServerEditor({ t, form, existingNames, onChange, onSave }) {
+function ServerEditor({ t, form, existingNames, onChange, onSave, blocked }) {
   const submitLock = useRef(false)
   const update = (key, value) => onChange({ ...form, [key]: value, hostError: undefined })
   const errors = {}
@@ -1017,7 +977,7 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   const disabled = form.saving === true
   const submit = async event => {
     event.preventDefault()
-    if (submitLock.current || form.saving === true) return
+    if (blocked || submitLock.current || form.saving === true) return
     if (Object.keys(errors).length > 0) {
       // Keep a suggested name visible even when another field still needs work.
       onChange({ ...form, name, hostError: t('mcpErrorFieldInvalid') })
@@ -1041,20 +1001,23 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
   const field = (key, labelKey, hint, options = {}) => {
     const multiline = options.rows !== undefined
     const name = multiline ? key + 'Text' : key
+    const input = {
+      id: id(key),
+      className: multiline ? 'dsh-mcp-textarea' : 'dsh-mcp-input',
+      type: multiline ? undefined : 'text',
+      value: form[name],
+      disabled,
+      spellCheck: false,
+      autoComplete: 'off',
+      'aria-invalid': errors[key] === undefined ? undefined : true,
+      'aria-describedby': describedBy(key, hint !== undefined),
+      onChange: event => update(name, event.target.value),
+      ...options,
+    }
+    const sensitive = multiline || key === 'url'
     return h(Field, { key, id: id(key), label: t(labelKey), hint, error: errorText(key) },
-      h(multiline ? 'textarea' : 'input', {
-        id: id(key),
-        className: multiline ? 'dsh-mcp-textarea' : 'dsh-mcp-input',
-        type: multiline ? undefined : 'text',
-        value: form[name],
-        disabled,
-        spellCheck: false,
-        autoComplete: 'off',
-        'aria-invalid': errors[key] === undefined ? undefined : true,
-        'aria-describedby': describedBy(key, hint !== undefined),
-        onChange: event => update(name, event.target.value),
-        ...options,
-      }))
+      sensitive ? h(SecretField, { t, label: t(labelKey), multiline, input })
+        : h('input', input))
   }
   const numberInput = (key, labelKey) => field(key, labelKey, undefined, {
     className: 'dsh-mcp-input dsh-mcp-input-number', type: 'number', inputMode: 'numeric',
@@ -1133,59 +1096,85 @@ function ServerEditor({ t, form, existingNames, onChange, onSave }) {
 }
 
 export const MCP_STYLES = `
-.dsh-mcp-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:760px;height:100%;min-height:0;box-sizing:border-box;color:var(--dsw-alias-label-primary);container-type:inline-size}
+.dsh-mcp-page{display:flex;flex-direction:column;gap:12px;width:100%;max-width:760px;height:100%;min-height:0;box-sizing:border-box;color:var(--dsw-alias-label-primary,CanvasText);container-type:inline-size}
 .dsh-mcp-page-embedded{max-width:none;height:auto;min-height:unset}
 .dsh-mcp-page-embedded .dsh-mcp-list{flex:none;overflow:visible}
 .dsh-mcp-embedded-summary{margin:0;flex:none}
 .dsh-mcp-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
 .dsh-mcp-search{flex:1 1 150px}
 .dsh-mcp-view-switch{flex:none}
-.dsh-mcp-url-hint{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 35%,var(--dsw-alias-border-l2));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 8%,transparent);color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 78%,var(--dsw-alias-label-primary,#111827));font-size:12px;line-height:18px}
+.dsh-mcp-url-hint{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 35%,var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent)));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 8%,transparent);color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#d97706) 78%,var(--dsw-alias-label-primary,#111827));font-size:12px;line-height:18px}
 .dsh-mcp-url-hint p{margin:0}
 .dsh-mcp-json{display:flex;flex-direction:column;gap:4px}
 .dsh-mcp-textarea.dsh-mcp-json-text{min-height:320px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:18px}
 .dsh-mcp-import-issues{display:flex;flex-direction:column;gap:2px}
 .dsh-mcp-import-issues p{margin:0;overflow-wrap:anywhere}
-.dsh-mcp-document{min-width:0;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dsh-mcp-document{min-width:0;margin-inline-start:auto;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dsh-mcp-list{display:grid;align-content:start;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0;padding:0;list-style:none;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.dsh-mcp-empty{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;flex:none}
+.dsh-mcp-empty{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border:1px dashed var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px;color:var(--dsw-alias-label-secondary,GrayText);font-size:13px;line-height:20px;flex:none}
 .dsh-mcp-empty p{margin:0;overflow-wrap:anywhere}
 .dsh-mcp-page>.dsh-mr-notice{flex:none}
-.dsh-mcp-card{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:16px 16px 10px}
+.dsh-mcp-card{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px;background:var(--dsw-alias-bg-layer-1,Canvas);padding:16px 16px 10px}
 .dsh-mcp-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
 .dsh-mcp-card-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .dsh-mcp-name{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:20px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
-.dsh-mcp-badge{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:18px}
-.dsh-mcp-transport{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;text-transform:uppercase;letter-spacing:.04em}
-.dsh-mcp-status{display:flex;align-items:center;gap:6px;margin:6px 0 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
-.dsh-mcp-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dsw-alias-label-tertiary)}
+.dsh-mcp-badge{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));color:var(--dsw-alias-label-secondary,GrayText);font-size:11px;line-height:18px}
+.dsh-mcp-transport{color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:18px;text-transform:uppercase;letter-spacing:.04em}
+.dsh-mcp-status{display:flex;align-items:center;gap:6px;margin:6px 0 0;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px}
+.dsh-mcp-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dsw-alias-label-tertiary,GrayText)}
 .dsh-mcp-card-connected .dsh-mcp-dot{background:var(--dsw-alias-state-success-primary,#16a34a)}
 .dsh-mcp-card-connecting .dsh-mcp-dot,.dsh-mcp-card-reconnecting .dsh-mcp-dot{background:var(--dsw-alias-state-warn-primary,#d97706)}
 .dsh-mcp-card-failed .dsh-mcp-dot{background:var(--dsw-alias-state-error-primary,#dc2626)}
 .dsh-mcp-card-waiting-credentials .dsh-mcp-dot{background:var(--dsw-alias-state-warn-primary,#d97706)}
 .dsh-mcp-card-connecting .dsh-mcp-dot,.dsh-mcp-card-reconnecting .dsh-mcp-dot,.dsh-mcp-card-waiting-credentials .dsh-mcp-dot{animation:dsh-ct-pulse 1.4s ease-in-out infinite}
 @keyframes dsh-ct-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.8)}}
-.dsh-mcp-meta{margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
-.dsh-mcp-hint{margin:6px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
+.dsh-mcp-meta{margin:4px 0 0;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dsh-mcp-hint{margin:6px 0 0;color:var(--dsw-alias-label-tertiary,GrayText);font-size:12px;line-height:18px}
 .dsh-mcp-error-detail{margin:4px 0 0;color:var(--dsw-alias-state-error-primary,#dc2626);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dsh-mcp-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:auto;padding-top:16px;position:relative}
-.dsh-mcp-actions::before{content:'';position:absolute;top:9px;left:0;right:0;border-top:1px solid var(--dsw-alias-border-l2)}
-.dsh-mcp-actions button:nth-child(2){margin-inline-end:auto}
-.dsh-mcp-probe{margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:18px}
-.dsh-mcp-probe p{margin:0}
-.dsh-mcp-probe-error{color:var(--dsw-alias-state-error-primary,#dc2626)}
-.dsh-mcp-editor{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
+.dsh-mcp-actions::before{content:'';position:absolute;top:9px;left:0;right:0;border-top:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
+.dsh-mcp-actions .dsh-mcp-action[data-ct-icon=edit]{margin-inline-start:auto}
+.dsh-mcp-health-head{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;flex:none;color:var(--dsw-alias-label-secondary,currentColor);font-size:var(--dsh-content-font-size-sm,12px);line-height:1.5}
+.dsh-mcp-health-head h3{margin:0;font-size:var(--dsh-content-font-size-base,14px);font-weight:600;color:var(--dsw-alias-label-primary,currentColor)}
+.dsh-mcp-health{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(112px,100%),1fr));gap:6px 14px;padding-block:8px;margin:6px 0 0;border-block:1px solid var(--dsw-alias-border-l2,currentColor);font-size:var(--dsh-content-font-size-sm,12px);line-height:1.5}
+.dsh-mcp-health dt{color:var(--dsw-alias-label-secondary,currentColor)}
+.dsh-mcp-health dd{margin:0;color:var(--dsw-alias-label-primary,currentColor);font-weight:500;font-variant-numeric:tabular-nums}
+.dsh-mcp-more{position:relative}
+.dsh-mcp-popover{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:4;display:grid;min-width:148px;width:max-content;max-width:min(300px,85vw);max-height:45vh;overflow:auto;padding:4px;background:var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-border-l2,currentColor);border-radius:var(--dsw-radius-sm,8px);box-shadow:var(--dsw-elevation-soft,0 4px 12px color-mix(in srgb,currentColor 12%,transparent))}
+.dsh-mcp-popover button{background:transparent;border:0;padding:7px 10px;font:inherit;text-align:start;overflow-wrap:anywhere;cursor:pointer;color:var(--dsw-alias-label-primary,currentColor);border-radius:var(--dsw-radius-sm,8px)}
+.dsh-mcp-popover button:hover:enabled,.dsh-mcp-popover button:focus-visible{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas)))}
+.dsh-mcp-popover button:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-link,#2563eb));outline-offset:-2px}
+.dsh-mcp-popover button:disabled,.dsh-mcp-action button[aria-disabled=true]{opacity:.5;cursor:default}
+.dsh-mcp-consent{display:flex;align-items:flex-start;gap:6px;cursor:pointer}
+.dsh-mcp-secret{display:flex;gap:4px;align-items:flex-start;min-width:0}
+.dsh-mcp-secret>:is(input,textarea){flex:1;min-width:0}
+.dsh-mcp-action{display:inline-flex;flex:none}
+.dsh-mcp-action>button:not(.dsh-mr-btn-primary){background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary,currentColor)}
+.dsh-mcp-action>button:not(.dsh-mr-btn-primary,[aria-disabled=true]):is(:hover,:focus-visible){background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas)));color:var(--dsw-alias-link,#2563eb)}
+.dsh-mcp-action[data-ct-icon=remove]>button:not([aria-disabled=true]):is(:hover,:focus-visible){color:var(--dsw-alias-state-error-primary,#dc2626)}
+.dsh-mcp-action>button:not([aria-disabled=true]):active{opacity:.7}
+@supports (mask-image:linear-gradient(black,black)) {
+  @media (forced-colors:none) {
+    .dsh-mcp-action[data-ct-icon=show]{--ct-symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4'%3E%3Cpath d='M1 8Q8-2 15 8Q8 18 1 8Z'/%3E%3Ccircle cx='8' cy='8' r='2'/%3E%3C/svg%3E")}
+    .dsh-mcp-action[data-ct-icon=hide]{--ct-symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M2 2l12 12M6 3.4Q11 2 15 8l-2 2M3 5l-2 3q4 6 10 4'/%3E%3C/svg%3E")}
+    .dsh-mcp-action>.dsh-mr-btn{inline-size:32px;block-size:32px;padding:0;gap:0;font-size:0;line-height:0;border-radius:var(--dsw-radius-sm,8px)}
+    .dsh-mcp-action>.dsh-mr-btn::before{content:'';width:16px;height:16px;background:currentColor;mask:var(--ct-symbol) center/contain no-repeat}
+    @media (prefers-reduced-motion:no-preference){.dsh-mcp-action>button[aria-busy=true]::before{animation:dsh-ct-spin .8s linear infinite}}
+    @media (pointer:coarse){.dsh-mcp-action>.dsh-mr-btn{inline-size:40px;block-size:40px}}
+  }
+}
+.dsh-mcp-editor{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px;background:var(--dsw-alias-bg-layer-1,Canvas)}
 .dsh-mcp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
 .dsh-mcp-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.dsh-mcp-field-label{color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;font-weight:500}
-.dsh-mcp-field-hint{margin:0;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}
+.dsh-mcp-field-label{color:var(--dsw-alias-label-primary,CanvasText);font-size:12px;line-height:18px;font-weight:500}
+.dsh-mcp-field-hint{margin:0;color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:16px}
 .dsh-mcp-field-error{margin:0;color:var(--dsw-alias-state-error-primary,#dc2626);font-size:11px;line-height:16px}
-.dsh-mcp-input{box-sizing:border-box;width:100%;height:32px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px}
+.dsh-mcp-input{box-sizing:border-box;width:100%;height:32px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:8px;background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px}
 .dsh-mcp-input:focus{outline:none;border-color:var(--dsw-alias-link,#2563eb);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-link,#2563eb) 18%,transparent)}
 .dsh-mcp-input[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,#dc2626)}
 .dsh-mcp-input:disabled{opacity:.5;cursor:default}
 .dsh-mcp-input-number{max-width:180px}
-.dsh-mcp-textarea{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;resize:vertical;min-height:56px}
+.dsh-mcp-textarea{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:8px;background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:12px;line-height:18px;resize:vertical;min-height:56px}
 .dsh-mcp-textarea:focus{outline:none;border-color:var(--dsw-alias-link,#2563eb);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-link,#2563eb) 18%,transparent)}
 .dsh-mcp-textarea:disabled{opacity:.5;cursor:default}
 .dsh-mcp-inline{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}

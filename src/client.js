@@ -1,33 +1,35 @@
 import TYPERT_REMOTE from '../remote.js'
-import { createRecallController } from './client-workflow.js'
+import { createRecallController } from './recall/client-workflow.js'
 import { mountEnhancerSurfaces } from './enhancer/client/index.js'
-import { zh, en } from './client/strings.js'
+import { zh, en } from './shared/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
 import { mcpSettingsEn, mcpSettingsZh } from './mcp/page.js'
-import { registerHub } from './hub/page.js'
+import { registerHub } from './hub-surface.js'
+import { recallEn, recallZh } from './recall/locale.js'
+import { featureFlags, scopedForm } from './config/domains.js'
+import { createFeatureScopes } from './shared/feature-scopes.js'
 import { hubEn, hubZh } from './hub/locale.js'
-import { remoteValueOf } from './client/utils.js'
-import { MESSAGE_RECALL_STYLES } from './client/styles/message-recall.js'
-import { SIDEBAR_ACTIVITY_BAR_STYLES } from './client/styles/activity-bar.js'
-import { RecallableUserNodeView } from './client/components/message-node.js'
-import { PendingSteeringDock } from './client/components/pending-dock.js'
-import { HeaderQuickRecallButton } from './client/components/header-recall.js'
-import { ChatZhToggleButton } from './client/components/zh-toggle.js'
-import { RecallToastOverlay, buildToastCopy } from './client/components/toast-overlay.js'
+import { remoteValueOf } from './shared/utils.js'
+import { MESSAGE_RECALL_STYLES } from './styles/message-recall.js'
+import { SIDEBAR_ACTIVITY_BAR_STYLES } from './styles/activity-bar.js'
+import { RecallableUserNodeView } from './recall/message-node.js'
+import { PendingSteeringDock } from './recall/pending-dock.js'
+import { HeaderQuickRecallButton } from './recall/header-recall.js'
+import { ChatZhToggleButton } from './zh/zh-toggle.js'
+import { RecallToastOverlay, buildToastCopy } from './recall/toast-overlay.js'
 import {
   mountSidebarSnapGuard,
   mountPinnedNavWheelGuard,
   mountActivityBarTitles,
   mountFootActionTooltipPlacement,
-} from './client/guards.js'
-import { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY } from './client/panel-menu.js'
-import { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD } from './client/panel-pins.js'
-import { mountSidebarEntryDock } from './client/sidebar-entry.js'
-import { mountSidebarMarkers } from './client/sidebar-markers.js'
+} from './sidebar/guards.js'
+import { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY } from './sidebar/panel-menu.js'
+import { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD } from './sidebar/panel-pins.js'
+import { mountSidebarEntryDock } from './sidebar/sidebar-entry.js'
 import {
   WORKSPACE_MENU_ICON_KEY, WORKSPACE_CURRENT_ICON_KEY, WorkspaceSwitcherIcon, createWorkspaceSwitcher,
-} from './client/workspace-switcher.js'
-import { mountStylesheet } from './client/stylesheet.js'
+} from './sidebar/workspace-switcher.js'
+import { mountStylesheet } from './styles/stylesheet.js'
 import {
   SLASH_ZH_DEFAULTS,
   classifySpans,
@@ -37,12 +39,12 @@ import {
   getSlashLive,
   setSlashLive,
   isBuiltinCommand,
-} from './client/slash-zh.js'
-import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './client/zh/dict.js'
-import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './client/zh/classify.js'
-import { CHAT_ZH_BREAKER_MS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_RETRY_DELAYS, createChatZhQueue, translationErrorCode } from './client/zh/queue.js'
-import { mountChatZhGuard } from './client/zh/guard.js'
-import { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS } from './client/zh/render.js'
+} from './zh/slash-zh.js'
+import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './zh/chat/dict.js'
+import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './zh/chat/classify.js'
+import { CHAT_ZH_BREAKER_MS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_RETRY_DELAYS, createChatZhQueue, translationErrorCode } from './zh/chat/queue.js'
+import { mountChatZhGuard } from './zh/chat/guard.js'
+import { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS } from './zh/chat/render.js'
 import {
   addChatZhRefreshHook,
   getChatZhLive,
@@ -51,21 +53,21 @@ import {
   setChatZhLive,
   subscribeChatZh,
   writeChatZhConfig,
-} from './client/zh/live.js'
-import { CHAT_ZH_STYLES } from './client/styles/chat-zh.js'
-import { normalizeChatZhTarget } from './client/zh/target.js'
+} from './zh/chat/live.js'
+import { CHAT_ZH_STYLES } from './styles/chat-zh.js'
+import { normalizeChatZhTarget } from './zh/chat/target.js'
 import {
   CHAT_ZH_SETTINGS_KEYS,
   ChatZhSection,
   chatZhConfigOf,
   chatZhSettingsEn,
   chatZhSettingsZh,
-} from './client/zh/settings.js'
+} from './zh/chat/settings.js'
 
 const NS = 'chat-toolbox'
 const UI_OPTIONS_POLL_MS = 15000
 const UI_OPTIONS_RETRY_MS = 1000
-const ACTIVITY_BAR_STYLE_ATTR = 'data-dsh-chat-toolbox-activity-bar'
+const ACTIVITY_BAR_STYLE_ATTR = 'data-dsh-toolbox-activity-bar'
 
 export { zh, en }
 export {
@@ -76,7 +78,6 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
-export { mountSidebarMarkers, MARKS, AGENT_ATTR, MARKER_ATTR, sidebarMarks } from './client/sidebar-markers.js'
 export {
   WORKSPACE_MENU_KIND,
   WORKSPACE_MENU_ID,
@@ -94,7 +95,7 @@ export {
   searchResultOwner,
   wheelDirection,
   UNGROUPED_VIEW,
-} from './client/workspace-switcher.js'
+} from './sidebar/workspace-switcher.js'
 export { mountPanelContextMenu, registerPanelMenuIcons, PanelUnpinIcon, panelMenuTargetOf, panelRowOf, unpinControlOf, PANEL_MENU_KIND, PANEL_MENU_ATTR, PANEL_MENU_STYLES, PANEL_UNPIN_ICON_KEY }
 export { mountPanelPins, panelPinList, readPanelPins, writePanelPins, PANEL_PINS_FIELD }
 export {
@@ -123,7 +124,7 @@ export {
   mountSidebarEntryDock,
   setUpdatePresentationActive,
   settingsStatusButtons,
-} from './client/sidebar-entry.js'
+} from './sidebar/sidebar-entry.js'
 export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
 export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
@@ -139,7 +140,7 @@ export { normalizeChatZhTarget }
 
 /** Options every tool starts from when the Host has not answered yet. */
 const UI_OPTIONS_DEFAULTS = Object.freeze({
-  sidebarActivityBar: true,
+  ...featureFlags({}),
   slashMenuZh: true,
   slashZhOverrides: {},
   chatZh: true,
@@ -177,10 +178,10 @@ function normalizeUiOptions(value) {
   const chatDict = value?.chatZhDict
   const target = value?.chatZhTarget
   return {
-    sidebarActivityBar: value?.sidebarActivityBar !== false,
-    slashMenuZh: value?.slashMenuZh !== false,
+    ...featureFlags(value),
+    slashMenuZh: value?.zhEnabled !== false && value?.slashMenuZh !== false,
     slashZhOverrides: overrides && typeof overrides === 'object' ? overrides : {},
-    chatZh: value?.chatZh !== false,
+    chatZh: value?.zhEnabled !== false && value?.chatZh !== false,
     chatZhMode: value?.chatZhMode === 'zh' ? 'zh' : 'bilingual',
     chatZhTarget: typeof target === 'string' && target.trim() !== '' ? target.trim() : 'zh-CN',
     // undefined while an older Host does not report it; the guard then only has
@@ -192,10 +193,9 @@ function normalizeUiOptions(value) {
 
 /**
  * Track the Host's live UI options by polling the `uiOptions` Remote endpoint.
- * The client has no config subscription, so a light poll keeps the optional
- * sidebar activity bar and slash-menu Chinese descriptions in sync with the
- * settings page within seconds. Both tools are ON until the Host says otherwise,
- * so there is no flash on startup. `applyOptions` runs whenever the serialized
+ * The form subscription applies saved settings immediately. Polling supplies
+ * dictionary updates, translator availability and a fallback for shells that
+ * do not expose configForms. The callback runs whenever the serialized
  * options change (toggle flips or description-override edits).
  *
  * Two failure modes are contained here instead of taking the whole poll down:
@@ -284,350 +284,257 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
 
 export const inject = ['remote', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation']
 
+function mountRecall(child) {
+  const controller = createRecallController({
+    remote: {
+      recall: (request, signal) => child.remote.chatToolbox.recall(request, signal),
+      finalizeArchive: (request, signal) => child.remote.chatToolbox.finalizeArchive(request, signal),
+      undoRecall: (request, signal) => child.remote.chatToolbox.undoRecall(request, signal),
+      purgeResidues: (request, signal) => child.remote.chatToolbox.purgeResidues(request, signal),
+      archiveChild: (request, signal) => child.remote.chatToolbox.archiveChild(request, signal),
+    },
+    sessions: child.sessions,
+    workspaces: child.workspaces,
+    uiWorkspace: child.uiWorkspace,
+    conversation: child.conversation,
+  })
+  child.effect(() => () => { controller.dispose() }, 'chat-toolbox: controller lifecycle')
+
+  const baseInject = {
+    versions: async (request, signal) => remoteValueOf(await child.remote.chatToolbox.versions(request, signal)),
+    restoreVersion: async (request, signal) => remoteValueOf(await child.remote.chatToolbox.restoreVersion(request, signal)),
+    uiWorkspace: child.uiWorkspace,
+    openSession: controller.openVersionSession,
+    recallStore: controller.store,
+    onRecallMessage: controller.recallMessage,
+    onRecallPending: controller.recallPending,
+    onRecallLatest: controller.recallLatest,
+    onUndo: controller.undoRecall,
+    onReplaceDraft: controller.replaceDraftFromToast,
+    onPurgeResidues: controller.purgeResidues,
+    onDismiss: controller.dismissToast,
+  }
+
+  // 1. User & admitted steering chat nodes (preserve conversation.chat.user.content & user.before).
+  child.slots.inject('conversation.chat.node', () => {
+    const disposers = []
+    try {
+      disposers.push(child.slots.register({
+        name: 'conversation.chat.node',
+        key: 'user',
+        priority: -10,
+        locale: NS,
+        children: { 'conversation.chat.user.before': { kind: 'chain', scope: 'session' } },
+        inject: () => ({ ...baseInject, ownsBeforeSlot: true }),
+      }, RecallableUserNodeView))
+    } catch {
+      disposers.push(child.slots.register({
+        name: 'conversation.chat.node',
+        key: 'user',
+        priority: -10,
+        locale: NS,
+        inject: () => ({ ...baseInject, ownsBeforeSlot: false, renderSlotChain: () => null }),
+      }, RecallableUserNodeView))
+    }
+    disposers.push(child.slots.register({
+      name: 'conversation.chat.node',
+      key: 'steering',
+      priority: -10,
+      locale: NS,
+      inject: () => ({ ...baseInject, ownsBeforeSlot: false, renderSlotChain: () => null }),
+    }, RecallableUserNodeView))
+    return () => {
+      for (let i = disposers.length - 1; i >= 0; i -= 1) disposers[i]()
+    }
+  })
+
+  // 2. Pending steering strip above composer (inbox['next-step'] human messages).
+  child.slots.inject('conversation.input.dock', () => child.slots.register({
+    name: 'conversation.input.dock',
+    id: 'chat-toolbox-pending-steering',
+    order: 15,
+    locale: NS,
+    inject: () => baseInject,
+  }, PendingSteeringDock))
+
+  // 3. Session header quick recall utility button.
+  child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'chat-toolbox-latest',
+    order: 40,
+    locale: NS,
+    inject: () => baseInject,
+  }, HeaderQuickRecallButton))
+
+  // 4. Cross-session Undo & status toast in shell.overlay.
+  child.slots.inject('shell.overlay', () => child.slots.register({
+    name: 'shell.overlay',
+    id: 'chat-toolbox-toast',
+    order: 20,
+    locale: NS,
+    inject: () => baseInject,
+  }, RecallToastOverlay))
+}
+
+function mountChinese(child) {
+  // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
+  // live toggle. The Host poll reconciles the toggle; the settings page also sets
+  // it on a successful save so flipping the switch reacts immediately. Disabling
+  // restores the original descriptions at once.
+  child.effect(() => mountSlashZhGuard(), 'chat-toolbox: slash-menu zh guard')
+
+  // Conversation-area Chinese layer: same shape, anchored on the chat rows'
+  // semantic data attributes instead of the slash menu. Fixed identifiers resolve
+  // locally; prose goes through the Host's translator Remote.
+  child.effect(() => mountChatZhGuard({
+    translate: (texts, signal) => child.remote.chatToolbox.translateChat({ texts }, signal),
+  }), 'chat-toolbox: chat zh guard')
+
+  // 3b. Session header three-state toggle for the conversation Chinese layer
+  // (双语 → 仅中文 → 关). Same slot, order 45, so the recall button stays first.
+  child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'chat-toolbox-chat-zh',
+    order: 45,
+    locale: NS,
+    inject: () => ({}),
+  }, ChatZhToggleButton))
+}
+
+function mountSidebar(child) {
+  child.effect(() => {
+    if (!globalThis.document?.head) return () => {}
+    const style = document.createElement('style')
+    style.setAttribute(ACTIVITY_BAR_STYLE_ATTR, '')
+    style.textContent = SIDEBAR_ACTIVITY_BAR_STYLES
+    document.head.appendChild(style)
+    return () => style.remove()
+  }, 'chat-toolbox: activity bar style')
+  for (const guard of [mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement]) {
+    child.effect(() => guard(), 'chat-toolbox: sidebar guard')
+  }
+  // Right-click menu on the sidebar's global panel launchers (插件 / Bots / …).
+  // The single item drives the host's own unpin control, so the panel pin
+  // list, the focus handoff and the launcher's removal stay native. Optional:
+  // DSH builds without the shared context-menu service keep the default menu.
+  child.inject(['contextMenus'], (menuCtx) => {
+    // Keyed icon occupant for the item's left edge: the same filled pushpin
+    // glyph the launcher row's unpin control draws.
+    menuCtx.effect(() => registerPanelMenuIcons(child.slots), 'chat-toolbox: panel menu icon')
+    menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
+      name: 'contextMenu.icon', key: WORKSPACE_MENU_ICON_KEY,
+    }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher folder icon')
+    menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
+      name: 'contextMenu.icon', key: WORKSPACE_CURRENT_ICON_KEY,
+    }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher current icon')
+    menuCtx.effect(
+      () => mountPanelContextMenu({ contextMenus: menuCtx.contextMenus, t: child.locale.bind(NS) }),
+      'chat-toolbox: panel context menu',
+    )
+    // One current Workspace in the sidebar. The controller reads the same
+    // public snapshots as the stock browser and only changes view/navigation.
+    menuCtx.effect(() => createWorkspaceSwitcher({
+      workspaces: child.workspaces,
+      sessions: child.sessions,
+      uiWorkspace: child.uiWorkspace,
+      contextMenus: menuCtx.contextMenus,
+      remoteAccess: child.get('remoteAccess'),
+      slots: child.slots,
+      t: child.locale.bind(NS),
+    }), 'chat-toolbox: single workspace view')
+  })
+  child.inject(['configForms'], settingsCtx => {
+    const form = scopedForm(settingsCtx.configForms.get(NS), 'tools')
+    if (!form) return
+    settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
+    settingsCtx.inject(['contextMenus'], menuCtx => {
+      menuCtx.effect(() => mountSidebarEntryDock({
+        form,
+        t: child.locale.bind(NS),
+        settingsT: child.locale.bind('settings'),
+        slots: child.slots,
+        active: () => true,
+        contextMenus: menuCtx.contextMenus,
+      }), 'chat-toolbox: sidebar entry dock')
+    })
+  })
+}
+
+function mountToolbox(child) {
+  child.effect(() => child.locale.register(NS, {
+    zh: { ...zh, ...recallZh, ...settingsZh, ...mcpSettingsZh, ...hubZh },
+    en: { ...en, ...recallEn, ...settingsEn, ...mcpSettingsEn, ...hubEn },
+  }), 'chat-toolbox: dictionaries')
+  child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
+  const scopes = createFeatureScopes(child)
+  child.effect(() => scopes.dispose, 'chat-toolbox: feature scopes')
+  let hostOptions, saved, lastKey
+  const refresh = () => {
+    // A disabled Host parent masks both child switches. A newer form may
+    // re-enable it without writing either child, which then uses its default.
+    const unmask = hostOptions?.zhEnabled === false && saved?.zhEnabled === true
+    const value = normalizeUiOptions({ ...hostOptions,
+      ...(unmask && { chatZh: true, slashMenuZh: true }), ...saved })
+    // A default-valued form must still supersede an identical startup guess.
+    const known = Boolean(hostOptions || saved)
+    const key = JSON.stringify([value, saved?.translatorMode, known])
+    if (key === lastKey) return
+    lastKey = key
+    setChatZhLive({
+      ready: known, enabled: value.chatZh, mode: value.chatZhMode, target: value.chatZhTarget,
+      translator: saved?.translatorMode === 'dictionary' ? false : value.chatZhTranslator,
+      dict: mergeChatZhDict(value.chatZhDict),
+    })
+    setSlashLive(value.slashMenuZh, mergeSlashDict(value.slashZhOverrides))
+    scopes.set('recall', value.recallEnabled, mountRecall)
+    scopes.set('sidebar', value.sidebarActivityBar, mountSidebar)
+    scopes.set('zh', value.zhEnabled, mountChinese)
+    scopes.set('enhancer', value.enhancerEnabled, ctx => mountEnhancerSurfaces(ctx, ctx.remote.promptEnhancer))
+    const hubKey = value.hubEnabled || value.mcpEnabled ? [value.hubEnabled, value.mcpEnabled].join('/') : false
+    scopes.set('hub', hubKey, ctx => {
+      ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox, {
+        hubEnabled: value.hubEnabled, mcpEnabled: value.mcpEnabled,
+      }), 'chat-toolbox: hub surfaces')
+    })
+  }
+  // Config form notifications apply saves immediately. The poll supplies the
+  // dictionaries and translator availability, and covers hosts without forms.
+  child.inject(['configForms'], settingsCtx => {
+    let form
+    try { form = scopedForm(settingsCtx.configForms.get(NS), 'tools', 'zh', 'retention') } catch { return }
+    if (!form) return
+    // The header toggle persists the same two fields the settings page edits.
+    settingsCtx.effect(() => {
+      setChatZhConfigWriter(patch => form.mutate([
+        { op: 'set', path: ['chatZh'], value: patch?.chatZh !== false },
+        { op: 'set', path: ['chatZhMode'], value: patch?.chatZhMode === 'zh' ? 'zh' : 'bilingual' },
+      ]))
+      return () => setChatZhConfigWriter(null)
+    }, 'chat-toolbox: chat zh config writer')
+    settingsCtx.effect(() => {
+      const sync = () => {
+        const raw = form.getSnapshot()?.value
+        if (!raw || typeof raw !== 'object') return
+        saved = raw
+        refresh()
+      }
+      const unsubscribe = form.subscribe(sync)
+      sync()
+      return () => { unsubscribe?.(); saved = undefined; lastKey = undefined }
+    }, 'chat-toolbox: live configuration')
+    registerRetentionSettings(settingsCtx, form)
+  })
+  child.effect(() => createUiOptionsTracker(child.remote.chatToolbox, (options, authoritative) => {
+    if (authoritative) hostOptions = options
+    refresh()
+  }), 'chat-toolbox: ui options tracker')
+}
+
 export async function apply(ctx) {
   const disposeRemote = await ctx.remote.$mount(TYPERT_REMOTE)
   const ui = ctx.inject(
     ['remote.chatToolbox', 'remote.promptEnhancer', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation'],
-    (child) => {
-      child.effect(() => child.locale.register(NS, { zh: { ...zh, ...settingsZh, ...mcpSettingsZh, ...hubZh }, en: { ...en, ...settingsEn, ...mcpSettingsEn, ...hubEn } }), 'chat-toolbox: dictionaries')
-      child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
-
-      // Prompt enhancement: sparkle button, its settings section, and its own
-      // locale namespace. It shares this bundle and this Loader row, so it reads
-      // the same configuration form the toolbox settings page edits.
-      mountEnhancerSurfaces(child, child.remote.promptEnhancer, {
-        changelog: (signal) => child.remote.chatToolbox.changelog(signal),
-      })
-
-      // MCP server management lives in the hub's 连接器 tab. It deliberately
-      // has no separate Settings navigation entry.
-
-      // 专家 · 技能 · 连接器: a left-navigation launcher plus its full page.
-      // Each surface is registered on its own inside `registerHub`, so a DSH
-      // without the global-panel slots still loads the rest of the plugin.
-      child.effect(() => registerHub(child, child.remote.chatToolbox), 'chat-toolbox: hub surfaces')
-
-      // Optional VS Code-style sidebar activity bar, driven by the Host's
-      // `sidebarActivityBar` config through the uiOptions Remote endpoint.
-      const barDisposers = []
-      let activityBarEnabled, dock
-      const unmountBar = () => {
-        for (const dispose of barDisposers.splice(0)) {
-          try { dispose() } catch { /* Continue releasing the other guards. */ }
-        }
-      }
-      const applyActivityBar = enabled => {
-        if (activityBarEnabled === enabled) return
-        activityBarEnabled = undefined
-        unmountBar()
-        if (enabled && typeof document !== 'undefined' && document.head) {
-          // Markers first: the bar's selectors are attribute-based, and the
-          // titles guard reads the same anchors.
-          for (const mount of [mountSidebarMarkers, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement]) {
-            barDisposers.push(mount())
-          }
-          const style = document.createElement('style')
-          style.setAttribute(ACTIVITY_BAR_STYLE_ATTR, '')
-          style.textContent = SIDEBAR_ACTIVITY_BAR_STYLES
-          document.head.appendChild(style)
-          barDisposers.push(() => style.remove())
-        }
-        activityBarEnabled = enabled
-        dock?.refresh?.()
-      }
-
-      // Right-click menu on the sidebar's global panel launchers (插件 / Bots / …).
-      // The single item drives the host's own unpin control, so the panel pin
-      // list, the focus handoff and the launcher's removal stay native. Optional:
-      // DSH builds without the shared context-menu service keep the default menu.
-      child.inject(['contextMenus'], (menuCtx) => {
-        // Keyed icon occupant for the item's left edge: the same filled pushpin
-        // glyph the launcher row's unpin control draws.
-        menuCtx.effect(() => registerPanelMenuIcons(child.slots), 'chat-toolbox: panel menu icon')
-        menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
-          name: 'contextMenu.icon', key: WORKSPACE_MENU_ICON_KEY,
-        }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher folder icon')
-        menuCtx.effect(() => child.slots.inject('contextMenu.icon', () => child.slots.register({
-          name: 'contextMenu.icon', key: WORKSPACE_CURRENT_ICON_KEY,
-        }, WorkspaceSwitcherIcon)), 'chat-toolbox: workspace switcher current icon')
-        menuCtx.effect(
-          () => mountPanelContextMenu({ contextMenus: menuCtx.contextMenus, t: child.locale.bind(NS) }),
-          'chat-toolbox: panel context menu',
-        )
-        // One current Workspace in the sidebar. The controller reads the same
-        // public snapshots as the stock browser and only changes view/navigation.
-        menuCtx.effect(() => createWorkspaceSwitcher({
-          workspaces: child.workspaces,
-          sessions: child.sessions,
-          uiWorkspace: child.uiWorkspace,
-          contextMenus: menuCtx.contextMenus,
-          remoteAccess: child.get('remoteAccess'),
-          slots: child.slots,
-          t: child.locale.bind(NS),
-        }), 'chat-toolbox: single workspace view')
-      })
-
-      // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
-      // live toggle. The Host poll reconciles the toggle; the settings page also sets
-      // it on a successful save so flipping the switch reacts immediately. Disabling
-      // restores the original descriptions at once.
-      child.effect(() => mountSlashZhGuard(), 'chat-toolbox: slash-menu zh guard')
-
-      // Conversation-area Chinese layer: same shape, anchored on the chat rows'
-      // semantic data attributes instead of the slash menu. Fixed identifiers resolve
-      // locally; prose goes through the Host's translator Remote.
-      child.effect(() => mountChatZhGuard({
-        translate: (texts, signal) => child.remote.chatToolbox.translateChat({ texts }, signal),
-      }), 'chat-toolbox: chat zh guard')
-
-      // Restore the persisted dictionary over the scanSlash RPC (port-independent, and
-      // the same call the Scan button uses) so a restart shows saved translations at
-      // once. localStorage is NOT used: the DSH GUI origin/port changes every launch,
-      // which would silently discard any origin-scoped cache.
-      child.effect(() => {
-        let cancelled = false
-        void (async () => {
-          try {
-            const restored = await child.remote.chatToolbox.scanSlash({}, undefined)
-            const overrides = remoteValueOf(restored)?.overrides
-            if (!cancelled && overrides && typeof overrides === 'object') {
-              setSlashLive(getSlashLive().enabled, mergeSlashDict(overrides))
-            }
-          } catch { /* Host not ready yet; the options poll and Scan reconcile later */ }
-        })()
-        return () => { cancelled = true }
-      }, 'chat-toolbox: slash dictionary restore')
-
-      const applyOptions = (value, authoritative = true) => {
-        // Chat Chinese first: it is the smallest step and must not be lost when a
-        // sidebar mount throws on an unfamiliar DOM. Only what the Host really
-        // answered may mark the state ready and switch the layer: the default
-        // guess that covers a failed first poll must not start the translator for
-        // a user who saved the feature off.
-        if (authoritative) {
-          try {
-            setChatZhLive({
-              ready: true,
-              enabled: value.chatZh !== false,
-              mode: value.chatZhMode,
-              target: value.chatZhTarget,
-              translator: value.chatZhTranslator,
-              dict: mergeChatZhDict(value.chatZhDict ?? {}),
-            })
-          } catch (error) {
-            console.warn(`chat-toolbox: chat zh state failed: ${error?.message ?? error}`)
-          }
-        }
-        // Toggle always follows the Host; an empty overrides read-back keeps the
-        // dictionary already restored from scanSlash rather than erasing it.
-        try {
-          const overrides = Object.keys(value.slashZhOverrides).length > 0
-            ? mergeSlashDict(value.slashZhOverrides)
-            : getSlashLive().dict
-          setSlashLive(value.slashMenuZh !== false, overrides)
-        } catch (error) {
-          console.warn(`chat-toolbox: slash zh state failed: ${error?.message ?? error}`)
-        }
-        applyActivityBar(value.sidebarActivityBar !== false)
-      }
-      child.effect(() => createUiOptionsTracker(
-        {
-          uiOptions: signal => child.remote.chatToolbox.uiOptions(signal),
-        },
-        applyOptions,
-        // Diagnostics ride the Host's translateChat probe channel, which already
-        // writes %USERPROFILE%\.dsh\chat-toolbox\translate-chat.log.
-        (payload) => {
-          void child.remote.chatToolbox
-            .translateChat({ texts: [`\u0001probe:${JSON.stringify(payload)}`] }, undefined)
-            .catch?.(() => {})
-        },
-      ), 'chat-toolbox: ui options tracker')
-      child.effect(() => unmountBar, 'chat-toolbox: activity bar disposal')
-
-      const controller = createRecallController({
-        remote: {
-          recall: (request, signal) => child.remote.chatToolbox.recall(request, signal),
-          finalizeArchive: (request, signal) => child.remote.chatToolbox.finalizeArchive(request, signal),
-          undoRecall: (request, signal) => child.remote.chatToolbox.undoRecall(request, signal),
-          purgeResidues: (request, signal) => child.remote.chatToolbox.purgeResidues(request, signal),
-          archiveChild: (request, signal) => child.remote.chatToolbox.archiveChild(request, signal),
-        },
-        sessions: child.sessions,
-        workspaces: child.workspaces,
-        uiWorkspace: child.uiWorkspace,
-        conversation: child.conversation,
-      })
-      child.effect(() => () => { controller.dispose() }, 'chat-toolbox: controller lifecycle')
-
-      // Settings page and launcher pin persistence; both optional so recall keeps
-      // working on DSH builds without configuration forms.
-      child.inject(['configForms'], (settingsCtx) => {
-        let form = null
-        try {
-          form = settingsCtx.configForms.get('chat-toolbox') ?? null
-        } catch (error) {
-          console.warn(`chat-toolbox: settings page unavailable: ${error?.message ?? error}`)
-        }
-        if (!form) return
-        // The header toggle persists the same two fields the settings page edits.
-        settingsCtx.effect(() => {
-          setChatZhConfigWriter(patch => form.mutate([
-            { op: 'set', path: ['chatZh'], value: patch?.chatZh !== false },
-            { op: 'set', path: ['chatZhMode'], value: patch?.chatZhMode === 'zh' ? 'zh' : 'bilingual' },
-          ]))
-          return () => setChatZhConfigWriter(null)
-        }, 'chat-toolbox: chat zh config writer')
-        // Second authority for the Chinese-layer fields: the persisted config the
-        // settings page edits. The poll is the first authority, but a saved mode must
-        // also show up when the poll's answer does not arrive (or arrives without the
-        // mode), which is precisely the "已存 仅中文、仍显示原文+中文" case.
-        settingsCtx.effect(() => {
-          let lastKey = ''
-          const sync = () => {
-            let stored
-            try {
-              const snapshot = form.getSnapshot()
-              if (snapshot?.value === undefined || snapshot?.value === null || typeof snapshot.value !== 'object') return
-              stored = chatZhConfigOf(snapshot.value)
-            } catch { return }
-            const key = `${stored.enabled}|${stored.mode}|${stored.target}`
-            if (key === lastKey) return
-            lastKey = key
-            const live = getChatZhLive()
-            // An equal value still counts as the answer that makes the state ready.
-            if (live.ready !== false && stored.enabled === live.enabled && stored.mode === live.mode && stored.target === live.target) return
-            setChatZhLive({
-              ready: true,
-              enabled: stored.enabled,
-              mode: stored.mode,
-              target: normalizeChatZhTarget(stored.target) ?? 'zh-CN',
-            })
-          }
-          let unsubscribe = () => {}
-          try {
-            const dispose = form.subscribe(sync)
-            if (typeof dispose === 'function') unsubscribe = dispose
-          } catch { /* no subscription: the one shot below still applies the saved mode */ }
-          sync()
-          return () => {
-            try { unsubscribe() } catch { /* ignore dispose errors */ }
-          }
-        }, 'chat-toolbox: chat zh config sync')
-        // The host keeps its panel pin list in memory, so a restart re-pins every
-        // launcher. The plugin's own `panelPins` field remembers the user's choice
-        // and replays it through the host's own unpin controls on the next start.
-        settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
-        // Sidebar footer dock: plugin buttons in the sidebar footer
-        // (ds-harness-remote's Remote seat and any other plugin's) dock as icon
-        // buttons in the activity-bar column above the account launcher, and can
-        // be unpinned into the account (avatar) menu. Optional: without the
-        // shared context-menu service, right-click unpins directly.
-        settingsCtx.inject(['contextMenus'], (menuCtx) => {
-          menuCtx.effect(() => {
-            const dispose = mountSidebarEntryDock({
-              form,
-              t: child.locale.bind(NS),
-              settingsT: child.locale.bind('settings'),
-              slots: child.slots,
-              active: () => activityBarEnabled,
-              contextMenus: menuCtx.contextMenus,
-            })
-            dock = dispose
-            return () => {
-              if (dock === dispose) dock = undefined
-              dispose()
-            }
-          }, 'chat-toolbox: sidebar entry dock')
-        })
-        try {
-          registerRetentionSettings(child, form)
-        } catch (error) {
-          console.warn(`chat-toolbox: settings page unavailable: ${error?.message ?? error}`)
-        }
-      })
-
-      const baseInject = {
-        recallStore: controller.store,
-        onRecallMessage: controller.recallMessage,
-        onRecallPending: controller.recallPending,
-        onRecallLatest: controller.recallLatest,
-        onUndo: controller.undoRecall,
-        onReplaceDraft: controller.replaceDraftFromToast,
-        onPurgeResidues: controller.purgeResidues,
-        onDismiss: controller.dismissToast,
-      }
-
-      // 1. User & admitted steering chat nodes (preserve conversation.chat.user.content & user.before).
-      child.slots.inject('conversation.chat.node', () => {
-        const disposers = []
-        try {
-          disposers.push(child.slots.register({
-            name: 'conversation.chat.node',
-            key: 'user',
-            priority: -10,
-            locale: NS,
-            children: { 'conversation.chat.user.before': { kind: 'chain', scope: 'session' } },
-            inject: () => ({ ...baseInject, ownsBeforeSlot: true }),
-          }, RecallableUserNodeView))
-        } catch {
-          disposers.push(child.slots.register({
-            name: 'conversation.chat.node',
-            key: 'user',
-            priority: -10,
-            locale: NS,
-            inject: () => ({ ...baseInject, ownsBeforeSlot: false, renderSlotChain: () => null }),
-          }, RecallableUserNodeView))
-        }
-        disposers.push(child.slots.register({
-          name: 'conversation.chat.node',
-          key: 'steering',
-          priority: -10,
-          locale: NS,
-          inject: () => ({ ...baseInject, ownsBeforeSlot: false, renderSlotChain: () => null }),
-        }, RecallableUserNodeView))
-        return () => {
-          for (let i = disposers.length - 1; i >= 0; i -= 1) disposers[i]()
-        }
-      })
-
-      // 2. Pending steering strip above composer (inbox['next-step'] human messages).
-      child.slots.inject('conversation.input.dock', () => child.slots.register({
-        name: 'conversation.input.dock',
-        id: 'chat-toolbox-pending-steering',
-        order: 15,
-        locale: NS,
-        inject: () => baseInject,
-      }, PendingSteeringDock))
-
-      // 3. Session header quick recall utility button.
-      child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
-        name: 'conversation.session.header.utilities',
-        id: 'chat-toolbox-latest',
-        order: 40,
-        locale: NS,
-        inject: () => baseInject,
-      }, HeaderQuickRecallButton))
-
-      // 3b. Session header three-state toggle for the conversation Chinese layer
-      // (双语 → 仅中文 → 关). Same slot, order 45, so the recall button stays first.
-      child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
-        name: 'conversation.session.header.utilities',
-        id: 'chat-toolbox-chat-zh',
-        order: 45,
-        locale: NS,
-        inject: () => ({}),
-      }, ChatZhToggleButton))
-
-      // 4. Cross-session Undo & status toast in shell.overlay.
-      child.slots.inject('shell.overlay', () => child.slots.register({
-        name: 'shell.overlay',
-        id: 'chat-toolbox-toast',
-        order: 20,
-        locale: NS,
-        inject: () => baseInject,
-      }, RecallToastOverlay))
-    },
+    mountToolbox,
   )
 
   try {

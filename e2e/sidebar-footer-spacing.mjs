@@ -11,9 +11,8 @@ import assert from 'node:assert/strict'
 import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
 await withIsolatedPage(900, 820, async cdp => {
-  await loadBrowserModule(cdp, 'src/client/styles/activity-bar.js', 'ActivityBarTest')
-  await loadBrowserModule(cdp, 'src/client/sidebar-markers.js', 'SidebarMarkersTest')
-  await loadBrowserModule(cdp, 'src/client/guards.js', 'Guards')
+  await loadBrowserModule(cdp, 'src/styles/activity-bar.js', 'ActivityBarTest')
+  await loadBrowserModule(cdp, 'src/sidebar/guards.js', 'Guards')
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
     const style = document.createElement('style')
@@ -101,11 +100,7 @@ await withIsolatedPage(900, 820, async cdp => {
 
     // The plugin's SB_FOOT_LANE selector targets the wrapper div containing
     // the footer slot; give it the lane's expected styles by matching that
-    // structure: .footerActions is that wrapper. The stylesheet matches on the
-    // markers the real module maintains, so run its pass over this fixture.
-    let markState = { previous: new Map(), agentMode: undefined }
-    const mark = () => { markState = globalThis.SidebarMarkersTest.applySidebarMarks(document, markState).state }
-    mark()
+    // structure: .footerActions is that wrapper.
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
 
     const box = (sel) => {
@@ -156,16 +151,11 @@ await withIsolatedPage(900, 820, async cdp => {
 
   const tooltip = await evaluate(cdp, async () => {
     const dispose = globalThis.Guards.mountFootActionTooltipPlacement()
-    let markState = { previous: new Map(), agentMode: undefined }
-    const mark = () => { markState = globalThis.SidebarMarkersTest.applySidebarMarks(document, markState).state }
-    mark()
     const row = document.createElement('div')
     row.innerHTML = `<div data-slot="sidebar.session.action"><button>New</button>
       <div><button aria-label="Import" aria-describedby="tip"><svg></svg></button></div></div>`
     document.documentElement.style.setProperty('--dsh-mr-dock-count', '2')
     document.querySelector('.root').append(row)
-    // The row is new since the last pass: refresh the markers before measuring.
-    mark()
     const button = row.querySelector('[aria-label]')
     const rect = button.getBoundingClientRect.bind(button)
     const action = [rect().width, rect().height, getComputedStyle(button).borderWidth, button.firstElementChild.getBoundingClientRect().width]

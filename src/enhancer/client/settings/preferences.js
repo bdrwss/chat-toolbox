@@ -1,6 +1,6 @@
 import { CONTEXT_SWITCHES, contextSwitchEnabled } from '../../host/context.js'
 
-/** Client-side view of the same tri-state inheritance used by the Host. */
+/** The client and Host use the same independent source defaults. */
 export function preferenceEnabled(value, source) {
   if (value === undefined || value === null) return true
   return contextSwitchEnabled(value, source)

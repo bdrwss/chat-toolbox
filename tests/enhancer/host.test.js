@@ -31,11 +31,11 @@ test('plain JavaScript Remote decoration and Host manifest are valid', () => {
   assert.equal(descriptor.methods[2].method, 'preview')
   // The merged bundle owns one Host manifest for both services, so it validates
   // against the merged package and carries every invocation of the bundle.
-  const manifest = validateTypertManifest('dsh-chat-toolbox', createHostManifest())
+  const manifest = validateTypertManifest('dsh-toolbox', createHostManifest())
   assert.equal(manifest.face, 'host')
   assert.equal(manifest.model.services.length, 2)
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 29)
+  assert.equal(manifest.invocations.length, 30)
 })
 
 test('Host service activates with the current Cordis root protocol', async () => {
@@ -181,10 +181,47 @@ function hostStub({
 test('Host defaults allow slow reasoning routes to finish and show the rule button', () => {
   const config = PromptEnhancerService.Config({})
   assert.equal(config.timeoutMs, 180000)
+  assert.equal('contextEnabled' in config, false)
+  for (const key of ['referenceContext', 'referenceImages', 'referenceFiles']) assert.equal(config[key].get(), true)
   assert.equal(config.maxOutputTokens, 8192)
   assert.equal(config.ruleBadgeVisible.get(), true)
   assert.equal(PromptEnhancerService.Config({ ruleBadgeVisible: false }).ruleBadgeVisible.get(), false)
 })
+
+test('the live outer switch denies every public entry before touching providers or drafts', async () => {
+  const { service, captured } = hostStub()
+  let enabled = false
+  service.config = { ...service.config, enhancerEnabled: { get: () => enabled } }
+  const request = { sessionId: 'local', prompt: 'draft' }
+  for (const method of ['enhance', 'preview', 'listModels']) {
+    await assert.rejects(service[method](request), error => error.code === 'promptEnhancer/unavailable')
+  }
+  assert.deepEqual(captured, {})
+  assert.equal(service.pending.size, 0)
+  enabled = true
+  assert.deepEqual(await service.enhance(request), { text: 'Improved' })
+})
+
+for (const [stage, limit] of [['material', 15000], ['prepare', 30000], ['stream', 60000]]) {
+  test('Host bounds a stalled ' + stage + ' stage independently of the total deadline', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { service } = hostStub({ timeoutMs: 180000 })
+    const stall = () => new Promise(() => {})
+    if (stage === 'material') service.readContext = stall
+    if (stage === 'prepare') service.ctx.llm.prepareCall = stall
+    if (stage === 'stream') service.ctx.llm.prepareCall = () => ({ stream: async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      await stall()
+    } })
+    const work = service.enhance({ sessionId: 'local', prompt: 'test' })
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(limit - 1)
+    assert.equal(service.pending.size, 1)
+    t.mock.timers.tick(1)
+    await assert.rejects(work, error => error.code === 'promptEnhancer/timeout')
+    assert.equal(service.pending.size, 0)
+  })
+}
 
 test('Host uses the session route, least reasoning effort, JSON framing, and no agent submission', async () => {
   const { service, captured } = hostStub()
@@ -713,7 +750,7 @@ test('context off leaves the request byte-identical to the pre-context behavior'
   }
   const { service, captured } = hostStub({
     chunks: textChunks('Improved {{1}}'),
-    config: { contextEnabled: false },
+    config: { referenceContext: false, referenceImages: false, referenceFiles: false },
     services,
   })
   const result = await service.runEnhancement({

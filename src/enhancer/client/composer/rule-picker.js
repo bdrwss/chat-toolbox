@@ -41,7 +41,7 @@ export function createRulePickerController() {
       const available = entries.filter(([, check]) => {
         try { return check() !== false } catch { return false }
       })
-      const [owner] = (available.length > 0 ? available : entries).at(-1) ?? []
+      const [owner] = available.at(-1) ?? []
       if (owner === undefined) return false
       controller.open(owner, null)
       return true

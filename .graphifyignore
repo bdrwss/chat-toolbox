@@ -1,8 +1,0 @@
-# Graphify's own outputs (graph.json / reports / query memory) are not corpus.
-# Without this, hook rebuilds re-ingest graphify-out/memory/*.md as source docs.
-graphify-out/
-
-# Local editor / OS caches are not corpus either. Hook rebuilds use gitignore=False,
-# so these must be here rather than only in .gitignore.
-.trae/
-Microsoft/

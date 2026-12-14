@@ -89,6 +89,22 @@ test('only strict enhancement requests close nested composer metadata', () => {
   assert.throws(() => codec.create().parse({ ...request, documentSkipped: 0.5 }))
 })
 
+test('MCP health and inherited configuration confirmation survive the strict wire format', () => {
+  const overview = remote.methods['chatToolbox/mcpOverview'].result
+  const view = example(overview.jsonSchema)
+  view.requiresInheritanceConfirmation = true
+  view.servers[0].status.toolCallCount = 0
+  assert.deepEqual(overview.create().parse(view), view)
+  for (const method of ['mcpSaveServer', 'mcpRemoveServer']) {
+    const input = remote.methods['chatToolbox/' + method].input({ strict: true })
+    const body = example(input.jsonSchema)
+    body.request.confirmInheritance = true
+    assert.equal(input.create().parse(body).request.confirmInheritance, true)
+    body.request.confirmInheritance = false
+    assert.equal(input.create().safeParse(body).success, false)
+  }
+})
+
 test('toolbox nested drafts strip extra keys and confirmation flags must be true', () => {
   const save = remote.methods['chatToolbox/mcpSaveServer'].input({ strict: true })
   const draft = { transport: 'stdio', command: { js: 'command' } }

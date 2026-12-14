@@ -2,7 +2,7 @@ import { RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protoc
 // Keep the Typert base on the Context.root-compatible release used by the running DSH.
 import { buildUserInstruction, resolveEnhancementProfile, SYSTEM_PROMPT } from './profiles.js'
 import { readProfileConfig } from './compat.js'
-import { validateEnhancedStructure } from './workflow.js'
+import { ENHANCEMENT_LIMITS, validateEnhancedStructure } from './workflow.js'
 import { assembleContext, contextEnabled, emptyContextNotes, isEmptyNotes } from './host/context.js'
 import { failure, UNAVAILABLE_CODES } from './host/errors.js'
 import { ConfigSchema } from './host/schema.js'
@@ -10,6 +10,7 @@ import { collectEnhancedText, normalizeEnhancedText } from './host/stream.js'
 import { buildRepairPayload } from './host/repair.js'
 import { draftOnlyPayload, enhancementPayload, markRemote } from './host/payload.js'
 import { createHostManifest, PACKAGE } from '../host/manifest.js'
+import { enabled } from '../config/domains.js'
 
 /** Synthetic Session identity for settings-page previews (never persisted). */
 const PREVIEW_SESSION_ID = 'settings-preview'
@@ -28,7 +29,7 @@ export { SYSTEM_PROMPT }
 /**
  * Prompt enhancement Host service.
  *
- * The merged `dsh-chat-toolbox` plugin owns the Loader row, so this service is
+ * The merged `dsh-toolbox` plugin owns the Loader row, so this service is
  * constructed by the toolbox plugin with the same Context and the same resolved
  * configuration object. It registers the `promptEnhancer` Cordis service in that
  * fiber, which keeps it resolvable by the Typert Gateway exactly like a plugin
@@ -74,7 +75,12 @@ export class PromptEnhancerService extends TypertRemoteService {
     return work
   }
 
+  assertEnabled() {
+    if (!enabled(this.config, 'enhancerEnabled')) throw failure('unavailable', 'PromptCraft is disabled')
+  }
+
   async listModels(_request, signal) {
+    this.assertEnabled()
     const providers = await this.ctx.llm.listProviders()
     const groups = await Promise.all(providers.map(async provider => {
       try {
@@ -111,6 +117,7 @@ export class PromptEnhancerService extends TypertRemoteService {
   }
 
   async runEnhancement(request, callerSignal) {
+    this.assertEnabled()
     if (typeof request.prompt !== 'string' || request.prompt.trim() === '') {
       throw failure('empty-input', 'Enter a prompt before enhancing it')
     }
@@ -135,6 +142,7 @@ export class PromptEnhancerService extends TypertRemoteService {
    * instead. Custom profiles always use their own persisted route.
    */
   async runPreview(request, callerSignal) {
+    this.assertEnabled()
     if (typeof request.prompt !== 'string' || request.prompt.trim() === '') {
       throw failure('empty-input', 'Enter a sample prompt before previewing it')
     }
@@ -205,11 +213,18 @@ export class PromptEnhancerService extends TypertRemoteService {
     const timeout = new AbortController()
     // The timer starts before context assembly: reading a large file is part of
     // the wait the user experiences, so it has to be inside the deadline.
-    const timer = setTimeout(() => {
+    const expire = () => {
       timedOut = true
       timeout.abort(new Error('Prompt enhancement timed out'))
-    }, this.config.timeoutMs)
+    }
+    const timer = setTimeout(expire, this.config.timeoutMs ?? ENHANCEMENT_LIMITS.total)
     timer.unref?.()
+    let stageTimer
+    const limitStage = ms => {
+      clearTimeout(stageTimer)
+      stageTimer = setTimeout(expire, ms)
+      stageTimer.unref?.()
+    }
     const signal = AbortSignal.any([callerSignal, this.lifetime.signal, timeout.signal])
     // Some subscription channels (measured: our-free-model's zcode lane) rewrite
     // system-role messages into user turns, so a system-only instruction arrives
@@ -218,6 +233,7 @@ export class PromptEnhancerService extends TypertRemoteService {
     // keeps it adjacent to the payload on every wire.
     const invoke = async (options, maxTokens = this.config.maxOutputTokens) => {
       signal.throwIfAborted()
+      limitStage(ENHANCEMENT_LIMITS.prepare)
       const call = await this.ctx.llm.prepareCall({
         provider: route.provider,
         model: route.model,
@@ -237,6 +253,8 @@ export class PromptEnhancerService extends TypertRemoteService {
         return reasoningEffort === undefined ? controls : { ...controls, reasoningEffort }
       })
       signal.throwIfAborted()
+      const onChunk = () => limitStage(ENHANCEMENT_LIMITS.streamIdle)
+      onChunk()
       return await collectEnhancedText(call.stream({
         ...call.config,
         messages: [{
@@ -249,7 +267,7 @@ export class PromptEnhancerService extends TypertRemoteService {
         sessionId,
         purpose: 'prompt-enhancer',
         signal,
-      }), { maxOutputBytes: this.config.maxOutputBytes, signal, originalPrompt: payload.prompt })
+      }), { maxOutputBytes: this.config.maxOutputBytes, signal, originalPrompt: payload.prompt, onChunk })
     }
     /**
      * Retry only a real token-limit stop. A new prepared call is mandatory:
@@ -277,6 +295,7 @@ export class PromptEnhancerService extends TypertRemoteService {
       }
     }
     const run = async () => {
+      limitStage(ENHANCEMENT_LIMITS.material)
       const assembled = await this.readContext(material, profile, sessionId, signal)
       signal.throwIfAborted()
       const modelPayload = assembled.context === undefined ? payload : { ...payload, context: assembled.context }
@@ -339,6 +358,7 @@ export class PromptEnhancerService extends TypertRemoteService {
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort)
       clearTimeout(timer)
+      clearTimeout(stageTimer)
     }
   }
 }

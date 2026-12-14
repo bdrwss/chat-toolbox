@@ -8,10 +8,6 @@
  * either floor is missed. COVERAGE_MIN_LINE / COVERAGE_MIN_BRANCH override the
  * defaults. It also writes the summary into the GitHub step summary in CI.
  *
- * The floors are the merged tree's measured baseline (≈91% line / 78% branch),
- * not the standalone prompt-enhancer's 96/90: the toolbox half is DOM-heavy UI
- * code that never had a coverage gate, and the floor exists to stop the merged
- * suite from regressing, not to claim the same shape as either original.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -21,7 +17,7 @@ import process from 'node:process'
 const MIN_LINE = Number(process.env.COVERAGE_MIN_LINE ?? 90)
 const MIN_BRANCH = Number(process.env.COVERAGE_MIN_BRANCH ?? 77)
 const patterns = process.argv.slice(2)
-if (patterns.length === 0) patterns.push('tests/*.test.js', 'tests/enhancer/*.test.js')
+if (patterns.length === 0) patterns.push('tests/**/*.test.js')
 
 const run = spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...patterns], {
   encoding: 'utf8',
