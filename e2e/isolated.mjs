@@ -2,6 +2,7 @@
 /** Local tarball runner. Only a fresh profile created here can reach the live smoke test. */
 import { existsSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join, parse, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
@@ -22,7 +23,11 @@ async function isolate() {
   if (!(await lstat(parent)).isDirectory()) throw new Error('Invalid validation directory')
   const dir = await mkdtemp(join(parent, 'e2e-'))
   const home = join(dir, 'user')
-  const temp = join(dir, 'temp')
+  // Chrome's Linux ProcessSingleton puts its socket under $TMPDIR; the full
+  // path must fit the ~108-byte sun_path limit. A temp dir inside the deep
+  // .validation/e2e-*/ path overflows it on CI checkouts, so POSIX runs use
+  // a short directory under the system temp root. Windows keeps it local.
+  const temp = windows ? join(dir, 'temp') : await mkdtemp(join(tmpdir(), 'dsh-e2e-'))
   const workspace = join(dir, 'workspace')
   const env = {
     HOME: home, USERPROFILE: home, DSH_HOME: join(dir, 'dsh'),
