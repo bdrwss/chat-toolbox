@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { scratch } from '../isolated-home.js'
+import { backupExperts, parseBackup } from '../../src/hub/expert-transfer.js'
 import {
   EXPERT_ID_PREFIX,
   applyPersona,
@@ -89,6 +90,36 @@ async function settledOverview(store) {
   assert.ok(overview.experts.every(expert => expert.status !== 'pending'))
   return overview
 }
+
+test('JSON backup migrates between stores and registers the original personas', async () => {
+  const experts = [VALID, { id: 'standard', name: '同名 ID', base: 'standard', prompt: '第一行\n\n"第二行" 🧰' }]
+  const source = await fixture({ experts })
+  const target = await fixture({ experts: [] })
+  const backup = await backupExperts({
+    expertsOverview: source.store.overview,
+    expertsRead: ({ id, kind }) => source.store.read(id, kind),
+  })
+  assert.deepEqual(JSON.parse(backup), { experts })
+  const rows = parseBackup('\uFEFF' + backup, (await target.store.overview()).presets, key => key)
+  for (const expert of rows) {
+    const saved = await target.store.save({ expert })
+    assert.equal(saved.expert.status, 'registered')
+    assert.equal(target.presets.definitions.get(saved.expert.presetId).plugins[0].config.prefix, expert.prompt)
+  }
+  assert.deepEqual(JSON.parse(await readFile(target.file, 'utf8')), { experts })
+})
+
+test('invalid imports are rejected before saving and denied reads never produce partial backups', async () => {
+  const parse = experts => parseBackup(JSON.stringify({ experts }), [{ id: 'standard' }], key => key)
+  for (const extra of [VALID, null, { ...VALID, id: 'other', prompt: '' }, { ...VALID, id: 'other', extra: true }]) {
+    assert.throws(() => parse([VALID, extra]), /hubTransferInvalid/)
+  }
+  assert.throws(() => parse([{ ...VALID, base: 'missing' }]), /hubExpertErrorBaseUnknown/)
+  await assert.rejects(backupExperts({
+    expertsOverview: () => ({ experts: [VALID, { id: 'other' }] }),
+    expertsRead: ({ id }) => id === VALID.id ? { ...VALID, kind: 'expert' } : { ok: false, error: { code: 'denied' } },
+  }), /denied/)
+})
 
 test('a valid expert is accepted and trimmed', () => {
   const result = validateExpert({ ...VALID, name: '  法律审阅  ', description: '  ' })

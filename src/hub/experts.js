@@ -12,10 +12,10 @@
  */
 import { symbols } from '@deepseek-ai/cordis'
 import { readJson, writeJson } from '../shared/json-store.js'
-import { EXPERT_LIMITS, message, storeError as expertError, text, validateFields } from './fields.js'
+import { EXPERT_LIMITS, message, storeError as expertError, text, validateExpert } from './fields.js'
 import { readPresets } from './status.js'
 
-export { EXPERT_LIMITS }
+export { EXPERT_LIMITS, validateExpert }
 
 /** Preset id prefix that keeps a plugin expert apart from every Host preset. */
 export const EXPERT_ID_PREFIX = 'chat-toolbox-expert-'
@@ -24,15 +24,6 @@ const PERSONA_ROW = '@deepseek-ai/dsh-persona'
 // Cordis can wrap a service on each lookup. Compare its identity only, and
 // keep calling the wrapper so registrations belong to the plugin's context.
 const registryOf = service => service?.[symbols.original] ?? service
-// Preserve the order of fields on disk. The base id comes from the Host.
-const { id, name, description, prompt } = EXPERT_LIMITS
-const FIELDS = Object.entries({ id, name, description, base: Infinity, prompt })
-
-export function validateExpert(input) {
-  const result = validateFields(input, FIELDS, 'id', 'description')
-  return result.ok ? { ok: true, expert: result.values } : result
-}
-
 /** Preserve file order and the first valid entry per id. */
 function indexStored(list) {
   const items = new Map()

@@ -19,3 +19,12 @@ export function validateFields(input, fields, key, optional) {
   }
   return Object.keys(errors).length ? { ok: false, errors } : { ok: true, values }
 }
+
+// Preserve the order of fields on disk. The base id comes from the Host.
+const { id, name, description, prompt } = EXPERT_LIMITS
+const FIELDS = Object.entries({ id, name, description, base: Infinity, prompt })
+
+export function validateExpert(input) {
+  const result = validateFields(input, FIELDS, 'id', 'description')
+  return result.ok ? { ok: true, expert: result.values } : result
+}
