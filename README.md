@@ -47,4 +47,6 @@ node e2e/isolated.mjs $package all
 
 `pnpm check` 逐文件检查语法，`pnpm lint` 将警告视为错误，`pnpm test` 包括内存重建与 `client.js` 逐字节比较。`pnpm coverage` 重跑测试并要求行覆盖率至少 90%、分支至少 77%。构建只从 `src/client.js` 生成浏览器文件。`index.js` 和 `remote.js` 是手写入口。
 
+版本线、`v0.0.1` 标签与 npm 发布状态、发布凭证（Trusted Publisher/OIDC）说明见 [docs/RELEASES.md](docs/RELEASES.md)。把全局 `dsh` 从 0.2.2-rc.5 升级到 0.3.0-rc.2 的路径与影响见 [docs/DSH-0.3.0-rc.2-升级说明.md](docs/DSH-0.3.0-rc.2-升级说明.md)。
+
 [中文详情](docs/DETAIL.zh.md) · [English](docs/DETAIL.md) · [日本語](docs/DETAIL.ja.md) · [한국어](docs/DETAIL.ko.md) · [第三方许可](NOTICE.md)

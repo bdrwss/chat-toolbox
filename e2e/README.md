@@ -53,14 +53,14 @@ CI 通过 `all` 检查安装包的行为和次数。布局、菜单、未改归�
 
 ## 隔离和故障定位
 
-每次运行都会在 `.validation/e2e-*/` 新建用户目录、`DSH_HOME`、web profile、工作区、缓存和临时目录。脚本通过 `dsh --profile web --dump-config` 初始化配置，使用 [profile-patch.yml](profile-patch.yml) 跳过首次启动界面，并指定独立工作区。随后调用 `dsh plugin --profile web add` 安装本地归档，禁用安装脚本。
+每次运行都会在 `.validation/e2e-*/` 新建用户目录、`DSH_HOME`、web profile、工作区与缓存。临时目录在 Windows 上位于该目录下；在 POSIX 上位于系统临时目录的 `dsh-e2e-*` 下，以保持路径较短——Chrome 的 Linux ProcessSingleton 把 socket 放在 `$TMPDIR` 下，路径超过 Unix socket 的 `sun_path` 上限（约 108 字节）时 Chrome 会直接 FATAL，GitHub 检出路径较深时曾因此失败。脚本通过 `dsh --profile web --dump-config` 初始化配置，使用 [profile-patch.yml](profile-patch.yml) 跳过首次启动界面，并指定独立工作区。随后调用 `dsh plugin --profile web add` 安装本地归档，禁用安装脚本。
 
 仅 `smoke` 和 `all` 启动绑定到 `127.0.0.1` 随机端口的 `dsh web`。启动认证信息只在进程内存中传给私密浏览器上下文。脚本拒绝外部地址，不打印 DSH 原始输出、页面文本或异常详情，不保存截图，不发送聊天消息，不触发模型增强。已有草稿会导致检查失败。
 
 正常退出、异常和可捕获的中断均会关闭本次启动的浏览器及服务进程树。隔离目录保留在本地，工作区的模拟几何测量写入本次目录下的 `artifacts/`。请勿分享整个运行目录。强制终止系统进程或断电时，退出钩子可能无法运行。
 
-退出码 `0` 表示通过，`1` 表示初始化或回归失败，`64` 表示参数错误。排查时先查看最后一个阶段名，再单独重跑该组。安装阶段检查 CLI 与 pnpm 是否可用、归档内容和依赖源连通性。浏览器阶段检查 `E2E_BROWSER`。无需复制认证信息或打开调试日志。
+退出码 `0` 表示通过，`1` 表示初始化或回归失败，`64` 表示参数错误。排查时先查看最后一个阶段名，再单独重跑该组；设置 `E2E_DEBUG=1` 可在失败时输出底层错误与 Chrome stderr 尾部（可能含本机路径，请勿公开分享日志）。安装阶段检查 CLI 与 pnpm 是否可用、归档内容和依赖源连通性。浏览器阶段检查 `E2E_BROWSER`。无需复制认证信息或打开调试日志。
 
 ## CI
 
-[独立 E2E 工作流](../.github/workflows/e2e.yml) 在面向 main 的 PR、main 推送和手动触发时使用 Ubuntu、Node 22 及固定版本的 DSH。它构建本地归档，在运行器临时前缀中准备 CLI，随后执行 `all`。工作流与主 CI 分开，失败会显示在独立检查中。是否阻止合并取决于仓库的分支保护设置。工作流不发布包，不上传日志、截图或验证目录。
+[独立 E2E 工作流](../.github/workflows/e2e.yml) 在面向 main 的 PR、main 推送和手动触发时使用 Ubuntu（`ubuntu-latest`，2026-12-15 实际为 ubuntu-26.04 镜像，自带 Chrome 158）、Node 22 及固定版本的 DSH。它构建本地归档，在运行器临时前缀中准备 CLI，随后执行 `all`。工作流与主 CI 分开，失败会显示在独立检查中。是否阻止合并取决于仓库的分支保护设置。工作流不发布包，不上传日志、截图或验证目录。2026-12-15 修复隔离临时目录后，GitHub E2E run `49425004165` 七组全部 PASS。
