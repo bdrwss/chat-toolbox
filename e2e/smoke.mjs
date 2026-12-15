@@ -230,8 +230,8 @@ async function checkToolPersistence(cdp) {
       control.click()
       return true
     }, { args: [[settingsZh.settingsNav, settingsEn.settingsNav]], label: 'toolbox navigation' })
-    await waitFor(cdp, () => ['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'mcpEnabled']
-      .every(name => document.getElementById('dsh-mr-' + name)?.disabled === false), { label: 'six live switches' })
+    await waitFor(cdp, () => ['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled']
+      .every(name => document.getElementById('dsh-mr-' + name)?.disabled === false), { label: 'five live switches' })
   }
   const checkBar = expected => waitFor(cdp, on => {
     const toggle = document.getElementById('dsh-mr-sidebarActivityBar')
@@ -240,7 +240,7 @@ async function checkToolPersistence(cdp) {
       && document.getElementById('dsh-mr-enhancerEnabled')?.checked === true
   }, { args: [expected], label: 'saved activity bar setting and style ownership' })
   const toggle = () => evaluate(cdp, () => document.getElementById('dsh-mr-sidebarActivityBar').click())
-  console.log('  Open the native toolbox section and check all six switches')
+  console.log('  Open the native toolbox section and check all five switches')
   await openTools()
   await checkBar(true)
   console.log('  Turn off the activity bar in the isolated profile')

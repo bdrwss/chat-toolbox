@@ -24,7 +24,17 @@ test('browser artifact is a self-contained loader with only baseline externals',
     // The hub has one entry only: its left-navigation panel. It must not be
     // projected into plugin details or duplicated as a standalone MCP section.
     'plugins.detail.section',
-    'chat-toolbox-mcp',
+    '"chat-toolbox-mcp"',
+    'dsh-mcp-page',
+    'hubTabConnectors',
+    'mcpOverview',
+    'mcpSaveServer',
+    'mcpRemoveServer',
+    'mcpRestartServer',
+    'mcpProbeServer',
+    'mcpStatuses',
+    'mcpEnabled',
+    'chat-toolbox-mcp-health',
   ]) {
     assert.equal(artifact.includes(forbidden), false, `forbidden browser pattern: ${forbidden}`)
   }
@@ -42,6 +52,7 @@ test('browser artifact is a self-contained loader with only baseline externals',
   }
   // Both merged feature halves must survive minification into the one bundle.
   for (const marker of [
+    'chat-toolbox-json-import',
     'promptEnhancer',
     'chatToolbox',
     'prompt-enhancer.button',

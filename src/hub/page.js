@@ -1,6 +1,5 @@
 /**
- * 专家 · 技能 · 连接器 hub: one left-navigation entry and one full page with
- * three tabs.
+ * 专家 · 技能 hub with two tabs and one sidebar entry.
  *
  * The entry uses the Host's own global-panel mechanism: an icon registered in
  * `sidebar.panellist` and a page registered in the `main` keyed slot under the
@@ -8,7 +7,7 @@
  * Every tab stays mounted while inactive, so a search or a half-written form
  * survives a tab switch.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { DIALOG_STYLES } from '../shared/dialog.js'
 import { SETTINGS_STYLES } from '../shared/settings-ui.js'
 import { TOAST_STYLES, ToastViewport, useToasts } from '../shared/toast.js'
@@ -29,26 +28,19 @@ const HUB_PANEL_ORDER = 20
 const TABS = Object.freeze([
   { id: 'experts', label: 'hubTabExperts', Icon: ExpertIcon },
   { id: 'skills', label: 'hubTabSkills', Icon: SkillIcon },
-  { id: 'connectors', label: 'hubTabConnectors' },
 ])
 
 const noopSubscribe = () => () => {}
 const undefinedSnapshot = () => undefined
 
 // A tab refresh has newer counts than the initial status, even if that
-// request finishes last. Keep only summary fields, never the connector drafts.
+// request finishes last.
 function useHubStatus(remote) {
   const [base, setBase] = useState()
   const [experts, setExperts] = useState()
-  const [connectors, setConnectors] = useState()
-  const source = useMemo(() => ({
-    experts({ available, presetCount }) {
-      if (Number.isInteger(presetCount)) setExperts({ available, count: presetCount })
-    },
-    connectors({ available, writable, servers }) {
-      setConnectors({ available, writable, count: servers.length })
-    },
-  }), [])
+  const onOverview = useCallback(({ available, presetCount }) => {
+    if (Number.isInteger(presetCount)) setExperts({ available, count: presetCount })
+  }, [])
   useEffect(() => {
     let disposed = false
     void callHubRemote(remote, 'hubStatus')
@@ -56,30 +48,17 @@ function useHubStatus(remote) {
       .catch(() => { /* Older Hosts keep the static subtitle. */ })
     return () => { disposed = true }
   }, [remote])
-  return { source, status: base && { skills: base.skills, experts: experts ?? base.experts, connectors: connectors ?? base.connectors } }
+  return { onOverview, status: base && { skills: base.skills, experts: experts ?? base.experts } }
 }
 
-function heading(t, flags, key) {
-  if (flags.hubEnabled === false) return t('hubTabConnectors')
-  if (flags.mcpEnabled === false) return t('hubLibrary')
-  return t(key)
+export function HubPage(props) {
+  const [tab, setTab] = useState('experts')
+  const key = useRemoteKey(props.remote)
+  return h(HubContent, { ...props, key, tab, setTab })
 }
 
-// The client composition root supplies the connector surface. Neither domain imports its sibling.
-export function createHub({ Page, Icon }) {
-  function HubPage(props) {
-    const flags = props.flags ?? {}
-    const tabs = TABS.filter(entry => entry.id === 'connectors' ? flags.mcpEnabled !== false : flags.hubEnabled !== false)
-    const [selected, setTab] = useState('experts')
-    const tab = tabs.find(item => item.id === selected)?.id ?? tabs[0]?.id
-    const key = useRemoteKey(props.remote)
-    if (!tab) return null
-    return h(HubContent, { ...props, key, tab, tabs, flags, setTab, Page, Icon })
-  }
-  return { HubPage, registerHub: (ctx, remote, flags = {}) => register(ctx, remote, flags, HubPage) }
-}
-
-function HubContent({ remote, t, startSession, sessionId: explicitSessionId, selection, tab, tabs, flags, setTab, Page, Icon }) {
+function HubContent({ remote, t, startSession, sessionId: explicitSessionId, selection, tab, setTab }) {
+  const tabs = TABS
   const subscribe = useCallback(listener => selection.subscribe(listener), [selection])
   const hasSelection = typeof selection?.subscribe === 'function' && typeof selection.getSnapshot === 'function'
   const storedSessionId = React.useSyncExternalStore(
@@ -88,22 +67,17 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
     undefinedSnapshot,
   )
   const sessionId = explicitSessionId ?? storedSessionId
-  const { source, status } = useHubStatus(remote)
+  const { onOverview, status } = useHubStatus(remote)
   const tabIndex = tabs.findIndex(entry => entry.id === tab)
   const tabRefs = useRef([])
   // One toast list for the whole page: every tab reports into it, so toasts
   // from different tabs stack in one place instead of overlapping.
   const toasts = useToasts()
 
-  const summary = (source, key, params) => {
-    if (source?.available !== true) return
-    const count = source.count ?? 0
-    return t(count === 1 ? `${key}One` : key, { count, ...params })
-  }
+  const count = status?.experts?.count ?? 0
   const description = status ? [
-    flags.hubEnabled !== false && summary(status.experts, 'hubExpertsSummary'),
-    flags.hubEnabled !== false && (status.skills?.registry === true || status.skills?.sessionCatalog === true) ? t('hubSkillsSummary') : undefined,
-    flags.mcpEnabled !== false && summary(status.connectors, 'hubConnectorsSummary', { mode: t(status.connectors?.writable === true ? 'hubWritable' : 'hubReadOnly') }),
+    status.experts?.available === true && t(count === 1 ? 'hubExpertsSummaryOne' : 'hubExpertsSummary', { count }),
+    (status.skills?.registry === true || status.skills?.sessionCatalog === true) && t('hubSkillsSummary'),
   ].filter(Boolean).join(' · ') : ''
 
   // The arrow keys, Home, and End move between the tabs and select the one
@@ -124,8 +98,8 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
   return h('div', { className: 'dsh-ct-hub' },
     h('style', null, SETTINGS_STYLES, HUB_STYLES, DIALOG_STYLES, TOAST_STYLES),
     h('header', { className: 'dsh-ct-hub-head' },
-      h('h2', null, heading(t, flags, 'hubTitle')),
-      description === '' ? h('p', { className: 'dsh-ct-hub-sub' }, heading(t, flags, 'hubSubtitle'))
+      h('h2', null, t('hubTitle')),
+      description === '' ? h('p', { className: 'dsh-ct-hub-sub' }, t('hubSubtitle'))
         : h('p', { className: 'dsh-ct-hub-summary' }, description)),
     h('div', { className: 'dsh-mr-tabs dsh-ct-hub-tabs', role: 'tablist', 'aria-label': t('hubTabsLabel'),
       style: { gridTemplateColumns: `repeat(${tabs.length},minmax(0,1fr))`, maxWidth: `${tabs.length * 120}px` } },
@@ -147,7 +121,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
         tabIndex: tab === entry.id ? 0 : -1,
         onClick: () => { setTab(entry.id) },
         onKeyDown: event => moveTab(event, index),
-      }, h(entry.Icon ?? Icon, { size: 15 }), t(entry.label)))),
+      }, h(entry.Icon, { size: 15 }), t(entry.label)))),
     h('div', { className: 'dsh-ct-hub-body' },
       tabs.map(entry => h('div', {
         key: entry.id,
@@ -157,10 +131,8 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
         className: 'dsh-ct-hub-panel',
         hidden: tab !== entry.id,
       }, entry.id === 'experts'
-        ? h(ExpertsTab, { remote, t, startSession, toasts, onOverview: source.experts })
-        : entry.id === 'skills'
-          ? h(SkillsTab, { remote, t, sessionId, toasts })
-          : h(Page, { remote, t, embedded: true, active: tab === 'connectors', toasts, onOverview: source.connectors })))),
+        ? h(ExpertsTab, { remote, t, startSession, toasts, onOverview })
+        : h(SkillsTab, { remote, t, sessionId, toasts })))),
     h(ToastViewport, { toasts: toasts.toasts, onDismiss: toasts.dismiss, closeLabel: t('hubCloseToast') }))
 }
 
@@ -171,8 +143,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
  * @param {object} remote The plugin's `chatToolbox` Remote namespace.
  * @returns {() => void} Disposer that withdraws both registrations.
  */
-function register(ctx, remote, flags, HubPage) {
-  if (flags.hubEnabled === false && flags.mcpEnabled === false) return () => {}
+export function registerHub(ctx, remote) {
   const t = ctx.locale.bind(NS)
   // Starting a session with one preset is the Host workspace UI's own action;
   // a build without it leaves 「使用」 unavailable instead of failing the page.
@@ -195,13 +166,13 @@ function register(ctx, remote, flags, HubPage) {
     id: HUB_PANEL_ID,
     order: HUB_PANEL_ORDER,
     locale: NS,
-    label: () => heading(t, flags, 'hubNav'),
+    label: () => t('hubNav'),
   }, HubPanelIcon)))
   guarded('main', () => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: HUB_PANEL_ID,
     locale: NS,
-    inject: () => ({ remote, startSession, selection, flags }),
+    inject: () => ({ remote, startSession, selection }),
   }, HubPage)))
   return () => {
     for (const dispose of [...disposers].reverse()) {

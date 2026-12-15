@@ -15,23 +15,11 @@ export async function readPresets(service) {
   }
 }
 
-async function readConnectors(mcp) {
-  try {
-    const { available, writable, servers, unavailableReason } = await mcp?.overview?.() ?? {}
-    const count = Array.isArray(servers) ? servers.length : 0
-    const result = { available: available === true, writable: writable === true, count }
-    if (typeof unavailableReason === 'string') result.reason = unavailableReason
-    return result
-  } catch {
-    return { available: false, writable: false, count: 0 }
-  }
-}
-
 /**
  * Read every hub source once.
- * @param {{ presets?: unknown, skills?: unknown, sessionCatalog?: unknown, mcp?: unknown }} sources Live Host services.
+ * @param {{ presets?: unknown, skills?: unknown, sessionCatalog?: unknown }} sources Live Host services.
  * @param {AbortSignal} [signal] Caller lifetime.
- * @returns {Promise<{ experts: object, skills: object, connectors: object }>}
+ * @returns {Promise<{ experts: object, skills: object }>}
  */
 export async function readHubStatus(sources, signal) {
   signal?.throwIfAborted()
@@ -45,7 +33,5 @@ export async function readHubStatus(sources, signal) {
     registry: typeof sources?.skills?.list === 'function',
     sessionCatalog: typeof sources?.sessionCatalog?.list === 'function',
   }
-  const connectors = await readConnectors(sources?.mcp)
-  signal?.throwIfAborted()
-  return { experts, skills, connectors }
+  return { experts, skills }
 }

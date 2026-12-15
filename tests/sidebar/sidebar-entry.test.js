@@ -1058,9 +1058,7 @@ test('DOCK_MENU_STYLES reveals the pin on hover or keyboard focus and outlines b
 
 test('SIDEBAR_ACTIVITY_BAR_STYLES pins the footer lane above the avatar with icon-only occupants', () => {
   const css = SIDEBAR_ACTIVITY_BAR_STYLES
-  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*calc\(var\(--dsh-mr-lane-base, 52px\) \+ var\(--dsh-mr-status-count, 0\) \* 40px\);[^}]*width:\s*40px;/s)
-  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state\]\)\s*\{[^}]*display:\s*flex\s*!important;[^}]*flex-direction:\s*column;/s,
-    'the footer lane always stacks vertically, independent of host CSS')
+  assert.match(css, /div:has\(> \[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block-end:\s*calc\(52px \+ var\(--dsh-mr-status-count, 0\) \* 40px\);[^}]*width:\s*40px;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state='menu'\]\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state\]\s*\{\s*display:\s*flex;\s*flex-direction:\s*row;\s*flex-wrap:\s*nowrap;/s)
   assert.match(css, /\[data-slot='sidebar\.footer\.action'\]\[data-chat-toolbox-dock-state\] button\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
@@ -1082,7 +1080,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES hides the status pill and paints an icon-only 
   // The suppression is a document-level attribute rule, so nodes React mounts
   // during the collapse/expand commit are hidden before their first paint.
   assert.match(css, /&\[data-chat-toolbox-update-active\][^{]*\[data-sidebar-toggle\][^{]*\[role='img'\][^{]*\{\s*display:\s*none\s*!important;/s)
-  assert.match(css, /body > \[data-chat-toolbox-dock-host\]\s*\{[^}]*position:\s*fixed;[^}]*flex-direction:\s*column;[^}]*left:\s*5px;[^}]*bottom:\s*var\(--dsh-mr-lane-fixed-base, 52px\);/s)
+  assert.match(css, /body > \[data-chat-toolbox-dock-host\]\s*\{[^}]*position:\s*fixed;[^}]*flex-direction:\s*column;[^}]*left:\s*5px;[^}]*bottom:\s*52px;/s)
   assert.match(css, /body > \[data-chat-toolbox-dock-host\] > button\[data-chat-toolbox-status-dock\]\s*\{[^}]*width:\s*36px !important;[^}]*height:\s*36px !important;/s)
   assert.match(css, /\[data-chat-toolbox-status-dock\]\s*\{[^{}]*button:is\(:hover, :active\):not\(:disabled\):not\(\[aria-disabled="true"\]\):is\(&\),[^{}]*\{[^}]*interactive-bg-hover/s)
 })

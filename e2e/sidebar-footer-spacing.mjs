@@ -137,17 +137,16 @@ await withIsolatedPage(900, 820, async cdp => {
 
   console.log(JSON.stringify(outcome, null, 2))
   assert.equal(outcome.overlap, false, 'buttons must not overlap')
-  // Only the docked icons are aligned to the activity-bar rail. The account
-  // button is host-owned and keeps its native position and box.
-  for (const box of [outcome.remote, outcome.update]) {
-    assert.equal((box.left + box.right) / 2, 23, 'each docked icon is centred in the 46px rail')
+  for (const box of [outcome.remote, outcome.update, outcome.account]) {
+    assert.equal((box.left + box.right) / 2, 23, 'each button is centred in the 46px rail')
   }
-  // Docked icons share the lane's 4px rhythm; the gap to the native account
-  // button only needs to clear it.
+  assert.ok(Math.abs(outcome.gaps.remoteToUpdate - outcome.gaps.updateToAccount) <= 1,
+    `vertical gaps differ: ${JSON.stringify(outcome.gaps)}`)
+  // Both should be the lane's 4px rhythm (subpixel rounding tolerated).
   assert.ok(Math.abs(outcome.gaps.remoteToUpdate - 4) <= 1,
     `Remote→update gap should be 4px, got ${outcome.gaps.remoteToUpdate}`)
-  assert.ok(outcome.gaps.updateToAccount >= 4,
-    `update→account gap must clear the account icon: ${outcome.gaps.updateToAccount}`)
+  assert.ok(Math.abs(outcome.gaps.updateToAccount - 4) <= 1,
+    `update→account gap should be 4px, got ${outcome.gaps.updateToAccount}`)
   console.log('PASS footer spacing', outcome.gaps)
 
   const tooltip = await evaluate(cdp, async () => {

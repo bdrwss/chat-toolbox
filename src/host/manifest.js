@@ -40,11 +40,6 @@ const toolboxMembers = serviceMembers('chatToolbox', {
   purgeResidues: 'Delete untracked file residues listed by a recall toast, confined to the session workspace.',
   uiOptions: 'Read the live UI feature toggles derived from the plugin configuration.',
   translateChat: 'Machine-translate conversation row fragments to Chinese, one result per fragment so a failure cannot drop the batch.',
-  mcpOverview: 'Read the profile MCP manager row: configured servers with drafts and origins, plus registered and retained servers.',
-  mcpStatuses: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile.',
-  mcpSaveServer: 'Add, edit, rename, enable, or disable one configured MCP server.',
-  mcpRemoveServer: 'Delete a user-added MCP server or restore an inherited one to its base entry.',
-  mcpProbeServer: 'Probe one saved MCP server without touching its live instance.',
   expertsOverview: 'Read the Host presets and the plugin own experts, each with its registration state.',
 })
 const enhancerMembers = serviceMembers('promptEnhancer', {
@@ -55,18 +50,10 @@ const enhancerMembers = serviceMembers('promptEnhancer', {
 
 // Nested wire schemas that the Host exposes as named types. References are
 // keyed by identity so unrelated objects with similar fields stay independent.
-const server = schemas.McpOverview.properties.servers.items
-const draft = server.properties.draft
 const named = {
   SlashRow: schemas.ScanSlashResult.properties.rows.items,
   SlashTranslation: schemas.TranslateSlashResult.properties.translations.items,
   ChatTranslation: schemas.TranslateChatResult.properties.translations.items,
-  McpConfigValue: draft.properties.command,
-  McpReconnect: draft.properties.reconnect,
-  McpDraft: draft,
-  McpStatusView: server.properties.status,
-  McpServerView: server,
-  McpStatusEntry: schemas.McpStatusesResult.properties.servers.items,
   ExpertView: schemas.ExpertsOverview.properties.experts.items,
   SkillView: schemas.SkillsOverview.properties.skills.items,
   ContextNotes: schemas.EnhanceResult.properties.notes,
@@ -76,9 +63,6 @@ const refs = new Map(Object.entries(named).map(([name, schema]) => [schema, name
 // The Host guarantees these flags and UI options even though the wire also
 // accepts old peers. Preserve the public aliases and declaration order.
 const overrides = {
-  McpConfigValue: 'string | { js: string }',
-  McpRemoveResult: '{ removed: true }',
-  McpRestartResult: '{ restarted: true }',
   ExpertsRemoveResult: '{ removed: true }',
   SkillsReadResult: 'SkillView & { content?: string; truncated?: boolean }',
   SkillsSaveResult: '{ name: string; path: string; managed: true }',
@@ -113,13 +97,11 @@ const toolboxTypes = serviceTypes(`
   UndoRecallResult PurgeResiduesRequest PurgeResiduesResult UiOptionsResult VersionsRequest VersionsResult RestoreVersionRequest RestoreVersionResult
   ScanSlashRequest SlashRow ScanSlashResult TranslateSlashRequest SlashTranslation
   TranslateSlashResult SaveSlashOverridesRequest SaveSlashOverridesResult TranslateChatRequest
-  ChatTranslation TranslateChatResult McpConfigValue McpReconnect McpDraft McpStatusView
-  McpServerView McpOverview McpStatusEntry McpStatusesResult McpSaveRequest McpSaveResult
-  McpRemoveRequest McpRemoveResult McpProbeRequest McpProbeResultView McpRestartRequest
-  McpRestartResult HubStatus ExpertView ExpertsOverview ExpertsReadRequest ExpertsReadResult
+  ChatTranslation TranslateChatResult
+  HubStatus ExpertView ExpertsOverview ExpertsReadRequest ExpertsReadResult
   ExpertsSaveRequest ExpertsSaveResult ExpertsRemoveRequest ExpertsRemoveResult SkillView
   SkillsOverviewRequest SkillsOverview SkillsReadRequest SkillsReadResult SkillsSaveRequest
-  SkillsSaveResult SkillsRemoveRequest SkillsRemoveResult
+  SkillsSaveResult SkillsRemoveRequest SkillsRemoveResult ReviewToolsResult
 `)
 const enhancerTypes = serviceTypes(`
   EnhanceRequest PreviewRequest ContextNotes EnhanceResult ModelListResult

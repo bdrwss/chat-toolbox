@@ -12,7 +12,7 @@ test('a DSH without any source reports every source as unavailable', async () =>
   const status = await readHubStatus({})
   assert.deepEqual(status.experts, { available: false, count: 0, reason: 'presets-missing' })
   assert.deepEqual(status.skills, { registry: false, sessionCatalog: false })
-  assert.deepEqual(status.connectors, { available: false, writable: false, count: 0 })
+  assert.deepEqual(Object.keys(status), ['experts', 'skills'])
 })
 
 test('presets are counted and the default id is reported', async () => {
@@ -43,9 +43,9 @@ test('the summary counts usable preset ids and reports an invalid registry as un
   assert.deepEqual(await status(() => ({})), { available: false, count: 0, reason: 'presets-failed' })
 })
 
-test('cancellation while reading the final source discards the summary', async () => {
+test('cancellation while reading presets discards the summary', async () => {
   const controller = new AbortController()
-  await assert.rejects(readHubStatus({ mcp: { overview: () => { controller.abort(); return {} } } }, controller.signal), { name: 'AbortError' })
+  await assert.rejects(readHubStatus({ presets: { list: () => { controller.abort(); return [] } } }, controller.signal), { name: 'AbortError' })
 })
 
 test('the two skill views are reported separately', async () => {
@@ -57,29 +57,6 @@ test('the two skill views are reported separately', async () => {
 
   const registryOnly = await readHubStatus({ skills: { list: () => [] } })
   assert.deepEqual(registryOnly.skills, { registry: true, sessionCatalog: false })
-})
-
-test('connectors reuse the MCP console overview', async () => {
-  const status = await readHubStatus({
-    mcp: { overview: () => ({ available: true, writable: true, servers: [{ name: 'firecrawl' }] }) },
-  })
-  assert.deepEqual(status.connectors, { available: true, writable: true, count: 1 })
-})
-
-test('an unavailable MCP manager keeps its reason', async () => {
-  const status = await readHubStatus({
-    mcp: {
-      overview: () => ({ available: false, writable: false, unavailableReason: 'manager-missing', servers: [] }),
-    },
-  })
-  assert.deepEqual(status.connectors, { available: false, writable: false, count: 0, reason: 'manager-missing' })
-})
-
-test('a throwing MCP console is reported as unavailable', async () => {
-  const status = await readHubStatus({
-    mcp: { overview() { throw new Error('profile document is unreadable') } },
-  })
-  assert.deepEqual(status.connectors, { available: false, writable: false, count: 0 })
 })
 
 test('an aborted call rejects instead of being swallowed', async () => {

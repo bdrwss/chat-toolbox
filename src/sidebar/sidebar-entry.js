@@ -27,9 +27,10 @@
 import { readPanelPins, writePanelPins, panelPinList } from './panel-pins.js'
 import { PANEL_UNPIN_ICON_KEY, PIN_BODY, PIN_NEEDLE } from './panel-menu.js'
 import { elementOf } from '../shared/utils.js'
+import { settingsPin } from './settings-pin.js'
 import {
   ACCOUNT_LAUNCHER, ACCOUNT_NOTICES, buttonHint, DS_BOT_SELECTOR, FOOTER_SEAT, FOOTER_SLOT,
-  dsBotMarker, NATIVE_SURFACE, NOTICE_OWNER, SIDEBAR_SEAT, SIDEBAR_SETTINGS,
+  dsBotMarker, NATIVE_SURFACE, NOTICE_OWNER, SIDEBAR_SETTINGS,
 } from '../shared/dom-probes.js'
 
 export { FOOTER_SLOT }
@@ -46,21 +47,6 @@ export const DOCK_COUNT_VAR = '--dsh-mr-dock-count'
     footer lane is shifted up by this many 40px slots so the two stacks do not
     overlap; `DOCK_COUNT_VAR` remains the total used by neighbouring stacks. */
 export const STATUS_COUNT_VAR = '--dsh-mr-status-count'
-/* Bottom edge of the non-account icon lanes, measured from the native
-   account button. One variable is relative to the sidebar root (the in-flow
-   lanes), the other to the viewport (the body-level fixed status host). */
-export const LANE_BASE_VAR = '--dsh-mr-lane-base'
-export const LANE_FIXED_BASE_VAR = '--dsh-mr-lane-fixed-base'
-/** Read-only anchors for the native account trigger. Never marked or styled. */
-const ACCOUNT_BUTTON_SELECTOR = [
-  `${SIDEBAR_SETTINGS} button[aria-haspopup='menu']`,
-  `${SIDEBAR_SETTINGS} button[aria-haspopup='dialog']`,
-  `${SIDEBAR_SETTINGS} button.bt-settings-trigger`,
-  ACCOUNT_LAUNCHER,
-  `${ACCOUNT_LAUNCHER} button`,
-].join(', ')
-/** Gap kept between the account button and the lowest docked icon. */
-const LANE_GAP = 4
 /**
  * Transient status buttons in the settings row (DSH's DesktopUpdateIndicator
  * 「新版本」 / 「下载中 …」 / 「重试」, the connection indicator, …) dock into
@@ -107,7 +93,11 @@ function statusKind(button, row) {
 }
 
 function settingsRow(slot) {
-  const row = slot?.children?.[0]
+  // Current SettingsRoot puts a zero-height notice row before the trigger.
+  const second = slot?.children?.[1]
+  const hasLauncher = Array.from(second?.children ?? []).some(child =>
+    child.matches?.(ACCOUNT_LAUNCHER) || child.hasAttribute?.('data-inset') || child.matches?.('button[aria-haspopup="dialog"]'))
+  const row = hasLauncher ? second : slot?.children?.[0]
   return row?.tagName === 'DIV' ? row : null
 }
 
@@ -159,6 +149,7 @@ export const DOCK_MENU_PIN_ATTR = 'data-chat-toolbox-dock-menu-pin'
 export const DOCK_MENU_KIND = 'sidebarDock'
 /** Stylesheet for the injected account-menu rows. */
 export const DOCK_MENU_STYLES = `
+[data-chat-toolbox-settings-hidden] { display: none !important; }
 [${DOCK_MENU_ROW_ATTR}] {
   box-sizing: border-box;
   display: flex;
@@ -591,9 +582,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     accountTrigger: null,
     unregister: null,
     menuReady: false,
-    laneBase: undefined,
-    laneFixedBase: undefined,
-    laneTimer: null,
   }
 
   /* --- pin state ---------------------------------------------------------- */
@@ -840,6 +828,7 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     if (state.suspended || state.disposed) return
     state.updateView = readUpdateView()
     state.updateCopy = desktopUpdateCopy(state.updateView, settingsT)
+    if (state.menuReady) settings.sync(state.settings.map(settingsRow).filter(Boolean), dockHost, accountTriggerOf)
     if (state.updateCopy) ensureUpdateIcon()
     syncStatus()
     renderUpdateIcon()
@@ -882,7 +871,10 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     for (const occupant of state.occupants.keys()) {
       if (occupant.isConnected !== false && occupant.getAttribute?.(DOCK_STATE_ATTR) === DOCKED_VALUE) docked += 1
     }
-    const statusCount = state.status.size + (state.updateCopy ? 1 : 0)
+    // Remote compact mode portals into the account row, leaving its footer slot empty.
+    const compact = state.settings.some(slot => Array.from(settingsRow(slot)?.children ?? []).some(child =>
+      child.tagName === 'SPAN' && child.firstElementChild?.matches?.('.dshRemoteAccountEntry, .dshRemoteSidebarEntry.isAccountRow')))
+    const statusCount = state.status.size + (state.updateCopy ? 1 : 0) + Number(compact) + Number(settings.visible())
     const root = document.documentElement
     if (state.totalCount !== docked + statusCount) {
       state.totalCount = docked + statusCount
@@ -899,6 +891,7 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
       update subscription alive, so re-enabling the activity bar restores it. */
   const suspendDock = () => {
     stopMenuWatch()
+    settings.clear()
     state.accountTrigger = null
     state.suspended = true
     state.totalCount = state.statusCount = undefined
@@ -924,37 +917,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     const root = document.documentElement
     root?.style?.removeProperty?.(DOCK_COUNT_VAR)
     root?.style?.removeProperty?.(STATUS_COUNT_VAR)
-    root?.style?.removeProperty?.(LANE_BASE_VAR)
-    root?.style?.removeProperty?.(LANE_FIXED_BASE_VAR)
-    state.laneBase = state.laneFixedBase = undefined
-  }
-
-  /**
-   * Measure the native account button without touching it. Every other icon
-   * lane is placed from these two offsets, so changing the account icon's
-   * appearance can never move the docked buttons into it.
-   */
-  const measureLaneAnchor = () => {
-    if (state.disposed || state.suspended || typeof document === 'undefined') return
-    const root = document.documentElement
-    if (!root?.style || typeof document.body?.querySelectorAll !== 'function') return
-    const account = document.body.querySelectorAll(ACCOUNT_BUTTON_SELECTOR)[0]
-    if (typeof account?.getBoundingClientRect !== 'function') return
-    const rect = account.getBoundingClientRect()
-    if (!Number.isFinite(rect.top) || typeof window === 'undefined') return
-    const clamp = value => Math.max(24, Math.min(200, Math.round(value * 100) / 100))
-    const fixedBase = clamp(window.innerHeight - rect.top + LANE_GAP)
-    const sidebar = document.body.querySelectorAll(SIDEBAR_SEAT)[0]?.firstElementChild
-    const sidebarBottom = sidebar?.getBoundingClientRect?.().bottom
-    const absoluteBase = Number.isFinite(sidebarBottom) ? clamp(sidebarBottom - rect.top + LANE_GAP) : fixedBase
-    if (state.laneBase !== absoluteBase) {
-      state.laneBase = absoluteBase
-      root.style.setProperty(LANE_BASE_VAR, `${absoluteBase}px`)
-    }
-    if (state.laneFixedBase !== fixedBase) {
-      state.laneFixedBase = fixedBase
-      root.style.setProperty(LANE_FIXED_BASE_VAR, `${fixedBase}px`)
-    }
   }
 
   const apply = () => {
@@ -992,7 +954,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     }
     state.suspended = false
     syncUpdateSubscription()
-    measureLaneAnchor()
   }
 
   const anchors = [FOOTER_SEAT, SIDEBAR_SETTINGS, DS_BOT_SELECTOR].join(', ')
@@ -1007,13 +968,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     for (const { target, attributeName, addedNodes, removedNodes } of records) {
       const el = target.nodeType === 1 ? target : target.parentElement
       if (attributeName === 'data-bt-layout' || attributeName === 'data-bt-motion') return apply()
-      // Another Client copy can clear our markers while it disposes. Re-apply
-      // instead of leaving the footer entries in their native horizontal flow.
-      if (attributeName === DOCK_STATE_ATTR || attributeName === STATUS_DOCK_ATTR) return apply()
-      if (attributeName === 'data-sidebar-collapsed' || attributeName === 'data-sidebar-drawer') {
-        clearTimeout(state.laneTimer)
-        state.laneTimer = setTimeout(() => { state.laneTimer = null; measureLaneAnchor() }, 220)
-      }
       if (!el || el.closest?.(ACCOUNT_NOTICES) || el.closest?.('[' + DOCK_HOST_ATTR + ']')) continue
       // Known output surfaces cannot host a footer or a replacement sidebar.
       if (el.closest?.(content)) {
@@ -1052,6 +1006,13 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     }, SCAN_DEBOUNCE_MS)
   }
 
+  const settings = settingsPin(translate, STATUS_DOCK_ATTR, () => {
+    if (state.disposed || state.suspended) return
+    syncUpdatePresentation()
+    if (state.accountTrigger?.getAttribute('aria-expanded') === 'true') closeAccountMenu()
+    stopMenuWatch()
+  })
+
   /* --- unpin: shared context menu on a docked entry ------------------------ */
 
   if (contextMenus && typeof contextMenus.register === 'function' && typeof contextMenus.open === 'function') {
@@ -1061,6 +1022,7 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
         target: DOCK_MENU_KIND,
         order: 10,
         resolve: (target) => {
+          if (target?.settings) return [settings.action(target.pin, iconKey)]
           const label = target?.label ?? ''
           if (label === '') return []
           return [{
@@ -1080,7 +1042,27 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
   }
 
   const onContextMenu = (event) => {
-    if (!event || event.defaultPrevented || (typeof event.button === 'number' && event.button !== 2)) return
+    if (!event || event.defaultPrevented || state.suspended) return
+    const button = event.target?.closest?.('button')
+    if (state.menuReady && settings.owns(button)) {
+      event.preventDefault()
+      event.stopPropagation()
+      const rect = button.getBoundingClientRect()
+      const pin = !settings.visible()
+      const open = () => {
+        if (state.disposed || state.suspended) return
+        contextMenus.open({ kind: DOCK_MENU_KIND, value: { settings: true, pin } },
+          { x: event.clientX || rect.left, y: event.clientY || rect.bottom })
+      }
+      // The account popup dismisses on outside pointerdown, taking the shared
+      // menu with it before click. Transfer focus before opening the next popup.
+      if (!pin) return open()
+      closeAccountMenu()
+      stopMenuWatch()
+      setTimeout(open, 0)
+      return
+    }
+    if (typeof event.button === 'number' && event.button !== 2) return
     const occupant = footerOccupantOf(event.target)
     if (!occupant || occupant.getAttribute?.(DOCK_STATE_ATTR) !== DOCKED_VALUE) return
     const label = dockLabelOf(occupant)
@@ -1129,6 +1111,7 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
       reveals itself on row hover and pins the entry back into the nav column. */
   const injectMenuItems = (container) => {
     if (typeof container.setAttribute !== 'function') return
+    if (settings.attach(container)) return
     container.setAttribute(DOCK_MENU_ATTR, '')
     if (!state.menuStyle) return
     const doc = container.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
@@ -1236,7 +1219,8 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     if (state.suspended || !event || event.defaultPrevented) return
     const trigger = accountTriggerOf(event.target)
     stopMenuWatch()
-    if (!trigger || !Array.from(state.occupants.keys()).some(item => item.getAttribute(DOCK_STATE_ATTR) === MENU_VALUE)) return
+    if (!trigger) return
+    if (!state.menuReady && !Array.from(state.occupants.keys()).some(item => item.getAttribute(DOCK_STATE_ATTR) === MENU_VALUE)) return
     state.pendingUntil = Date.now() + MENU_PENDING_MS
     state.accountTrigger = trigger
     state.menuObserver?.observe(document.body, { childList: true, subtree: true })
@@ -1245,6 +1229,7 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
 
   function stopMenuWatch() {
     if (!state.pendingUntil) return
+    settings.cancelOpen()
     state.pendingUntil = 0
     state.menuObserver?.disconnect()
     clearTimeout(state.menuTimer)
@@ -1293,14 +1278,12 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
         'aria-label', 'aria-disabled', 'aria-haspopup', 'aria-keyshortcuts', 'data-shortcut',
         'disabled', 'title', 'data-slot', 'data-bt-layout', 'data-bt-motion', 'role',
         'aria-pressed', 'aria-expanded', 'aria-hidden', 'hidden', 'inert',
-        DOCK_STATE_ATTR, STATUS_DOCK_ATTR, 'data-sidebar-collapsed', 'data-sidebar-drawer',
       ],
     })
     state.menuObserver = new MutationObserver(onMenuMutation)
   }
   document.addEventListener('contextmenu', onContextMenu, true)
   document.addEventListener('click', onClick, true)
-  if (typeof window !== 'undefined') window.addEventListener?.('resize', measureLaneAnchor)
   const unsubscribe = typeof form?.subscribe === 'function'
     ? form.subscribe(() => {
       state.pins = readPanelPins(form)
@@ -1319,8 +1302,6 @@ export function mountSidebarEntryDock({ form, t, settingsT, slots, active, conte
     if (state.disposed) return
     state.disposed = true
     if (state.scanTimer !== null) clearTimeout(state.scanTimer)
-    if (state.laneTimer !== null) clearTimeout(state.laneTimer)
-    if (typeof window !== 'undefined') window.removeEventListener?.('resize', measureLaneAnchor)
     state.observer?.disconnect()
     state.menuObserver?.disconnect()
     document.removeEventListener('contextmenu', onContextMenu, true)

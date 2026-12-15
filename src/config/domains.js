@@ -2,7 +2,7 @@ import { readLive, RETENTION_DEFAULTS } from './retention-settings.js'
 
 // This map is also the complete import allowlist for 4.x profiles.
 export const DOMAIN_KEYS = Object.freeze({
-  tools: Object.freeze(['recallEnabled', 'sidebarActivityBar', 'panelPins', 'enhancerEnabled', 'hubEnabled', 'mcpEnabled']),
+  tools: Object.freeze(['recallEnabled', 'sidebarActivityBar', 'panelPins', 'enhancerEnabled', 'hubEnabled']),
   zh: Object.freeze(['zhEnabled', 'slashMenuZh', 'chatZh', 'chatZhMode', 'chatZhTarget', 'translatorMode']),
   retention: Object.freeze(Object.keys(RETENTION_DEFAULTS)),
   enhancer: Object.freeze(['activeProfile', 'profiles', 'referenceContext', 'referenceImages', 'referenceFiles',
@@ -11,7 +11,7 @@ export const DOMAIN_KEYS = Object.freeze({
     'contextMaxBytes', 'fileMaxBytes', 'fileMaxCount']),
 })
 const owners = new Map(Object.entries(DOMAIN_KEYS).flatMap(([domain, keys]) => keys.map(key => [key, domain])))
-export const SWITCHES = Object.freeze(['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'mcpEnabled'])
+export const SWITCHES = Object.freeze(['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled'])
 export const enabled = (config, key) => readLive(config?.[key]) !== false
 export const featureFlags = config => Object.fromEntries(SWITCHES.map(key => [key, enabled(config, key)]))
 

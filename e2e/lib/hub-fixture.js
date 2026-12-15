@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client'
 import { HubPage } from 'dsh-chat-toolbox/src/hub-surface.js'
 import { hubEn } from 'dsh-chat-toolbox/src/hub/locale.js'
 import { mountStylesheet } from 'dsh-chat-toolbox/src/styles/stylesheet.js'
-import { mcpSettingsEn } from 'dsh-chat-toolbox/src/mcp/page.js'
 import { RetentionSettingsPage, settingsEn } from 'dsh-chat-toolbox/src/settings-page.js'
 import { ProfileSettingsPage } from 'dsh-chat-toolbox/src/enhancer/client/settings/page.js'
 import { createProfileDraftStore } from 'dsh-chat-toolbox/src/enhancer/client/settings/draft-store.js'
@@ -24,14 +23,6 @@ const remote = {
     presets: [{ id: expert.base }, { id: expert.id }], experts: [expert],
   }),
   expertsRead: ({ id, kind }) => kind === 'preset' ? { kind, id, content: 'Host composition' } : { ...expert, kind, prompt: 'Custom prompt' },
-  mcpOverview: () => ({
-    available: true, writable: true, documentPath: `${expert.base}/mcp.json`,
-    servers: ['user', 'inherited'].map(origin => ({
-      name: `${origin}-${expert.base}`, source: 'configured', origin, toolNamespace: `mcp__${origin}__`,
-      draft: { transport: 'stdio', command: 'local', enabled: true }, status: { state: 'connected', toolCount: 1 },
-    })),
-  }),
-  mcpStatuses: () => ({ servers: [] }),
   skillsOverview: () => ({ skills: [] }),
   skillsSave: ({ skill }) => new Promise(resolve => {
     finish = () => {
@@ -58,4 +49,4 @@ export function settings(prompt) {
     shortcuts: { catalog: store([{ id: 'prompt-enhancer.enhance', keys: ['Ctrl', '+', 'E'] }]), config: store({ status: 'ready' }) },
   }))
 }
-root.render(React.createElement(HubPage, { remote, t: key => hubEn[key] ?? mcpSettingsEn[key] ?? key }))
+root.render(React.createElement(HubPage, { remote, t: key => hubEn[key] ?? key }))

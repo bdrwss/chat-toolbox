@@ -3,7 +3,7 @@ import { createRecallController } from './recall/client-workflow.js'
 import { mountEnhancerSurfaces } from './enhancer/client/index.js'
 import { zh, en } from './shared/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
-import { mcpSettingsEn, mcpSettingsZh } from './mcp/page.js'
+import { mountJsonImport } from './connectors/action.js'
 import { registerHub } from './hub-surface.js'
 import { recallEn, recallZh } from './recall/locale.js'
 import { featureFlags, scopedForm } from './config/domains.js'
@@ -44,6 +44,7 @@ import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './zh/chat/dict.
 import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './zh/chat/classify.js'
 import { CHAT_ZH_BREAKER_MS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_RETRY_DELAYS, createChatZhQueue, translationErrorCode } from './zh/chat/queue.js'
 import { mountChatZhGuard } from './zh/chat/guard.js'
+import { mountReviewGuard } from './zh/review.js'
 import { createChatZhRenderer, ZH_LINE_ATTR, ZH_LINE_CLASS } from './zh/chat/render.js'
 import {
   addChatZhRefreshHook,
@@ -390,6 +391,9 @@ function mountChinese(child) {
     translate: (texts, signal) => child.remote.chatToolbox.translateChat({ texts }, signal),
   }), 'chat-toolbox: chat zh guard')
 
+  child.effect(() => mountReviewGuard(async signal => remoteValueOf(await child.remote.chatToolbox.reviewTools(signal))),
+    'chat-toolbox: review diagnostics')
+
   // 3b. Session header three-state toggle for the conversation Chinese layer
   // (双语 → 仅中文 → 关). Same slot, order 45, so the recall button stays first.
   child.slots.inject('conversation.session.header.utilities', () => child.slots.register({
@@ -462,10 +466,13 @@ function mountSidebar(child) {
 
 function mountToolbox(child) {
   child.effect(() => child.locale.register(NS, {
-    zh: { ...zh, ...recallZh, ...settingsZh, ...mcpSettingsZh, ...hubZh },
-    en: { ...en, ...recallEn, ...settingsEn, ...mcpSettingsEn, ...hubEn },
+    zh: { ...zh, ...recallZh, ...settingsZh, ...hubZh },
+    en: { ...en, ...recallEn, ...settingsEn, ...hubEn },
   }), 'chat-toolbox: dictionaries')
   child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
+  child.inject(['remote.connectors', 'remote.mcpManager'], ctx => {
+    mountJsonImport(ctx, ctx.remote.connectors)
+  })
   const scopes = createFeatureScopes(child)
   child.effect(() => scopes.dispose, 'chat-toolbox: feature scopes')
   let hostOptions, saved, lastKey
@@ -490,11 +497,8 @@ function mountToolbox(child) {
     scopes.set('sidebar', value.sidebarActivityBar, mountSidebar)
     scopes.set('zh', value.zhEnabled, mountChinese)
     scopes.set('enhancer', value.enhancerEnabled, ctx => mountEnhancerSurfaces(ctx, ctx.remote.promptEnhancer))
-    const hubKey = value.hubEnabled || value.mcpEnabled ? [value.hubEnabled, value.mcpEnabled].join('/') : false
-    scopes.set('hub', hubKey, ctx => {
-      ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox, {
-        hubEnabled: value.hubEnabled, mcpEnabled: value.mcpEnabled,
-      }), 'chat-toolbox: hub surfaces')
+    scopes.set('hub', value.hubEnabled, ctx => {
+      ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox), 'chat-toolbox: hub surfaces')
     })
   }
   // Config form notifications apply saves immediately. The poll supplies the
@@ -537,16 +541,14 @@ export async function apply(ctx) {
     mountToolbox,
   )
 
+  const dispose = async () => {
+    try { await ui.dispose() } finally { await disposeRemote() }
+  }
   try {
     await ui
   } catch (error) {
-    await ui.dispose()
-    await disposeRemote()
+    await dispose()
     throw error
   }
-
-  return async () => {
-    await ui.dispose()
-    await disposeRemote()
-  }
+  return dispose
 }

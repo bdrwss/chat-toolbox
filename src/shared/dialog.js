@@ -1,5 +1,5 @@
 /**
- * Modal dialogs shared by the hub tabs and the MCP page.
+ * Modal dialogs shared by the hub tabs and MCP diagnostics.
  *
  * One dialog for the whole plugin: a backdrop, a panel with a title and a
  * close button, a scrolling body, and an optional footer. The panel is
@@ -70,7 +70,7 @@ export function Modal({ title, titleId, closeLabel, onClose, busy = false, child
     const panel = panelRef.current
     if (panel === null) return undefined
     const opener = document.activeElement
-    // A control that autofocuses itself (the MCP name field) already owns the
+    // A control that autofocuses itself already owns the
     // focus; anything else hands it to the first control in the panel.
     if (!panel.contains(opener)) (panel.querySelector(FOCUSABLE) ?? panel).focus?.()
     return () => {

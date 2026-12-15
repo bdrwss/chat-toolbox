@@ -5,10 +5,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply, getChatZhLive, getSlashLive, writeChatZhConfig } from '../src/client.js'
 import { createFeatureScopes } from '../src/shared/feature-scopes.js'
 
-const off = { recallEnabled: false, sidebarActivityBar: false, hubEnabled: false, mcpEnabled: false, enhancerEnabled: false }
+const off = { recallEnabled: false, sidebarActivityBar: false, hubEnabled: false, enhancerEnabled: false }
 
 // A traceable slot service gives every subscription to the real calling Cordis fiber.
-async function harness(t, { forms = true, loading = false } = {}) {
+async function harness(t, { forms = true, loading = false, connectors = false } = {}) {
   const root = new Context()
   const poll = Promise.withResolvers()
   const slots = new Map(), listeners = new Set(), locales = new Set(), styles = new Set()
@@ -32,12 +32,17 @@ async function harness(t, { forms = true, loading = false } = {}) {
     restoreVersion: async req => ({ ok: true, value: req }),
   }
   const promptEnhancer = {}
-  root.provide('remote', { chatToolbox, promptEnhancer, async $mount(remote) {
+  const official = {}
+  root.provide('remote', { chatToolbox, promptEnhancer, connectors: official, async $mount(remote) {
     mounts.push(remote.package)
     return () => { releases += 1 }
   } })
   root.provide('remote.chatToolbox', chatToolbox)
   root.provide('remote.promptEnhancer', promptEnhancer)
+  if (connectors) {
+    root.provide('remote.connectors', official)
+    root.provide('remote.mcpManager', {})
+  }
   for (const name of ['sessions', 'workspaces', 'uiWorkspace', 'conversation']) root.provide(name, {})
   root.provide('locale', {
     register(name) { locales.add(name); return () => locales.delete(name) },
@@ -81,11 +86,11 @@ test('live form mounts each feature once, applies newer switches before a late p
   assert.deepEqual([...h.locales], ['chat-toolbox'])
   assert.equal(h.slots.size, 3)
   assert.equal(getChatZhLive().enabled, false)
-  h.save({ recallEnabled: true, sidebarActivityBar: true, enhancerEnabled: true, mcpEnabled: true },
+  h.save({ recallEnabled: true, sidebarActivityBar: true, enhancerEnabled: true },
     { zhEnabled: true, chatZhMode: 'zh', translatorMode: 'dictionary', slashMenuZh: false })
   await settle()
-  const getFlags = () => h.slots.get('main/chat-toolbox-hub')?.inject().flags
-  assert.deepEqual(getFlags(), { hubEnabled: false, mcpEnabled: true })
+  assert.equal(h.slots.has('connectors.actions/chat-toolbox-json-import'), false)
+  assert.equal(h.slots.has('main/chat-toolbox-hub'), false)
   assert.ok(h.styles.has('data-dsh-toolbox-activity-bar'))
   assert.ok(h.slots.has('conversation.input.right/prompt-enhancer'))
   assert.ok(h.slots.has('conversation.session.header.utilities/chat-toolbox-chat-zh'))
@@ -103,12 +108,11 @@ test('live form mounts each feature once, applies newer switches before a late p
   assert.ok(h.slots.has('conversation.chat.node/user'))
   assert.equal(await writeChatZhConfig({ chatZh: false, chatZhMode: 'zh' }), true)
   assert.deepEqual(h.writes[0].map(op => op.path), [['zh', 'chatZh'], ['zh', 'chatZhMode']])
-  h.save({ hubEnabled: true, mcpEnabled: true })
   h.save({})
   h.save({ hubEnabled: true })
   h.save({ hubEnabled: true })
   await settle()
-  assert.deepEqual(getFlags(), { hubEnabled: true, mcpEnabled: false })
+  assert.ok(h.slots.has('main/chat-toolbox-hub'))
   assert.equal(h.slots.size, 5)
   assert.equal(h.styles.has('data-dsh-toolbox-activity-bar'), false)
   assert.deepEqual([...h.locales], ['chat-toolbox'])
@@ -121,6 +125,16 @@ test('live form mounts each feature once, applies newer switches before a late p
   assert.equal(h.releases, 1)
   assert.equal(h.listeners.size + h.slots.size + h.locales.size + h.styles.size, 0)
   assert.equal(await writeChatZhConfig({}), null)
+})
+
+test('official connector extension and its sizing disappear with the toolbox', async t => {
+  const h = await harness(t, { connectors: true })
+  const overlay = () => [...h.slots.keys()].filter(key => key.startsWith('shell.overlay/chat-toolbox-json-import'))
+  assert.deepEqual(overlay(), ['shell.overlay/chat-toolbox-json-import'])
+  assert.ok(h.styles.has('data-dsh-message-recall-styles'))
+  await h.dispose()
+  assert.deepEqual(overlay(), [])
+  assert.equal(h.styles.size, 0)
 })
 
 test('a late default form is authoritative even after a failed poll guessed the same values', async t => {

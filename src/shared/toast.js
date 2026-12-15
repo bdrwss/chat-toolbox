@@ -1,5 +1,5 @@
 /**
- * Transient notifications for the hub tabs and the MCP page.
+ * Transient notifications for the hub tabs.
  *
  * A toast is a short confirmation or failure that has to stay visible wherever
  * the page is scrolled, so it renders into `document.body` at the bottom right

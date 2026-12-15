@@ -1,4 +1,4 @@
-/** Shared fixtures for the Hub, its two catalogs and the standalone MCP page. */
+/** Shared fixtures for the Hub and its two catalogs. */
 import { afterEach } from 'node:test'
 import React from 'react'
 import renderer from 'react-test-renderer'

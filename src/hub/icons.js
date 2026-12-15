@@ -1,4 +1,4 @@
-/** Glyphs for the expert / skill / connector hub. */
+/** Glyphs for the expert and skill hub. */
 import React from 'react'
 
 const h = React.createElement
@@ -21,7 +21,7 @@ function glyph(size, ...children) {
 
 /**
  * Left-navigation launcher glyph: one hub node joined to three satellites, so
- * the entry reads as "the place that gathers experts, skills, and connectors"
+ * the entry reads as "the place that gathers experts and skills"
  * and stays distinct from the sidebar's own apps glyph.
  * @param {{ size?: number }} props - `size` in CSS pixels; the sidebar asks for 16–18.
  */

@@ -173,7 +173,6 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   zhEnabled: optional(bool()),
   enhancerEnabled: optional(bool()),
   hubEnabled: optional(bool()),
-  mcpEnabled: optional(bool()),
 })
 const versionsRequest = requestType('VersionsRequest', () => ({ sessionId: nonempty() }))
 const versionsResult = resultType('VersionsResult', {
@@ -231,97 +230,9 @@ const saveSlashOverridesRequest = requestType('SaveSlashOverridesRequest', () =>
 }), openJson)
 const saveSlashOverridesResult = resultType('SaveSlashOverridesResult', { overrides: dictionary() })
 
-// MCP server management. A Loader !!js expression stays distinguishable from
-// literal text, even though the wire schema only advertises string or object.
-const mcpValue = field(() => z.union([z.string(), z.object({ js: z.string() })]), {
-  type: ['string', 'object'],
-})
-const mcpStringMap = dictionary(mcpValue)
-const mcpDraft = object({
-  transport: choice('stdio', 'streamable-http'),
-  command: optional(mcpValue),
-  args: optional(array(mcpValue)),
-  env: optional(mcpStringMap),
-  cwd: optional(mcpValue),
-  url: optional(mcpValue),
-  headers: optional(mcpStringMap),
-  enabled: optional(bool()),
-  startupTimeoutMs: optional(number()),
-  toolCallTimeoutMs: optional(number()),
-  closeTimeoutMs: optional(number()),
-  reconnect: optional(object({
-    enabled: optional(bool()),
-    initialDelayMs: optional(number()),
-    maxDelayMs: optional(number()),
-    maxAttempts: optional(number()),
-  })),
-})
-const mcpStatus = object({
-  state: choice('connected', 'connecting', 'reconnecting', 'waiting-credentials', 'disabled', 'failed', 'closed', 'unknown'),
-  toolCount: optional(number()),
-  toolCallCount: optional(integer()),
-  attempt: optional(number()),
-  maxAttempts: optional(number()),
-  nextRetryAtMs: optional(number()),
-  lastError: optional(text()),
-  reason: optional(text()),
-  closeConfirmed: optional(bool()),
-})
-const mcpOverview = resultType('McpOverview', {
-  requiresInheritanceConfirmation: optional(bool()),
-  available: bool(),
-  writable: bool(),
-  entryId: optional(text()),
-  documentPath: optional(text()),
-  unavailableReason: optional(choice('manager-missing', 'editor-missing', 'entry-missing')),
-  detail: optional(text()),
-  servers: array(object({
-    name: text(),
-    source: choice('configured', 'registered', 'retained'),
-    origin: optional(choice('user', 'inherited')),
-    overridden: optional(bool()),
-    toolNamespace: text(),
-    draft: optional(mcpDraft),
-    status: mcpStatus,
-  })),
-})
-const mcpStatusesResult = resultType('McpStatusesResult', {
-  servers: array(object({
-    name: text(),
-    configured: bool(),
-    status: mcpStatus,
-  })),
-})
-const mcpSaveRequest = requestType('McpSaveRequest', () => ({
-  confirmInheritance: optional(confirmed()),
-  name: nonempty(),
-  originalName: optional(nonempty()),
-  draft: mcpDraft,
-}))
-const mcpSaveResult = resultType('McpSaveResult', { name: text(), entryId: text() })
-const mcpRemoveRequest = requestType('McpRemoveRequest', () => ({
-  confirmInheritance: optional(confirmed()),
-  name: nonempty(),
-  restore: optional(bool()),
-}))
-const mcpRemoveResult = resultType('McpRemoveResult', { removed: confirmed() })
 const namedRequest = () => ({ name: nonempty() })
-const mcpProbeRequest = requestType('McpProbeRequest', namedRequest)
-const mcpProbeResult = resultType('McpProbeResultView', {
-  ok: bool(),
-  stage: optional(choice('connect', 'list')),
-  message: optional(text()),
-  durationMs: number(),
-  serverInfo: optional(object({ name: text(), version: text() })),
-  toolNames: array(text()),
-  truncated: bool(),
-  closeConfirmed: bool(),
-  cleanupError: optional(text()),
-})
-const mcpRestartRequest = requestType('McpRestartRequest', namedRequest)
-const mcpRestartResult = resultType('McpRestartResult', { restarted: confirmed() })
 
-// Expert, skill and connector availability.
+// Expert and skill availability.
 const presetReason = () => optional(choice('presets-missing', 'presets-failed'))
 const hubStatus = resultType('HubStatus', {
   experts: object({
@@ -333,12 +244,6 @@ const hubStatus = resultType('HubStatus', {
   skills: object({
     registry: bool(),
     sessionCatalog: bool(),
-  }),
-  connectors: object({
-    available: bool(),
-    writable: bool(),
-    count: integer(),
-    reason: optional(text()),
   }),
 })
 
@@ -614,91 +519,62 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     request: saveSlashOverridesRequest('Dictionary entries (name or source:name to Chinese text) to merge and persist.'),
     result: saveSlashOverridesResult('The merged override dictionary after persisting.'),
   },
-  mcpOverview: {
-    line: 309,
-    description: 'Read the profile MCP manager row: configured servers with editable drafts and origins, plus plugin-registered and retained servers with runtime status.',
-    result: mcpOverview('Availability, writability, the owning row id and document path, and every managed, registered, or retained MCP server.'),
-  },
-  mcpStatuses: {
-    line: 313,
-    description: 'Read runtime MCP statuses only, so the settings page can poll without re-reading the profile document.',
-    result: mcpStatusesResult('One normalized runtime status per server the manager reports.'),
-  },
-  mcpSaveServer: {
-    line: 317,
-    description: 'Add, edit, rename, enable, or disable one configured MCP server in the manager row.',
-    request: mcpSaveRequest('Server name, the name it replaces when renaming, and the transport-shaped draft.'),
-    result: mcpSaveResult('The stored server name and the owning manager row id.'),
-  },
-  mcpRemoveServer: {
-    line: 321,
-    description: 'Delete a user-added MCP server, or restore an inherited one to its base entry when restore is true.',
-    request: mcpRemoveRequest('Server to remove, and whether to restore the inherited entry instead of deleting it.'),
-    result: mcpRemoveResult('Removal confirmation.'),
-  },
-  mcpProbeServer: {
-    line: 325,
-    description: 'Probe one saved MCP server without touching its live instance: connect, list tools, close.',
-    request: mcpProbeRequest('The saved server to probe.'),
-    result: mcpProbeResult('Stage-classified probe outcome with tool names and independent cleanup result.'),
-  },
-  mcpRestartServer: {
-    line: 329,
-    description: 'Rebuild one MCP server with a fresh reconnect budget.',
-    request: mcpRestartRequest('The server to restart.'),
-    result: mcpRestartResult('Restart confirmation.'),
-  },
   hubStatus: {
-    line: 340,
-    description: 'Report which expert, skill, and connector sources the running DSH exposes, with counts where they are cheap to read.',
-    result: hubStatus('Availability of the agent-preset registry, of the skill registry and the Session-addressed catalog, and of the MCP manager row.'),
+    line: 309,
+    description: 'Report which expert and skill sources the running DSH exposes, with counts where available.',
+    result: hubStatus('Availability of the agent-preset registry, skill registry and Session-addressed catalog.'),
   },
   expertsOverview: {
-    line: 352,
+    line: 320,
     description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
     result: expertsOverview('Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.'),
   },
   expertsRead: {
-    line: 356,
+    line: 324,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
     request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {
-    line: 360,
+    line: 328,
     description: 'Create or replace one expert, persist it, and register it as a preset.',
     request: expertsSaveRequest('The expert to store; invalid input comes back as per-field errors.'),
     result: expertsSaveResult('The stored expert with its registration state.'),
   },
   expertsRemove: {
-    line: 364,
+    line: 332,
     description: 'Delete one expert and withdraw its preset registration.',
     request: expertsRemoveRequest('Expert id to delete.'),
     result: expertsRemoveResult('Removal confirmation.'),
   },
   skillsOverview: {
-    line: 368,
+    line: 336,
     description: 'List the skills visible to one Session or the Host registry, with plugin ownership flags.',
     request: skillsOverviewRequest('Optional Session id and working directory that select the skill view.'),
     result: skillsOverview('The user skill root, discovery source, and visible skills.'),
   },
   skillsRead: {
-    line: 372,
+    line: 340,
     description: 'Read one visible skill instruction file, capped for preview.',
     request: skillsReadRequest('Skill name plus the optional Session scope used for discovery.'),
     result: skillsReadResult('Skill metadata and, for a local file, its bounded text content.'),
   },
   skillsSave: {
-    line: 376,
+    line: 344,
     description: 'Add a skill under the user DSH skill root and record its ownership.',
     request: skillsSaveRequest('Skill name, description, optional when-to-use and invocation flags, and Markdown body.'),
     result: skillsSaveResult('The written skill name and absolute SKILL.md path.'),
   },
   skillsRemove: {
-    line: 380,
+    line: 348,
     description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
     request: skillsRemoveRequest('Skill name to delete.'),
     result: skillsRemoveResult('Removal confirmation and whether the skill directory itself was removed.'),
+  },
+  reviewTools: {
+    line: 352,
+    description: 'Check the Host PATH for gh and glab without running either command.',
+    result: resultType('ReviewToolsResult', { gh: bool(), glab: bool() })('Presence of the default GitHub and GitLab command names.'),
   },
 })
 

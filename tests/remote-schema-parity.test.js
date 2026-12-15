@@ -89,33 +89,6 @@ test('only strict enhancement requests close nested composer metadata', () => {
   assert.throws(() => codec.create().parse({ ...request, documentSkipped: 0.5 }))
 })
 
-test('MCP health and inherited configuration confirmation survive the strict wire format', () => {
-  const overview = remote.methods['chatToolbox/mcpOverview'].result
-  const view = example(overview.jsonSchema)
-  view.requiresInheritanceConfirmation = true
-  view.servers[0].status.toolCallCount = 0
-  assert.deepEqual(overview.create().parse(view), view)
-  for (const method of ['mcpSaveServer', 'mcpRemoveServer']) {
-    const input = remote.methods['chatToolbox/' + method].input({ strict: true })
-    const body = example(input.jsonSchema)
-    body.request.confirmInheritance = true
-    assert.equal(input.create().parse(body).request.confirmInheritance, true)
-    body.request.confirmInheritance = false
-    assert.equal(input.create().safeParse(body).success, false)
-  }
-})
-
-test('toolbox nested drafts strip extra keys and confirmation flags must be true', () => {
-  const save = remote.methods['chatToolbox/mcpSaveServer'].input({ strict: true })
-  const draft = { transport: 'stdio', command: { js: 'command' } }
-  const request = { name: 'demo', draft: { ...draft, extra: 1 } }
-  assert.deepEqual(save.create().parse({ request }).request.draft, draft)
-  assert.throws(() => save.create().parse({ request: { ...request, draft: { ...draft, command: {} } } }))
-  const remove = remote.methods['chatToolbox/mcpRemoveServer'].result
-  assert.deepEqual(remove.jsonSchema.properties.removed, { type: 'boolean' })
-  assert.throws(() => remove.create().parse({ removed: false }))
-})
-
 test('mutating published JSON cannot change lazy validators or unrelated schemas', async () => {
   const { default: isolated } = await import('../remote.js?isolation')
   const recall = isolated.methods['chatToolbox/recall']

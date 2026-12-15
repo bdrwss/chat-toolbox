@@ -13,7 +13,7 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   const focus = selector => waitFor(cdp, s => document.activeElement.matches(s), { label: `focus ${selector}`, args: [selector] })
   const checkActions = async selector => {
     const bad = await evaluate(cdp, s => {
-      const actions = [...document.querySelectorAll(`${s} button[data-ct-icon], ${s} .dsh-mcp-action[data-ct-icon] > button`)]
+      const actions = [...document.querySelectorAll(`${s} button[data-ct-icon]`)]
       return actions.length ? actions.filter(node => !node.textContent.trim() || node.getAttribute('aria-label') !== node.textContent
         || node.offsetWidth < 32 || node.offsetHeight < 32
         || getComputedStyle(node, '::before').maskImage === 'none')
@@ -77,27 +77,8 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   await focus('#dsh-ct-hub-skill-name[aria-invalid=true]')
   await pressKey(cdp, 'Escape')
   await focus(add)
-  await click('#dsh-ct-hub-tab-connectors')
-  await waitFor(cdp, () => !!document.querySelector('.dsh-mcp-actions'))
-  await checkActions('.dsh-mcp-page')
-  const columns = () => evaluate(cdp, () => {
-    const cards = [...document.querySelectorAll('.dsh-mcp-card')]
-    const list = document.querySelector('.dsh-mcp-list')
-    if (list.scrollWidth > list.clientWidth) return -1
-    return new Set(cards.map(card => card.offsetLeft)).size
-  })
-  assert.equal(await columns(), 1)
-  assert.equal(await evaluate(cdp, () => new Set([...document.querySelectorAll('.dsh-mcp-toolbar button')]
-    .map(node => Math.round(node.getBoundingClientRect().top + node.offsetHeight / 2))).size), 1, 'connector actions stay on the same line')
-  assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dsh-mcp-actions')]
-    .map(actions => !!actions.querySelector('[data-ct-icon=remove]'))), [true, false])
-  await click('.dsh-mcp-more > button')
-  await waitFor(cdp, () => [...document.querySelectorAll('.dsh-mcp-popover button')]
-    .some(button => button.textContent.includes('inherited-')), { label: 'restore inherited connector in More' })
-  await pressKey(cdp, 'Escape')
-  await focus('.dsh-mcp-more > button[aria-expanded=false]')
+  assert.equal(await evaluate(cdp, () => document.querySelectorAll('#dsh-ct-hub-tab-connectors').length), 0)
   await resize(1000)
-  assert.equal(await columns(), 2)
   // Constrain the panel independently of the window, like the settings shell.
   await evaluate(cdp, () => {
     document.querySelector('main').style.cssText = 'width:280px;height:720px'
@@ -165,5 +146,5 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
   assert.equal(await evaluate(cdp, () => document.body.style.overflow), '')
   for (const regression of regressions) console.error('Hub regression: ' + regression)
   assert.deepEqual(regressions, [])
-  console.log('Hub cards, actions, dialog focus, connector layout, PromptCraft and toolbox settings passed')
+  console.log('Hub cards, actions, dialog focus, PromptCraft and toolbox settings passed')
 })

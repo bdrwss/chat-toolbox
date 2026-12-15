@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="288" viewBox="0 0 720 288" fill="none">
-  <title>Session branches, paragraph review and connector status</title>
+  <title>Session branches and paragraph review</title>
   <rect x="1" y="1" width="718" height="286" rx="18" fill="#738496" fill-opacity=".055" stroke="#8695A6" stroke-opacity=".27"/>
   <g stroke="#8595A8" stroke-opacity=".36"><path d="M58 1v286M229 1v286M229 53h490M476 53v164M229 218h490"/></g>
   <g stroke="#5385F2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -14,7 +14,6 @@
   <rect x="82" y="174" width="128" height="35" rx="8" fill="#5385F2" fill-opacity=".12"/>
   <rect x="249" y="94" width="207" height="49" rx="6" fill="#DD6873" fill-opacity=".12"/><rect x="496" y="94" width="201" height="49" rx="6" fill="#26B484" fill-opacity=".14"/>
   <g stroke-linecap="round" stroke-width="6"><path d="M259 79h135m-135 79h174m-174 18h98M506 79h135m-135 79h174m-174 18h98" stroke="#8898AB" opacity=".56"/><path d="M259 110h160m-160 17h94" stroke="#D17075"/><path d="M506 110h156m-156 17h118" stroke="#30AC83"/></g>
-  <g fill="#31B484"><circle cx="98" cy="250" r="5"/><circle cx="119" cy="250" r="5"/><circle cx="140" cy="250" r="5"/></g>
   <rect x="584" y="235" width="110" height="34" rx="9" fill="#447BEE"/><path d="m629 252 6 6 13-13" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
   <rect x="463" y="235" width="109" height="34" rx="9" stroke="#8798AD" stroke-opacity=".6"/><path d="m513 247 10 10m0-10-10 10" stroke="#8798AD" stroke-width="2" stroke-linecap="round"/>
 </svg>

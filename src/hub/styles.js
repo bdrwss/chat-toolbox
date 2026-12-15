@@ -32,7 +32,7 @@ export const HUB_STYLES = `
 @container (max-width:350px){.dsh-ct-hub-tabs svg{display:none}}
 
 /* ---------- Toolbar ---------- */
-.dsh-ct-hub-toolbar,.dsh-mcp-page-embedded .dsh-mcp-toolbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;flex:none;margin:0 0 -6px;padding:6px 2px 8px;background:var(--dsw-alias-bg-layer-1,Canvas)}
+.dsh-ct-hub-toolbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;flex:none;margin:0 0 -6px;padding:6px 2px 8px;background:var(--dsw-alias-bg-layer-1,Canvas)}
 .dsh-ct-hub-toolbar{flex-wrap:wrap;justify-content:flex-end}
 .dsh-ct-hub-toolbar .dsh-ct-hub-search{flex:1 1 142px}
 .dsh-ct-hub-toolbar input::-webkit-search-cancel-button{display:none}

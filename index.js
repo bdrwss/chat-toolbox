@@ -6,7 +6,6 @@ import { createHostManifest } from './src/host/manifest.js'
 import { PromptEnhancerService } from './src/enhancer/service.js'
 import { FileSnapshotStore } from './src/recall/file-snapshots.js'
 import { WorkspaceBaselineStore } from './src/recall/workspace-baseline-store.js'
-import { createMcpConsole } from './src/mcp/console.js'
 import { readHubStatus } from './src/hub/status.js'
 import { createExpertStore } from './src/hub/experts.js'
 import { createSkillStore } from './src/hub/skills.js'
@@ -19,7 +18,7 @@ import { VersionHistory } from './src/host/versions.js'
 import { withTranslation } from './src/zh/host.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-
+import { readReviewTools } from './src/host/review-tools.js'
 export { ConfigSchema }
 export { loadRecalledAttachments } from './src/host/recall.js'
 export { translationFailureCode } from './src/zh/host.js'
@@ -45,15 +44,13 @@ const BASELINE_CONTENT_MAX_MESSAGES = 6
 /** Translate store errors at one RPC boundary. Keep cancellation and coded errors intact. */
 async function callStore(host, scope, signal, run) {
   signal?.throwIfAborted()
-  const key = scope === 'mcp' ? 'mcpEnabled' : 'hubEnabled'
-  if (!enabled(host.config, key)) throw failure('disabled', 'This feature is turned off')
+  if (!enabled(host.config, 'hubEnabled')) throw failure('disabled', 'This feature is turned off')
   try {
     return await run()
   } catch (error) {
     if (signal?.aborted || error instanceof RemoteError) throw error
     const code = typeof error?.code === 'string' && error.code.startsWith(`${scope}-`) ? error.code : `${scope}-failed`
-    const name = scope === 'mcp' ? 'MCP' : scope
-    throw failure(code, error instanceof Error ? error.message : `The ${name} operation failed`,
+    throw failure(code, error instanceof Error ? error.message : `The ${scope} operation failed`,
       error?.details && typeof error.details === 'object' ? error.details : {})
   }
 }
@@ -160,10 +157,6 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     // Conversation translator diagnostics: off unless the environment opts in. An
     // instance field so tests can redirect it away from the real state directory.
     this.chatZhLogPath = CHAT_ZH_LOG_PATH
-    // MCP settings console: reads and writes only the `servers` map of the
-    // profile's `@deepseek-ai/dsh-mcp-manager` row. Both services it needs are
-    // optional, so the plugin still loads on a build or profile without them.
-    this.mcp = createMcpConsole(ctx)
     const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
     // The experts file is an instance field so tests can point it at a
     // temporary directory, exactly like the other runtime state paths.
@@ -306,32 +299,8 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
 
   // Keep concrete methods for Typert introspection. The wire signatures and
   // descriptions are owned by the merged protocol and Host manifest.
-  mcpOverview(signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.overview())
-  }
-
-  mcpStatuses(signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.statuses())
-  }
-
-  mcpSaveServer(request, signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.save(request))
-  }
-
-  mcpRemoveServer(request, signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.remove(request))
-  }
-
-  mcpProbeServer(request, signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.probe(request, signal))
-  }
-
-  mcpRestartServer(request, signal) {
-    return callStore(this, 'mcp', signal, () => this.mcp.restart(request))
-  }
-
   /**
-   * Report which expert, skill, and connector sources the running DSH exposes.
+   * Report which expert and skill sources the running DSH exposes.
    * Read-only: every source is optional, and one that cannot be read is
    * reported as unavailable instead of failing the answer.
    * @param {AbortSignal} [signal] Caller lifetime.
@@ -345,7 +314,6 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
       presets: hub ? this.ctx.get('agentPresets') : undefined,
       skills: hub ? this.ctx.get('skills') : undefined,
       sessionCatalog: hub ? this.ctx.get('sessionSkillCatalog') : undefined,
-      mcp: enabled(this.config, 'mcpEnabled') ? this.mcp : undefined,
     }, signal)
   }
 
@@ -379,6 +347,10 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
 
   skillsRemove(request, signal) {
     return callStore(this, 'skill', signal, () => this.skillHub.remove(request))
+  }
+
+  reviewTools(signal) {
+    return readReviewTools(signal)
   }
 }
 

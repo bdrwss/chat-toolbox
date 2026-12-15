@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Chat toolbox",
-    "description": "Message recall includes a version timeline. Switch workspaces in the activity bar and choose local or Host translation. Prompt enhancement lets you review each change. Manage experts, skills and MCP health with independent controls.",
+    "description": "Message recall includes a version timeline. Switch workspaces in the activity bar and choose local or Host translation. Prompt enhancement lets you review each change. Manage experts and skills in one panel.",
     "detail": "docs/DETAIL.md"
   }
 }

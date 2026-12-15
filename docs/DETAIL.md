@@ -1,8 +1,8 @@
-![Recall, history, draft review and connection status](preview.svg)
+![Recall, history and draft review](preview.svg)
 
 ## Chat toolbox
 
-Use Settings → General → Chat toolbox to toggle six tools independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
+Use Settings → General → Chat toolbox to toggle five tools independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
 
 ## Recall and version history
 
@@ -22,8 +22,10 @@ Settings → General → PromptCraft manages custom model and rule profiles, imp
 
 The 46 px activity bar supports workspace switching and remembers unpinned entries. It pauses under DS Bot. Slash-menu descriptions retain the original command names. The header cycles through bilingual, Chinese only and off. Translation targets row headings and previews, excluding expanded output and file contents. Dictionary-only mode skips machine translation. Host translation may forward text to its provider. Put `chat-zh.json` and `slash-zh.json` in `DSH_HOME/chat-toolbox/`. DSH_HOME defaults to `~/.dsh`.
 
-## Experts, skills and MCP
+## Experts and skills
 
 Open the sidebar panel to start sessions with expert presets or create user skills. Only skills created by this plugin and still owned by it can be removed here.
 
-The connectors tab reads status every three seconds. A manual test measures response time on a saved server. Errors are redacted. Invocation counts appear only when reported by the Host. Editing is limited to the manager's `servers` map and requires the configuration editor. Confirm the first local copy of inherited settings and any deletion. Literal environment and header values may be stored in plain text. Prefer Host credential references.
+## Import MCP servers from JSON
+
+Choose **Import from JSON** in the official Plugins → Connectors toolbar. Paste your configuration to preview the servers together. The toolbox rejects entries with fields it cannot map to the official configuration. For local commands, review the command and arguments and confirm that they may run. The toolbox saves the entries through the official Connectors API.

@@ -14,7 +14,7 @@ test('schema ownership is exhaustive, exclusive and stable for volatile opt-outs
     assert.deepEqual(Object.keys(group).sort(), [...DOMAIN_KEYS[domain]].sort())
   }
   const flags = featureFlags(liveConfig(ConfigSchema({})))
-  assert.equal(Object.keys(flags).length, 6)
+  assert.deepEqual(Object.keys(flags).sort(), ['enhancerEnabled', 'hubEnabled', 'recallEnabled', 'sidebarActivityBar', 'zhEnabled'])
   assert.ok(Object.values(flags).every(Boolean))
   const raw = ConfigSchema({ sidebarActivityBar: false, chatZh: false, tools: { hubEnabled: false }, zh: { chatZh: true } })
   const view = liveConfig(raw)

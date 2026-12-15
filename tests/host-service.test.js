@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { existsSync, statSync, utimesSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ChatToolboxService, { createHostManifest, markRemote, normalizeChatZhTarget } from '../index.js'
@@ -240,13 +240,40 @@ async function createMockHost(t, overrides = {}) {
   }
 }
 
+test('reviewTools exposes only two presence flags and never executes PATH candidates', async () => {
+  const method = TYPERT_REMOTE.methods['chatToolbox/reviewTools']
+  assert.deepEqual(method.parameters, [])
+  assert.equal(method.input({ strict: true }).create().safeParse({ command: 'other' }).success, false)
+  assert.equal(method.result.create().safeParse({ gh: true, glab: 'yes' }).success, false)
+  const service = Object.create(ChatToolboxService.prototype)
+  const windows = process.platform === 'win32'
+  const dir = await scratch('review tools-')
+  const marker = join(dir, 'executed')
+  const script = windows ? `@echo ran > "${marker}"` : `#!/bin/sh\n: > "${marker}"`
+  const extension = windows ? '.cmd' : ''
+  await withEnv('PATH', undefined, async () => {
+    assert.deepEqual(await service.reviewTools(), { gh: false, glab: false })
+  })
+  const path = [join(dir, 'missing'), windows ? `"${dir}"` : dir].join(delimiter)
+  await withEnv('PATHEXT', '.EXE;.CMD', () => withEnv('PATH', path, async () => {
+    await mkdir(join(dir, `glab${extension}`))
+    await writeFile(join(dir, `gh${extension}`), script, { mode: 0o755 })
+    assert.deepEqual(await service.reviewTools(), { gh: true, glab: false })
+    await rm(join(dir, `glab${extension}`), { recursive: true })
+    await writeFile(join(dir, `glab${extension}`), script, { mode: 0o755 })
+    assert.deepEqual(await service.reviewTools(), { gh: true, glab: true })
+    assert.equal(existsSync(marker), false)
+    await assert.rejects(service.reviewTools(AbortSignal.abort()), { name: 'AbortError' })
+  }))
+})
+
 test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE descriptors', () => {
   const instance = Object.create(ChatToolboxService.prototype)
   // Pin this list independently of both generated Remote descriptions.
   const methods = [
     'archiveChild', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
-    'mcpOverview', 'mcpProbeServer', 'mcpRemoveServer', 'mcpRestartServer', 'mcpSaveServer', 'mcpStatuses', 'purgeResidues', 'recall', 'restoreVersion',
-    'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
+    'purgeResidues', 'recall', 'restoreVersion',
+    'reviewTools', 'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
     'translateSlash', 'uiOptions', 'undoRecall', 'versions',
   ]
   for (const method of methods) markRemote(instance, method)
@@ -259,7 +286,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 30)
+  assert.equal(manifest.invocations.length, 25)
   assert.deepEqual(Object.keys(TYPERT_REMOTE.methods).sort(), [
     ...methods.map(method => `chatToolbox/${method}`),
     'promptEnhancer/enhance', 'promptEnhancer/listModels', 'promptEnhancer/preview',
@@ -372,21 +399,19 @@ test('a durable recall links its blank child to the original, with a session-onl
 test('disabled services reject direct calls before touching stores and can resume', async t => {
   const { service } = await createMockHost(t)
   let registrations = 0, releases = 0
-  service.config = { recallEnabled: false, hubEnabled: false, zhEnabled: false, mcpEnabled: false }
+  service.config = { recallEnabled: false, hubEnabled: false, zhEnabled: false }
   const options = await service.uiOptions()
   assert.equal(options.chatZh, false)
   assert.equal(options.slashMenuZh, false)
   assert.equal(options.chatZhTranslator, false)
   for (const method of ['versions', 'restoreVersion', 'recall', 'archiveChild', 'finalizeArchive', 'undoRecall',
-    'purgeResidues', 'scanSlash', 'translateSlash', 'saveSlashOverrides', 'mcpSaveServer', 'mcpRemoveServer',
-    'mcpProbeServer', 'mcpRestartServer', 'expertsSave', 'expertsRead', 'expertsRemove', 'skillsSave', 'skillsRemove',
+    'purgeResidues', 'scanSlash', 'translateSlash', 'saveSlashOverrides',
+    'expertsSave', 'expertsRead', 'expertsRemove', 'skillsSave', 'skillsRemove',
     'skillsRead', 'skillsOverview']) {
     await assert.rejects(service[method]({}), { code: 'chatToolbox/disabled' }, method)
   }
-  for (const method of ['mcpOverview', 'mcpStatuses', 'expertsOverview']) {
-    await assert.rejects(service[method](), { code: 'chatToolbox/disabled' }, method)
-  }
-  assert.equal((await service.hubStatus()).connectors.available, false)
+  await assert.rejects(service.expertsOverview(), { code: 'chatToolbox/disabled' })
+  assert.equal(Object.hasOwn(await service.hubStatus(), 'connectors'), false)
   service.experts = { start() { registrations++; return () => { releases++ } } }
   service.config = { zhEnabled: true, translatorMode: 'dictionary' }
   assert.deepEqual(await service.translateChat({ texts: ['Hello'] }), { translations: [], skipped: 1 })
@@ -1079,7 +1104,7 @@ test('saveSlashOverrides merges and persists the dictionary', async t => {
 
 test('recall removes pending next-step steering message in place without forking', async t => {
   const host = await createMockHost(t)
-  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 30), true)
+  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 25), true)
   const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
   host.sessionsMap.set('s-1', session)
   host.observations.set('s-1', { header: session.header, events: makeEvents([]) })
