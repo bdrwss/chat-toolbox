@@ -213,7 +213,9 @@ await withIsolatedPage(1280, 820, async cdp => {
   assert.equal(hidden, true)
   assert.deepEqual(stack, ['none', -1, 'true'])
   assert.equal(borrowed, false)
-  assert.equal(triggerWidth, 36)
+  // The account trigger keeps its native full-row width; only docked icons
+  // are compacted into the 36px activity-bar lane.
+  assert.ok(triggerWidth > 36)
   assert.equal(updateMode.visible, true)
   assert.equal(updateMode.source, 0)
   assert.ok(updateMode.ordinary > 36 && updateMode.cta === before.action)

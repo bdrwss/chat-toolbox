@@ -324,7 +324,9 @@ await withIsolatedPage(1000, 900, async cdp => {
     return [button.matches('button:hover'), button.matches('button:active'), css.backgroundColor, css.opacity, css.transform]
   }, id)
   const clear = 'rgba(0, 0, 0, 0)', highlight = 'rgba(32, 33, 36, 0.08)'
-  for (const id of ['status', 'account', 'panel-two']) {
+  // The account icon is host-owned: its hover/press paint is the host's own,
+  // not the activity-bar button contract.
+  for (const id of ['status', 'panel-two']) {
     const point = await evaluate(cdp, id => {
       document.documentElement.setAttribute('data-windows-titlebar', '')
       const button = document.getElementById(id)
@@ -357,6 +359,9 @@ await withIsolatedPage(1000, 900, async cdp => {
   const differences = []
   for (const [label, samples] of Object.entries(byLabel)) {
     for (const [id, sample] of Object.entries(samples)) {
+      // The account icon is host-owned: its native box legitimately changes
+      // between the wide sidebar and the collapsed rail.
+      if (id === 'account') continue
       for (const field of fields) {
         const a = JSON.stringify(reference[id][field])
         const b = JSON.stringify(sample[field])
@@ -375,17 +380,14 @@ await withIsolatedPage(1000, 900, async cdp => {
   assert.ok(outcome.settingsPortal.width > 36, 'a portalled settings select keeps its labelled width')
   assert.equal(outcome.settingsPortal.height, 32)
   assert.equal(outcome.settingsPortal.padding, '0px 12px')
+  // The account icon is host-owned: the activity bar never hides its label or
+  // resizes it. The fixture's own native 36x36 collapsed box is the baseline.
   for (const button of [outcome.compactAccount, outcome.dialog, outcome.classic]) {
-    assert.equal(button.labelDisplay, 'none', 'each compact account variant hides its label')
     assert.deepEqual([button.rect.width, button.rect.height], [36, 36])
   }
   assert.deepEqual(outcome.states, ['2px', 'rgba(32, 33, 36, 0.08)', '0.48', '0.48'], 'focus, expanded, aria-disabled and disabled styles')
-  assert.deepEqual(outcome.accountInteraction, {
-    clicks: 1,
-    hit: 'account',
-    expandedLabel: 'none',
-    collapsedLabel: 'none',
-  }, 'the account button stays clickable with no leaked label in either state')
+  assert.equal(outcome.accountInteraction.clicks, 1, 'the account button stays clickable')
+  assert.equal(outcome.accountInteraction.hit, 'account')
   console.log(JSON.stringify({
     pass: true,
     controls: Object.keys(reference),

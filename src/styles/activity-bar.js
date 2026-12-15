@@ -5,8 +5,8 @@
  */
 
 import { CHAT_BUBBLE_MASK } from '../shared/icons.js'
-import { ACCOUNT_LAUNCHER, ACCOUNT_NOTICES, DS_BOT_SELECTOR, SIDEBAR_SEAT, SCROLLPORT_ATTR } from '../shared/dom-probes.js'
-import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, STATUS_COUNT_VAR, FOOTER_SLOT, MENU_VALUE, STATUS_DOCK_ATTR, DOCK_HOST_ATTR, UPDATE_ACTIVE_ATTR } from '../sidebar/sidebar-entry.js'
+import { ACCOUNT_NOTICES, DS_BOT_SELECTOR, SIDEBAR_SEAT, SCROLLPORT_ATTR } from '../shared/dom-probes.js'
+import { DOCK_STATE_ATTR, DOCK_COUNT_VAR, STATUS_COUNT_VAR, LANE_BASE_VAR, LANE_FIXED_BASE_VAR, FOOTER_SLOT, MENU_VALUE, STATUS_DOCK_ATTR, DOCK_HOST_ATTR, UPDATE_ACTIVE_ATTR } from '../sidebar/sidebar-entry.js'
 
 /* Sidebar shell selectors. The expanded column is the one carrying
    [data-sidebar-scrollport]; the collapsed rail is the same root without it.
@@ -35,7 +35,6 @@ const SB_LOGO_ROW = `${SB_WIDE} > div:has(> button[data-sidebar-toggle]):has([da
 const SB_TOGGLE = `${SB_LOGO_ROW} > button[data-sidebar-toggle]`
 const SB_NEW_SESSION = `${SB_WIDE} > div:has(> [data-slot='sidebar.session.action'])`
 const SB_NEW_SESSION_BUTTON = `${SB_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child`
-const SB_SETTINGS = `${SB_WIDE} > div > div:has(> [data-slot='sidebar.settings'])`
 /* The toggle itself, in either sidebar state: it is the same button either way. */
 const SB_TOGGLE_ANY = `[data-slot='sidebar'] [data-sidebar-toggle]`
 /* Windows' native caption layout deliberately removes the whole sidebar track
@@ -76,8 +75,13 @@ const RAIL_ICON_INSET = 5
 const RAIL_ICON_INSET_PX = `${RAIL_ICON_INSET}px`
 // One step for each 36px icon and its 4px gap, in both sidebar states.
 const aboveDock = offset => `calc(${offset}px + var(${DOCK_COUNT_VAR}, 0) * 40px)`
+/* Bottom edge of the non-account icon lanes, measured from the account
+   button by the dock. Two origins are needed: sidebar-relative for the
+   in-flow lanes, viewport-relative for the body-level fixed status host.
+   The defaults keep the historical 52px gap until the first measurement. */
+const laneBase = (variable) => `var(${variable}, 52px)`
 /* The stable body-level host is positioned from the account button's actual
-   box: the dock sets --dsh-mr-status-left / -bottom after measuring, so both
+   box: the dock measures it and writes the two lane-base variables, so both
    sidebar states share the same icon centre and 4px rhythm. */
 const STATUS_ICON_BASES = [`${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`]
 /** Append a suffix to every seat. */
@@ -94,39 +98,11 @@ export const SIDEBAR_SNAP_ATTR = 'data-mr-sidebar-snap'
    width, padding and anchor geometry stay owned by the rules above. */
 const SB_COMPACT_ROOT = `${NOT_DS_BOT_HTML} [data-sidebar-collapsed='true']:not([data-sidebar-drawer]) [data-slot='sidebar'] > div:not(:has([data-sidebar-scrollport]))`
 const SB_COMPACT_NAV = `${SB_COMPACT_ROOT} nav`
-const SB_COMPACT_SETTINGS = `${SB_COMPACT_ROOT} [data-slot='sidebar.settings']`
 const SB_COMPACT_FOOT = `${SB_COMPACT_ROOT} ${FOOTER_ENTRY}`
 const SB_COMPACT_SESSION = `${SB_COMPACT_ROOT} [data-slot='sidebar.session.action']`
-/* The settings slot can mount the full Settings page (channel selectors and
-   other menu buttons) below the account trigger row. Style only that first
-   direct row; broad "any menu button in sidebar.settings" selectors would
-   compact unrelated panel controls. */
-const SETTINGS_TRIGGER_BUTTONS = [
-  "button[aria-haspopup='menu']",
-  "button[aria-haspopup='dialog']",
-  'button.bt-settings-trigger',
-]
-// The compact selector already ends at the slot. The other two select its wrapper.
-const ACCOUNT_TRIGGER_ROWS = [
-  SB_COMPACT_SETTINGS,
-  `${SB_SETTINGS} > [data-slot='sidebar.settings']`,
-  `${SB_RAIL_SETTINGS} > [data-slot='sidebar.settings']`,
-].map(slot => `${slot} > div:first-child`)
-// All three variants have the same specificity. Grouping them avoids repeating
-// each long structural path for every hover, focus and disabled state.
-const ACCOUNT_TRIGGER = `:is(${SETTINGS_TRIGGER_BUTTONS.join(', ')})`
-// The Web slot uses display:contents. Some hosts omit this wrapper.
-// Match only the launcher or its anchor, leaving nested popup controls alone.
+/* The account button is host-owned and immutable: no selector here may match
+   it. ACCOUNT_ROW only locates the status button beside it, never the icon. */
 const ACCOUNT_ROW = `:is(${SB_WIDE}, ${SB_COMPACT_ROOT}) [data-slot='sidebar.settings'] > div:first-child`
-const LAUNCHER = `:is([data-slot='sidebar.settings'] > div:first-child, ${ACCOUNT_LAUNCHER})`
-const ACCOUNT_LAUNCHER_ROOTS = `${ACCOUNT_ROW} ${LAUNCHER} > [data-inset]`
-const ACCOUNT_PATH = [
-  `${LAUNCHER} > button:first-child`,
-  `${LAUNCHER} > [data-inset] > button`,
-  `${LAUNCHER} > [data-inset] > :is(span, div):not(:has(> ${ACCOUNT_NOTICES})) > button`,
-].join(', ')
-const SB_ACCOUNT_BUTTON = `${ACCOUNT_ROW} button:is(${ACCOUNT_PATH})${ACCOUNT_TRIGGER}`
-const accountButtonsWith = suffix => SB_ACCOUNT_BUTTON + suffix
 const STATUS_SOURCE = `${ACCOUNT_ROW} > button[${STATUS_DOCK_ATTR}]`
 const SB_SNAP_BASE = `&[${SIDEBAR_SNAP_ATTR}]:not([data-platform='darwin'])`
 const SB_SNAP_FRAME = `${SB_SNAP_BASE} [data-animating]:not([data-sidebar-drawer])`
@@ -143,7 +119,8 @@ const ACTIVITY_ICON_BUTTON_SELECTORS = [
   `${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
   `${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
   `${SB_COMPACT_SESSION} button`,
-  SB_ACCOUNT_BUTTON,
+  // The account menu icon is never restyled: it is the native, immutable
+  // anchor the docked lanes are measured against.
   `${SB_FOOT_OCC} button:first-of-type`,
   `${SB_FOOT_RAIL_OCC} button:first-of-type`,
   `${SB_COMPACT_FOOT} button:first-of-type`,
@@ -156,7 +133,6 @@ const ICON_BUTTON_LIST = ACTIVITY_ICON_BUTTON_SELECTORS.join(',\n')
 
 const SNAP_ICON_BUTTONS = `${SB_SNAP_SHELL} nav button:first-of-type,
 ${SB_SNAP_SHELL} [data-slot='sidebar.session.action'] button:first-child,
-${SB_SNAP_SHELL} [data-slot='sidebar.settings'] > div:first-child > ${ACCOUNT_TRIGGER},
 ${SB_SNAP_SHELL} ${FOOTER_ENTRY} button:first-of-type,
 ${SB_SNAP_SHELL} [data-sidebar-toggle],
 ${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`
@@ -398,33 +374,12 @@ ${SB_TOGGLE_ANY}::before {
   mask-repeat: no-repeat;
 }
 
-/* Foot of the column: the account/settings launcher leaves the sidebar flow and
-   anchors to the bottom of the icon column. */
-${SB_SETTINGS} {
-  position: absolute;
-  z-index: 2;
-  bottom: 8px;
-  /* Center the 40px launcher box in the 46px band: (46 - 40) / 2 = 3px. Its
-     36px button then centres with margin-inline: auto. */
-  inset-inline-start: 3px;
-  width: 40px;
-  align-items: center;
-}
+/* The account menu icon stays in its native footer place. No rule here may
+   size, hide, recolour or reposition it; the dock only measures its box. */
 
-${accountButtonsWith(' > :not(:first-child)')} {
-  display: none !important;
-}
-
-${ACCOUNT_LAUNCHER_ROOTS} {
-  flex: 0 0 36px !important;
-  width: 36px !important;
-  min-width: 36px !important;
-  margin-inline: auto !important;
-}
-
-/* The icon stays 36px. Only the host-owned notification containing block
-   uses the space to its inline end. Limit containment to a nonempty slot;
-   the native stack still owns its width cap, depth, focus and hidden state. */
+/* The notification containing block uses the space to its inline end. Limit
+   containment to a nonempty slot; the native stack still owns its width cap,
+   depth, focus and hidden state. */
 ${SB_WIDE}:has(${ACCOUNT_NOTICES} > *) {
   container-type: inline-size;
 }
@@ -746,19 +701,6 @@ ${SB_RAIL_SETTINGS} {
   width: 36px;
 }
 
-/* Host SettingsRoot sets different vertical margins on .triggerRow in wide
-   (4px 0) vs collapsed rail (8px 0 10px), shifting the account button by 6px
-   on toggle and crowding it against the 52px import action while collapsed.
-   Pin both states to 4px 0 so the 36x36 account button stays fixed at
-   bottom: 12px with a uniform 4px gap below the import action. */
-${ACCOUNT_TRIGGER_ROWS.join(',\n')} {
-  margin: 4px 0;
-}
-
-${accountButtonsWith(".bt-settings-trigger > .bt-settings-trigger-label")} {
-  display: none;
-}
-
 /* --- sidebar entry dock -----------------------------------------------------
    Plugin buttons contributed to the sidebar footer (ds-harness-remote's
    「Remote」seat and any other plugin's) dock into the icon column above the
@@ -778,11 +720,13 @@ ${SB_FOOT_LANE} {
   position: absolute;
   z-index: 2;
   inset-inline-start: 3px;
-  /* Leave room for the fixed status host (update / connection icons) between
-     this lane and the account button: each status icon is a 36px box + 4px. */
-  inset-block-end: calc(52px + var(${STATUS_COUNT_VAR}, 0) * 40px);
+  /* Measured from the native account button by the dock, so the whole stack
+     clears it in every sidebar state. Leave room for the status icons between
+     this lane and the account button: 36px box + 4px each. */
+  inset-block-end: calc(${laneBase(LANE_BASE_VAR)} + var(${STATUS_COUNT_VAR}, 0) * 40px);
   box-sizing: border-box;
   width: 40px;
+  display: flex !important;
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
@@ -893,6 +837,7 @@ ${SB_FOOT_RAIL_LANE} {
   position: static;
   box-sizing: border-box;
   width: ${RAIL_WIDTH_PX};
+  display: flex !important;
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: center;
@@ -934,7 +879,7 @@ ${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] {
   width: 36px;
   /* Same centre as the expanded toggle/account box: (46 - 36) / 2 = 5px. */
   left: 5px;
-  bottom: 52px;
+  bottom: ${laneBase(LANE_FIXED_BASE_VAR)};
   margin: 0;
   padding: 0;
   pointer-events: none;
@@ -1027,13 +972,6 @@ ${ICON_BUTTON_LIST} {
   }
 }
 
-${SB_ACCOUNT_BUTTON} {
-  display: flex !important;
-  margin-inline: auto !important;
-  font-size: 0 !important;
-  overflow: hidden !important;
-}
-
 /* Remote renders a second, labelled exit button beside its mode button when
    the wide entry has enough room. It is not the docked icon and must stay
    hidden even though the shared contract uses !important on the primary
@@ -1107,7 +1045,6 @@ ${SB_COMPACT_SESSION} button svg,
 ${SB_FOOT_OCC} button svg,
 ${SB_FOOT_RAIL_OCC} button svg,
 ${SB_COMPACT_FOOT} button svg,
-${accountButtonsWith(".bt-settings-trigger svg")},
 ${statusSeat(' > svg')} {
   display: block;
   flex: none;

@@ -1,5 +1,17 @@
 # 变更记录
 
+## 0.0.3 (2026-12-15)
+
+### Fixed
+
+- 导航栏账号菜单图标不再被活动栏样式改写：移除所有命中账号按钮的尺寸、隐藏标签、字体裁剪与定位规则，账号图标保持宿主原生显示，只对其做只读测量。
+- 其他插件的按钮与状态图标统一进入一条按账号按钮实测位置定位的垂直 lane，显式 `display:flex`，按 4px 间距上下排列，不再与账号菜单图标横向重叠。测量在侧栏折叠、窗口缩放、重复 mount 清标记后自动刷新。
+- 补充几何回归测试：账号图标前后逐字段一致、所有 docked 按钮互不重叠且都在账号图标上方。
+
+### Note
+
+- 用户截图中的「代码评审」页面读取 `gitlab.com` 失败并显示乱码，属于 DSH 内置 `@deepseek-ai/dsh-forge-gitlab` 与 `@deepseek-ai/dsh-experimental-client-ui-forge` 组件：本机缺少或未登录 GitLab CLI（`glab`），且 glab 的 GBK 诊断文本被按 UTF-8 解码成 U+FFFD。解决办法是安装 `glab`（≥ 1.122.0）并执行 `glab auth login --hostname gitlab.com`，再在「代码评审 → 前往配置」中确认主机包含 `gitlab.com`。该问题不属于本插件，0.0.3 不改写其运行时代码。
+
 ## 0.0.2 (2026-12-15)
 
 首个在 npm 可安装的正式版本，运行时代码与 0.0.1 相同。`v0.0.1` 标签已创建并推送，但其发布被 npm 拒绝：包清单缺少 `repository` 字段导致 `--provenance` 校验失败，且 npm 11 不允许低于线上 `latest`（4.1.0）的版本使用隐式 `latest` 标签。按仓库约定不移动、不重打 `v0.0.1`，修复随本版发布。版本线、标签与发布凭证的完整记录见 [docs/RELEASES.md](docs/RELEASES.md)。

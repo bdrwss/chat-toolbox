@@ -61,6 +61,7 @@
     "test:e2e:hub": "node e2e/hub-dom.mjs",
     "test:e2e:sidebar-icons": "node e2e/sidebar-icon-stability.mjs",
     "test:e2e:sidebar-footer": "node e2e/sidebar-footer-spacing.mjs",
+    "test:e2e:sidebar-account": "node e2e/sidebar-account-no-overlap.mjs",
     "test:e2e:sidebar-notices": "node e2e/sidebar-notices.mjs",
     "test:e2e:performance": "node e2e/sidebar-performance.mjs",
     "test:e2e:isolated": "node e2e/isolated.mjs"

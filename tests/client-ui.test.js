@@ -536,7 +536,8 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   // read as icons hugging the band's right edge.
   assert.match(css, /\[data-sidebar-scrollport\]\)\s*::before\s*\{[^}]*width:\s*46px;/s)
   assert.match(css, /:has\(\[data-slot='sidebar\.brand\.name'\]\) > button\[data-sidebar-toggle\]\s*\{[^}]*inset-inline-start:\s*5px;/s)
-  assert.match(css, /> div > div:has\(> \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
+  assert.doesNotMatch(css, /> div > div:has\(> \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*inset-inline-start:/s,
+    'the account slot is left in the host footer flow')
   assert.match(css, /> div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-inline-start:\s*3px;/s)
   assert.match(css, /> div > div:has\(button\.bt-return\)[^{]*\{[^}]*inset-inline-start:\s*3px;/s)
   // Labels and unpin controls are hidden, buttons become 36px icon squares.
@@ -594,17 +595,15 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
     css,
     /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) \[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\[data-sidebar-collapsed='true'\][^{}]*\[data-slot='sidebar\.session\.action'\] button svg,[^{}]*\{[^}]*width:\s*18px !important;[^}]*height:\s*18px !important;/s,
   )
-  // Active entry gets an accent bar; the account launcher anchors to the foot.
+  // Active entry gets an accent bar. The account menu icon is host-owned and
+  // immutable: no selector may move, resize or clip it. The dock reads its box
+  // instead and places every other icon lane above it.
   assert.match(css, /button\[aria-current='page'\]\)::before\s*\{[^}]*var\(--dsw-alias-state-business-primary,Highlight\)/s)
-  assert.match(css, /\[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*width:\s*40px;/s)
-  const accountLabelRule = /:is\(button\[aria-haspopup='menu'\], button\[aria-haspopup='dialog'\], button\.bt-settings-trigger\) > :not\(:first-child\)\s*\{[^}]*display:\s*none\s*!important;/s
-  assert.match(css, accountLabelRule, 'all three account trigger variants hide their labels')
-  assert.match(css, /button\.bt-settings-trigger\)\s*\{[^}]*margin-inline:\s*auto !important;\s*font-size:\s*0\s*!important;\s*overflow:\s*hidden\s*!important;\s*\}/s,
-    'the icon-only account button clips any residual text')
-  assert.match(css, /:not\(:first-child\)\s*\{\s*display:\s*none\s*!important;/s,
-    'non-avatar children are hidden with important specificity')
-  assert.match(css, /> \[data-inset\]\s*\{[^}]*flex:\s*0 0 36px\s*!important;[^}]*width:\s*36px\s*!important;[^}]*margin-inline:\s*auto\s*!important;/s,
-    'the launcher wrapper is centred at a fixed 36px in both states')
+  assert.doesNotMatch(css, /> div > div:has\(> \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;/s,
+    'the account launcher is never lifted out of the expanded sidebar footer flow')
+  assert.doesNotMatch(css, /aria-haspopup='menu'[^{}]*\{[^}]*font-size:\s*0\s*!important;/s,
+    'the account icon is never clipped to an icon-only square')
+  assert.match(css, /--dsh-mr-lane-base, 52px/, 'docked lanes are measured from the native account button')
   // Workspace list keeps its own scrolling next to the column.
   assert.match(
     css,
@@ -716,14 +715,11 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
     css,
     /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > \[data-slot='sidebar\.settings'\]\)\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*8px;[^}]*display:\s*flex;[^}]*width:\s*46px;/s,
   )
-  // Both expanded and collapsed settings trigger rows share the same 4px
-  // vertical margin so the account button never jumps vertically on toggle.
-  assert.match(
+  // The settings trigger row keeps the host's own margin: the account icon is
+  // never nudged by the activity bar, in either sidebar state.
+  assert.doesNotMatch(
     css,
-    new RegExp(
-      String.raw`\[data-sidebar-scrollport\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child,\s*&\[data-windows-titlebar\] \[data-sidebar-collapsed='true'\][\s\S]*? > \[data-slot='sidebar\.settings'\] > div:first-child\s*\{[^}]*margin:\s*4px 0;`,
-      's',
-    ),
+    /\[data-slot='sidebar\.settings'\][^{}]*\{[^}]*margin:\s*4px 0;/s,
   )
   // The rail is Windows-only and never affects the overlay drawer.
   assert.match(
@@ -813,9 +809,10 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES stays inert in DS Bot mode and styles Classic 
   assert.match(css, /:is\([^\n]+\) button\.bt-return,[^{}]*\{[^}]*width:\s*36px !important;[^}]*height:\s*36px !important;/s)
   assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*inset-block-end:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
   assert.match(css, /:has\(button\.bt-return\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*margin-bottom:\s*calc\(92px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);/s)
-  assert.match(css, /button\[aria-haspopup='dialog'\][^{}]*\{[^}]*width:\s*36px !important;\s*height:\s*36px !important;/s,
-    'the default SettingsRoot fallback (dialog) shares the account icon contract')
-  assert.match(css, /\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;\s*\}/s)
+  // Classic Agent's fallback account trigger is native too: never share the
+  // 36px activity-button contract with it, and never hide its label.
+  assert.doesNotMatch(css, /button\[aria-haspopup='dialog'\][^{}]*\{[^}]*width:\s*36px !important;/s)
+  assert.doesNotMatch(css, /\.bt-settings-trigger > \.bt-settings-trigger-label\s*\{\s*display:\s*none;/s)
 })
 
 test('activity CSS keeps one mode guard, shared state rules and native notice layout', () => {
