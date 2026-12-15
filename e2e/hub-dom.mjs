@@ -53,6 +53,15 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
     const tooltip = document.getElementById(button.getAttribute('aria-describedby'))
     return tooltip?.matches('[role=tooltip]') && tooltip.textContent === button.getAttribute('aria-label')
   }, { label: 'focused action tooltip' })
+  // Focus can scroll a partially visible button into view right after the
+  // tooltip appears. The bubble must follow its anchor instead of vanishing.
+  await new Promise(resolve => setTimeout(resolve, 150))
+  await evaluate(cdp, () => { document.querySelector('.dsh-ct-hub-body')?.dispatchEvent(new Event('scroll')) })
+  await waitFor(cdp, () => {
+    const button = document.activeElement
+    const tooltip = document.getElementById(button.getAttribute('aria-describedby'))
+    return tooltip?.matches('[role=tooltip]') && tooltip.textContent === button.getAttribute('aria-label')
+  }, { label: 'tooltip follows the anchor after scroll' })
   await click(`${experts} [data-ct-icon=clear]`)
   await focus(`${experts} input[type=search]`)
   assert.equal(await evaluate(cdp, () => document.activeElement.value), '')

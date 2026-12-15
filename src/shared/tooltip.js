@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom'
 
 /**
  * Fixed-position tooltip rendered in a body portal, flipped to stay inside the
- * viewport and dismissed on scroll, resize, or Escape.
+ * viewport. It follows its anchor on scroll or resize and is dismissed by
+ * Escape or when the anchor leaves the document.
  */
 
 function PortaledTooltip({ label, position, id }) {
@@ -38,29 +39,43 @@ function PortaledTooltip({ label, position, id }) {
 
 function useTooltip(side) {
   const [tip, setTip] = useState(null)
+  const anchorRef = useRef(null)
   const tooltipId = useId()
   const showTip = useCallback((event) => {
-    if (typeof event?.currentTarget?.getBoundingClientRect !== 'function') return
-    const rect = event.currentTarget.getBoundingClientRect()
+    const anchor = event?.currentTarget
+    if (typeof anchor?.getBoundingClientRect !== 'function') return
+    anchorRef.current = anchor
+    const rect = anchor.getBoundingClientRect()
     setTip({ left: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom, side })
   }, [side])
-  const hideTip = useCallback(() => { setTip(null) }, [])
+  const hideTip = useCallback(() => { anchorRef.current = null; setTip(null) }, [])
+  const visible = tip !== null
 
   useEffect(() => {
-    if (tip === null || typeof window === 'undefined') return undefined
-    const dismiss = () => { setTip(null) }
+    if (!visible || typeof window === 'undefined') return undefined
+    // Focusing a button that needs scrolling brings it into view right after
+    // the tooltip is shown. Dismissing on that scroll made the tooltip flash
+    // and disappear for keyboard users, so follow the anchor instead.
+    const reposition = () => {
+      const anchor = anchorRef.current
+      if (!anchor?.isConnected) { setTip(null); return }
+      const rect = anchor.getBoundingClientRect()
+      setTip(previous => previous === null ? previous : {
+        ...previous, left: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom,
+      })
+    }
     const onKeyDown = (event) => {
       if (event.key === 'Escape') setTip(null)
     }
-    window.addEventListener('scroll', dismiss, true)
-    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', reposition, true)
+    window.addEventListener('resize', reposition)
     window.addEventListener('keydown', onKeyDown)
     return () => {
-      window.removeEventListener('scroll', dismiss, true)
-      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', reposition, true)
+      window.removeEventListener('resize', reposition)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [tip])
+  }, [visible])
 
   return { tip, tooltipId, hideTip, showTip }
 }
