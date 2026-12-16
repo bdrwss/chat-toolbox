@@ -1,9 +1,69 @@
 /** DOM guards installed only while the sidebar activity bar is enabled. */
-import { ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT, ACTIVITY_NAV_SELECTOR_EXPORT, SIDEBAR_SNAP_ATTR } from '../styles/activity-bar.js'
+import { ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT, ACTIVITY_NAV_SELECTOR_EXPORT, PANEL_NAV_SELECTOR, SIDEBAR_SNAP_ATTR } from '../styles/activity-bar.js'
 import { elementOf } from '../shared/utils.js'
-import { buttonHint, SIDEBAR_SEAT, SESSION_ACTION as ACTION, TOOLTIP_SELECTOR as TIP } from '../shared/dom-probes.js'
+import { currentMainSessionId } from './workspace-model.js'
+import { buttonHint, SIDEBAR_FRAME, SIDEBAR_SEAT, SESSION_ACTION as ACTION, TOOLTIP_SELECTOR as TIP } from '../shared/dom-probes.js'
 
 const noop = () => {}
+
+// More is portalled outside the sidebar. Match its anchor, then only the
+// launcher in each entry, excluding the adjacent pin and standalone commands.
+function morePanelNav(button, doc) {
+  if (!button?.matches('[role="menuitem"]')) return
+  const menu = button.closest('[role="menu"]')
+  const anchor = menu?.style.getPropertyValue('position-anchor')
+  if (!anchor) return
+  const row = button.parentElement.parentElement
+  const items = row.querySelectorAll('button[role="menuitem"]')
+  if (items.length !== 2 || items[0] !== button || !items[1].hasAttribute('aria-label')) return
+  for (const trigger of doc.querySelectorAll(`${SIDEBAR_SEAT} nav button[aria-haspopup="menu"][aria-expanded="true"]`)) {
+    if (trigger.parentElement.style.getPropertyValue('anchor-name') === anchor) return trigger.closest('nav')
+  }
+}
+
+export function mountPanelNavigation({ sessions, uiWorkspace }, doc = globalThis.document) {
+  if (!doc?.addEventListener || !sessions?.list || !uiWorkspace?.openSession) return noop
+  let returnId, pending
+  const conversation = "[data-slot='main.conversation']"
+  const onClick = event => {
+    const button = event.target?.closest?.('button')
+    const nav = button?.closest('nav') ?? morePanelNav(button, doc)
+    const sidebar = (nav ?? button)?.closest(SIDEBAR_SEAT)
+    // Desktop omits data-sidebar-collapsed entirely while expanded.
+    const frame = sidebar?.closest(SIDEBAR_FRAME) ?? sidebar?.parentElement?.parentElement
+    if (!frame || frame.hasAttribute('data-sidebar-drawer') || button.disabled || event.defaultPrevented) return
+    const collapsed = frame.getAttribute('data-sidebar-collapsed') === 'true'
+    if (button.matches('[data-sidebar-toggle]')) {
+      if (pending != null) cancelAnimationFrame(pending)
+      pending = undefined
+      if (collapsed && returnId && !frame.querySelector(conversation)) {
+        const id = returnId
+        returnId = undefined
+        if (sessions.list.getSnapshot().byId?.[id]) uiWorkspace.openSession(id)
+      }
+      return
+    }
+    if (!nav?.matches(PANEL_NAV_SELECTOR)
+      || button.hasAttribute('aria-haspopup') || button.getAttribute('aria-disabled') === 'true'
+      || button !== button.parentElement.querySelector('button')) return
+    // Capture before the host releases mainView. Subsequent panels share the same return target.
+    const current = currentMainSessionId(sessions.list.getSnapshot())
+    if (frame.querySelector(conversation) || !returnId) returnId = current
+    if (collapsed || pending != null) return
+    // Let the launcher finish before the host swaps the wide sidebar for its rail.
+    pending = requestAnimationFrame(() => {
+      pending = undefined
+      if (!frame.isConnected || frame.hasAttribute('data-sidebar-drawer') || frame.querySelector(conversation)
+        || frame.getAttribute('data-sidebar-collapsed') === 'true') return
+      frame.querySelector(`${SIDEBAR_SEAT} [data-sidebar-toggle]`)?.click()
+    })
+  }
+  doc.addEventListener('click', onClick, true)
+  return () => {
+    doc.removeEventListener('click', onClick, true)
+    if (pending != null) cancelAnimationFrame(pending)
+  }
+}
 
 /** Snap just the sidebar swap so the centre column cannot paint over the rail. */
 export function mountSidebarSnapGuard() {

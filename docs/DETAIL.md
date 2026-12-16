@@ -4,6 +4,12 @@
 
 Use Settings → General → Chat toolbox to toggle five tools independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
 
+## Astra long-running tasks
+
+Select **GPT-6.3 Astra → Persistent** in the conversation model menu. Start a task, then expand the timer below the composer for elapsed time, remaining budget, the local deadline and refresh count. After each 12-hour interval, the next model request sets the deadline to 24 hours after that request.
+
+Use `/goal` with an objective and stop condition to continue across turns. After reopening a session, check the Goal bar and select **Resume goal** if needed. Changing the effort removes the timer and clock tools. To stop automatic rounds, select **Pause goal** separately.
+
 ## Recall and version history
 
 Recall from a message, the pending strip or the session header. Pending input is removed in place. Recalling sent input creates a replacement session ending just before it and archives the original. An existing draft is protected. The bottom notification offers Undo.
@@ -24,7 +30,7 @@ The 46 px activity bar supports workspace switching and remembers unpinned entri
 
 ## Experts and skills
 
-Open the sidebar panel to start sessions with expert presets or create user skills. Only skills created by this plugin and still owned by it can be removed here.
+On the Plugins page, select Experts to start a session with a preset or Skills to browse the catalog and create user skills. Only skills created by this plugin and still owned by it can be removed here.
 
 ## Import MCP servers from JSON
 

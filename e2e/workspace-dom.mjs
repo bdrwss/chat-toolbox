@@ -278,12 +278,14 @@ await withIsolatedPage(900, 640, async cdp => {
         const r = el.getBoundingClientRect()
         const style = getComputedStyle(el)
         return {
-          id, left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width),
+          id, top: Math.round(r.top), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width),
           height: Math.round(r.height), display: style.display, visibility: style.visibility,
           opacity: style.opacity,
         }
       })
       const hr = header.getBoundingClientRect()
+      const name = header.querySelector('[data-chat-toolbox-workspace-name]').getBoundingClientRect()
+      const chevron = header.querySelector('.dsh-mr-ws-chevron').getBoundingClientRect()
       const ancestry = ['[data-chat-toolbox-workspace-name]', '[data-chat-toolbox-workspace-plus]', 'button[aria-label="搜索会话"]', '[aria-label="视图选项"]'].map((selector) => {
         let el = document.querySelector(selector)
         const chain = []
@@ -297,6 +299,8 @@ await withIsolatedPage(900, 640, async cdp => {
       })
       return {
         width, header: { left: Math.round(hr.left), right: Math.round(hr.right), width: Math.round(hr.width) },
+        nameBottom: name.bottom, nameWidth: name.width,
+        chevronInset: name.right - chevron.right,
         scrollWidth: header.scrollWidth, clientWidth: header.clientWidth, controls, ancestry,
       }
     }, sidebarWidth))
@@ -353,13 +357,15 @@ await withIsolatedPage(900, 640, async cdp => {
     const visible = measurement.controls.filter(control => control.width >= 24 && control.height >= 24
       && control.display !== 'none' && control.visibility !== 'hidden' && control.opacity !== '0')
     assert.equal(visible.length, 5, `${measurement.width}px: expected five visible controls, got ${JSON.stringify(measurement.controls)}`)
+    assert.ok(measurement.nameWidth >= measurement.clientWidth - 14, 'selector fills the first row')
+    assert.equal(measurement.chevronInset, 4, 'chevron stays at the right padding')
     for (const control of measurement.controls) {
+      assert.ok(control.top > measurement.nameBottom, `${control.id} must sit below the selector`)
+      assert.equal(control.top, measurement.controls[0].top, 'actions share one row')
       assert.ok(control.left >= measurement.header.left - 1, `${measurement.width}px: ${control.id} clipped left`)
       assert.ok(control.right <= measurement.header.right + 1, `${measurement.width}px: ${control.id} clipped right (${control.right} > ${measurement.header.right})`)
     }
     const gaps = measurement.controls.slice(1).map((control, index) => control.left - measurement.controls[index].right)
-    // Name-to-search is the flexible spacer; the four gaps between the five
-    // action buttons themselves must share the same 4px rhythm.
     for (const gap of gaps) assert.ok(Math.abs(gap - 4) <= 1, `${measurement.width}px: inconsistent action gap ${gaps.join(',')}`)
   }
   console.log('PASS isolated workspace DOM smoke')

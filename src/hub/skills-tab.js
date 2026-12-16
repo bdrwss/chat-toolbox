@@ -1,4 +1,4 @@
-/** Skills follow the current session. Only plugin-managed entries offer deletion. */
+/** Skills include loaded projects and the current preset. Only plugin-managed entries offer deletion. */
 import React from 'react'
 import { Notice } from '../shared/settings-ui.js'
 import { SkillIcon } from './icons.js'
@@ -21,20 +21,31 @@ function notice(overview, t) {
   return h(React.Fragment, null,
     h('p', { className: 'dsh-ct-hub-status' }, t(overview?.sessionScoped === true ? 'hubSkillsScopeSession' : 'hubSkillsScopeRegistry')),
     overview?.warning === 'session-catalog-failed' ? h(Notice, { kind: 'warn' }, t('hubSkillsSessionFallback')) : null,
+    overview?.projectsIncomplete ? h(Notice, { kind: 'warn' }, t('hubSkillProjectsIncomplete')) : null,
     manifestBlocked(overview) ? h(Notice, { kind: 'warn' }, t('hubSkillManifestWarning')) : null)
 }
 
-function list({ overview, t, matches, open, add }) {
+function SkillList({ overview, t, matches, open, add }) {
+  const [filter, setFilter] = React.useState('All')
+  const controls = h('div', { className: 'dsh-ct-hub-transfer', role: 'group', 'aria-label': t('hubSkillScope'),
+    onKeyDown: event => { if (event.key === 'Escape') setFilter('All') },
+  }, ['All', 'Global', 'Project'].map(value => h('button', {
+    type: 'button', key: value, 'aria-pressed': filter === value,
+    className: `dsh-mr-btn${filter === value ? ' dsh-mr-btn-primary' : ''}`,
+    onClick: () => setFilter(value),
+  }, t(`hubSkillScope${value}`))))
   const cards = []
-  for (const skill of overview.skills) {
+  const rows = overview.skills.filter(row => filter === 'All' || (filter === 'Project') === !!row.project)
+  for (const skill of rows) {
     if (!matches(skill.name, skill.description, skill.whenToUse)) continue
     cards.push(card({
-      key: skill.name, Icon: SkillIcon, kind: 'skill', name: skill.name,
+      key: JSON.stringify([skill.name, skill.project]), Icon: SkillIcon, kind: 'skill', name: skill.name,
       subtitle: skill.path, badges: badges(skill, t), description: skill.description,
-    }, action('info', t('hubSkillDetail'), () => open('detail', skill.name)),
+    }, action('info', t('hubSkillDetail'), () => open('detail', skill.name, undefined, skill.project)),
     skill.managed ? action('remove', t('hubSkillRemove'), () => open('remove', skill.name), manifestBlocked(overview)) : null))
   }
-  return section(t('hubSkillsCatalog'), cards, t(overview.skills.length ? 'hubSkillNoMatch' : 'hubSkillsEmpty'), overview.skills.length ? null : add)
+  const empty = rows.length ? 'hubSkillNoMatch' : filter === 'All' ? 'hubSkillsEmpty' : `hubSkill${filter}Empty`
+  return section(t('hubSkillsCatalog'), cards, t(empty), empty === 'hubSkillsEmpty' ? add : null, controls)
 }
 
 function detail(value, name, overview, t) {
@@ -66,7 +77,7 @@ function form({ t, field, fields, update, busy }) {
 
 const skill = {
   kind: 'skill', key: 'name', prefix: 'hubSkill', readError: 'hubSkillReadFailed',
-  list, notice, detail, form, limits: SKILL_FIELD_LIMITS, collections: ['skills'],
+  list: props => h(SkillList, props), notice, detail, form, limits: SKILL_FIELD_LIMITS, collections: ['skills'],
   request: sessionId => sessionId ? { sessionId } : {},
   disableCreate: manifestBlocked,
   create: () => ({ name: '', description: '', whenToUse: '', body: '', userInvocable: true, modelInvocable: true }),
@@ -78,6 +89,6 @@ const skill = {
   },
 }
 
-export function SkillsTab({ remote, t, sessionId, toasts }) {
-  return h(CatalogTab, { spec: skill, remote, t, sessionId: typeof sessionId === 'string' ? sessionId : undefined, toasts })
+export function SkillsTab({ remote, t, sessionId, toasts, search }) {
+  return h(CatalogTab, { spec: skill, remote, t, sessionId: typeof sessionId === 'string' ? sessionId : undefined, toasts, search })
 }

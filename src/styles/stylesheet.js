@@ -19,9 +19,47 @@ const CONNECTOR_ACTIONS = `
 }
 `
 
+// PresetPicker renders a name/description pair in each row. Keep the host
+// surface and its positioning intact; only its inner viewport should scroll.
+const PRESET_PICKER = `
+[role="menu"] > [role="presentation"][class$="_viewport"]:has(button[role="menuitem"] span[class$="_itemName"] + span[class$="_itemDesc"]) {
+  max-height: min(480px, 60dvh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: auto;
+  scrollbar-color: var(--dsh-scrollbar-thumb) transparent;
+}
+`
+
+// The native dock is a single flex row shared with activity and context usage.
+const PERSISTENT_STATUS = `
+.dsh-pt-status {
+  min-inline-size:0; max-inline-size:100%; font-size:12px; line-height:1.5;
+  color:var(--dsw-alias-label-secondary, GrayText); font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+}
+.dsh-pt-status summary {
+  cursor:pointer; padding:2px 5px; border-radius:5px; user-select:none;
+}
+.dsh-pt-status summary span { display:inline-block; max-inline-size:100% }
+.dsh-pt-status summary span + span { margin-inline-start:10px }
+.dsh-pt-status summary:hover { background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.10)) }
+.dsh-pt-status summary:active { background:var(--dsw-alias-interactive-bg-hover-solid, rgba(127,127,127,.16)) }
+.dsh-pt-status summary:focus-visible { outline:2px solid var(--dsw-alias-brand-primary, Highlight); outline-offset:1px }
+.dsh-pt-status dl { display:flex; flex-wrap:wrap; gap:2px 14px; margin:4px 5px 0 }
+.dsh-pt-status dl div { display:flex; flex-wrap:wrap; gap:4px }
+.dsh-pt-status dd { margin:0; color:var(--dsw-alias-label-primary, CanvasText) }
+.dsh-pt-status .dsh-pt-note { margin:2px 5px 4px }
+.dsh-pt-status[open] { max-inline-size:min(100%, 540px) }
+.dsh-pt-status[open] summary span + span { display:none }
+@media (max-width: 760px) {
+  .dsh-pt-status summary .dsh-pt-elapsed { display:none }
+}
+`
+
 /** Mount once for all composers and settings pages. The activity bar has
  *  its own lifetime so switching it off restores the host sidebar. */
-export const COMBINED_STYLES = `${MESSAGE_RECALL_STYLES}${CHAT_ZH_STYLES}${PROMPT_STYLES}${ACTION_STYLES}${CONNECTOR_ACTIONS}`
+export const COMBINED_STYLES = `${MESSAGE_RECALL_STYLES}${CHAT_ZH_STYLES}${PROMPT_STYLES}${ACTION_STYLES}${CONNECTOR_ACTIONS}${PRESET_PICKER}${PERSISTENT_STATUS}`
 
 /** Inject the combined stylesheet into document.head; returns its disposer. */
 export function mountStylesheet() {

@@ -19,6 +19,8 @@ import { withTranslation } from './src/zh/host.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readReviewTools } from './src/host/review-tools.js'
+import { mountAstraEfforts } from './src/host/astra-efforts.js'
+import { mountAstraPersistent } from './src/host/astra-persistent.js'
 export { ConfigSchema }
 export { loadRecalledAttachments } from './src/host/recall.js'
 export { translationFailureCode } from './src/zh/host.js'
@@ -181,6 +183,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
       stateFile: () => this.skillsManifestPath,
       sessionCatalog: () => this.ctx.get('sessionSkillCatalog'),
       registry: () => this.ctx.get('skills'),
+      workspaces: () => this.ctx.workspaceRegistry.list(),
     })
     for (const { namespace, method } of TYPERT_REMOTE.descriptors) {
       if (namespace === 'chatToolbox') markRemote(this, method)
@@ -196,6 +199,8 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
 
     // The enhancement half owns its own abort/drain effect; it runs in this fiber.
     this.enhancer?.init()
+    mountAstraEfforts(this.ctx)
+    this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => mountAstraPersistent(ctx))
 
     // Register the stored experts as presets. Mounting a preset tree is slow, so
     // this starts in the background and withdraws every registration on unload.
@@ -338,7 +343,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
   }
 
   skillsRead(request, signal) {
-    return callStore(this, 'skill', signal, () => this.skillHub.read({ name: request?.name, ...skillScope(request) }, signal))
+    return callStore(this, 'skill', signal, () => this.skillHub.read({ name: request?.name, project: request?.project, ...skillScope(request) }, signal))
   }
 
   skillsSave(request, signal) {
@@ -353,4 +358,3 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     return readReviewTools(signal)
   }
 }
-

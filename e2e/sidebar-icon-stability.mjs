@@ -13,6 +13,7 @@ import { evaluate, loadBrowserModule, withIsolatedPage } from './lib/cdp.mjs'
 
 await withIsolatedPage(1000, 900, async cdp => {
   await loadBrowserModule(cdp, 'src/styles/activity-bar.js', 'ActivityBarTest')
+  await loadBrowserModule(cdp, 'src/sidebar/guards.js', 'SidebarGuards')
   const outcome = await evaluate(cdp, async () => {
     const css = globalThis.ActivityBarTest.SIDEBAR_ACTIVITY_BAR_STYLES
     const style = document.createElement('style')
@@ -174,7 +175,7 @@ await withIsolatedPage(1000, 900, async cdp => {
 
     let accountClicks = 0
     document.getElementById('account').addEventListener('click', () => { accountClicks += 1 })
-    const ids = ['toggle', 'new-session', 'panel-one', 'panel-two', 'remote', 'account', 'status']
+    const ids = ['toggle', 'panel-one', 'panel-two', 'remote', 'account', 'status']
     const metrics = id => {
       const el = document.getElementById(id)
       const rect = el.getBoundingClientRect()
@@ -212,7 +213,10 @@ await withIsolatedPage(1000, 900, async cdp => {
         svg: sr ? { width: +sr.width.toFixed(2), height: +sr.height.toFixed(2), color: scs.color, opacity: scs.opacity, transform: scs.transform } : null,
       }
     }
-    const snapshot = label => ({ label, samples: Object.fromEntries(ids.map(id => [id, metrics(id)])) })
+    const snapshot = label => {
+      if (document.getElementById('new-session').getClientRects().length) throw new Error(`New session visible: ${label}`)
+      return { label, samples: Object.fromEntries(ids.map(id => [id, metrics(id)])) }
+    }
     const frames = []
     const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const settle = async (ms = 380) => { await new Promise(r => setTimeout(r, ms)); await waitFrame() }
@@ -222,7 +226,8 @@ await withIsolatedPage(1000, 900, async cdp => {
     const root = document.getElementById('root')
     const frame = document.getElementById('frame')
     const setWide = (wide, fading = false, railIn = false) => {
-      frame.dataset.sidebarCollapsed = String(!wide)
+      if (wide) delete frame.dataset.sidebarCollapsed
+      else frame.dataset.sidebarCollapsed = 'true'
       root.classList.toggle('collapsed', !wide)
       root.classList.toggle('fading', fading)
       root.classList.toggle('railIn', railIn)
@@ -239,6 +244,64 @@ await withIsolatedPage(1000, 900, async cdp => {
       else scroll.removeAttribute('data-sidebar-scrollport')
     }
 
+    const main = frame.querySelector('main')
+    main.dataset.slot = 'main.conversation'
+    const task = { id: 'task-a', retainedBy: { mainView: 1 } }
+    const opened = []
+    const dispose = globalThis.SidebarGuards.mountPanelNavigation({
+      sessions: { list: { getSnapshot: () => ({ byId: { 'task-a': task } }) } },
+      uiWorkspace: { openSession(id) { opened.push(id); main.dataset.slot = 'main.conversation' } },
+    })
+    const toggle = document.getElementById('toggle')
+    toggle.onclick = () => setWide(frame.dataset.sidebarCollapsed === 'true')
+    const panelOne = document.getElementById('panel-one')
+    panelOne.onclick = () => { delete main.dataset.slot; task.retainedBy.mainView = 0 }
+    setWide(true)
+    document.getElementById('unpin').click()
+    await waitFrame()
+    if (frame.hasAttribute('data-sidebar-collapsed')) throw new Error('Unpin collapsed sidebar')
+    panelOne.click()
+    await waitFrame()
+    if (frame.dataset.sidebarCollapsed !== 'true') throw new Error('Launcher did not collapse sidebar')
+    document.getElementById('panel-two').click()
+    await waitFrame()
+    toggle.click()
+    if (opened.join() !== 'task-a' || frame.hasAttribute('data-sidebar-collapsed')) throw new Error('Task not restored')
+    const anchor = document.createElement('span')
+    anchor.style.setProperty('anchor-name', '--more')
+    anchor.innerHTML = '<button aria-haspopup="menu" aria-expanded="true">More</button>'
+    root.querySelector('nav').append(anchor)
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    menu.style.setProperty('position-anchor', '--more')
+    menu.innerHTML = '<div><div><button role="menuitem">Review</button></div><div><button role="menuitem" aria-label="Pin"></button></div></div>'
+    document.body.append(menu)
+    const [review, pin] = menu.querySelectorAll('button')
+    review.onclick = panelOne.onclick
+    for (const order of [[review, panelOne], [panelOne, review]]) {
+      task.retainedBy.mainView = 1
+      opened.length = 0
+      for (const launcher of order) {
+        launcher.click()
+        await waitFrame()
+        if (frame.dataset.sidebarCollapsed !== 'true') throw new Error('Mixed navigation failed')
+      }
+      toggle.click()
+      if (opened.join() !== 'task-a' || frame.hasAttribute('data-sidebar-collapsed')) throw new Error('Mixed return failed')
+    }
+    delete main.dataset.slot
+    pin.click()
+    await waitFrame()
+    if (frame.hasAttribute('data-sidebar-collapsed')) throw new Error('Pin collapsed sidebar')
+    anchor.remove()
+    menu.remove()
+    dispose()
+    panelOne.click()
+    await waitFrame()
+    if (frame.hasAttribute('data-sidebar-collapsed')) throw new Error('Navigation still active after disposal')
+    toggle.onclick = panelOne.onclick = null
+    setWide(false)
+    await settle()
     frames.push(snapshot('collapsed'))
     document.documentElement.setAttribute('data-mr-sidebar-snap', '')
     setWide(true, true, false)

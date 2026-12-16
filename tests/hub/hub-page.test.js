@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import renderer from 'react-test-renderer'
 import { act, buttonByText, click, envelope, flush, h, mockRemote, renderPage, textOf as instanceText, translator as createTranslator } from '../fixtures/hub-ui.js'
-import { HUB_PANEL_ID, HubPage, registerHub } from '../../src/hub-surface.js'
+import { HubPage, registerHub } from '../../src/hub-surface.js'
 import { ExpertIcon, HubPanelIcon, PresetIcon, SkillIcon } from '../../src/hub/icons.js'
 import { hubEn, hubZh } from '../../src/hub/locale.js'
 
@@ -19,47 +19,26 @@ function createRemote() {
 
 const mount = remote => renderPage(HubPage, hubZh, { remote })
 
-function tabButtons(tree) {
-  return tree.root.findAll(node => node.type === 'button' && node.props.role === 'tab')
-}
-
-function visiblePanel(tree) {
-  return tree.root.findAll(node => node.props.role === 'tabpanel' && node.props.hidden !== true)[0]
-}
-
-function panelText(tree) {
-  return instanceText(visiblePanel(tree))
-}
-
-test('the page shows two tabs and switches the visible panel', async () => {
-  const tree = await mount(createRemote())
-  const tabs = tabButtons(tree)
-  assert.deepEqual(tabs.map(tab => tab.props['aria-selected']), [true, false])
-  assert.equal(tree.root.findByProps({ role: 'tablist' }).props.style.gridTemplateColumns, 'repeat(2,minmax(0,1fr))')
-  assert.equal(visiblePanel(tree).props.id, 'dsh-ct-hub-panel-experts')
-
-  await click(tabs[1])
-  assert.deepEqual(tabButtons(tree).map(tab => tab.props['aria-selected']), [false, true])
-  const panel = visiblePanel(tree)
-  assert.equal(panel.props.id, 'dsh-ct-hub-panel-skills')
-  assert.equal(panel.props['aria-labelledby'], 'dsh-ct-hub-tab-skills')
-})
-
-test('the skills tab owns its catalog request and empty state', async () => {
-  const tree = await mount(createRemote())
-  await click(tabButtons(tree)[1])
-  assert.ok(panelText(tree).includes(hubZh.hubSkillsScopeRegistry))
-  assert.ok(panelText(tree).includes(hubZh.hubSkillsEmpty))
-})
-
-test('the selected tab is marked by one pill that follows it', async () => {
-  const tree = await mount(createRemote())
-  const pill = () => tree.root.find(node => typeof node.props.className === 'string'
-    && node.props.className.includes('dsh-ct-hub-tab-indicator'))
-  assert.equal(pill().props['aria-hidden'], true)
-  assert.equal(pill().props.style.transform, 'translateX(calc(0% + 0px))')
-  await click(tabButtons(tree)[1])
-  assert.equal(pill().props.style.transform, 'translateX(calc(100% + 2px))')
+test('native plugin tabs load only the selected catalog', async () => {
+  const remote = createRemote(), slots = createSlots()
+  const dispose = registerHub(createCtx(slots), remote)
+  const [experts, skills] = slots.registrations
+  const tree = await renderPage(experts.component, hubZh, experts.options.inject())
+  assert.equal(tree.root.findAllByProps({ role: 'tablist' }).length, 0)
+  assert.equal(remote.calls.some(call => call.op === 'skills'), false)
+  assert.ok(instanceText(tree.toJSON()).includes('4 个专家预设'))
+  const search = () => tree.root.findByProps({ type: 'search' }).props
+  await act(async () => { search().onChange({ target: { value: 'review' } }) })
+  await act(async () => { tree.update(h(skills.component, { ...skills.options.inject(), t: createTranslator(hubZh) })) })
+  const text = instanceText(tree.toJSON())
+  assert.ok(text.includes(hubZh.hubSkillsSummary))
+  assert.ok(text.includes(hubZh.hubSkillsScopeRegistry))
+  assert.ok(text.includes(hubZh.hubSkillsEmpty))
+  assert.equal(remote.calls.filter(call => call.op === 'experts').length, 1)
+  assert.equal(search().value, '')
+  await act(async () => { tree.update(h(experts.component, { ...experts.options.inject(), t: createTranslator(hubZh) })) })
+  assert.equal(search().value, 'review')
+  dispose()
 })
 
 test('the card glyphs render at the size they are given', () => {
@@ -71,14 +50,6 @@ test('the card glyphs render at the size they are given', () => {
       Icon === ExpertIcon ? ['circle', 'path'] : Icon === PresetIcon ? ['path', 'path'] : ['path'])
     tree.unmount()
   }
-})
-
-test('the header summarizes what each tab can show', async () => {
-  const tree = await mount(createRemote())
-  const text = instanceText(tree.toJSON())
-  assert.ok(text.includes(hubZh.hubExpertsSummary.replace('{count}', '4')))
-  assert.ok(text.includes(hubZh.hubSkillsSummary))
-  assert.equal(hubZh.hubTitle, '专家 · 技能')
 })
 
 test('a single entry uses singular English and an unavailable Host cannot inherit the previous counts', async () => {
@@ -104,14 +75,6 @@ test('a failed read on a returning Host cannot revive its original counts', asyn
   }
 })
 
-test('a replacement Host keeps the selected tab', async () => {
-  const remote = createRemote(), next = createRemote(), t = createTranslator(hubZh)
-  const tree = await mount(remote)
-  await click(tabButtons(tree)[1])
-  await act(async () => { tree.update(h(HubPage, { remote: next, t })) })
-  assert.equal(tabButtons(tree)[1].props['aria-selected'], true)
-})
-
 test('the header uses the fresh expert count even when the initial status arrives last', async () => {
   const remote = createRemote()
   let finish, reads = 0, presetCount = 5
@@ -127,33 +90,31 @@ test('the header uses the fresh expert count even when the initial status arrive
   assert.equal(reads, 1)
 })
 
-test('selection stays subscribed across tab changes and follows a new session or store', async () => {
+test('selection on the skills tab follows a new session or store', async () => {
   const remote = createRemote(), t = createTranslator(hubZh)
   let subscribed = 0, removed = 0, sessionId = 'A', notify
   const selection = {
     subscribe(listener) { subscribed++; notify = listener; return () => { removed++ } },
     getSnapshot: () => ({ sessionId }),
   }
-  const tree = await renderPage(HubPage, hubZh, { remote, selection })
-  await click(tabButtons(tree)[1])
-  await click(tabButtons(tree)[0])
+  const tree = await renderPage(HubPage, hubZh, { remote, selection, tab: 'skills' })
   await act(async () => { sessionId = 'B'; notify() })
   assert.deepEqual(remote.calls.filter(call => call.op === 'skills').map(call => call.request.sessionId), ['A', 'B'])
   assert.deepEqual([subscribed, removed], [1, 0])
-  await act(async () => { tree.update(h(HubPage, { remote, t, selection: { ...selection } })) })
+  await act(async () => { tree.update(h(HubPage, { remote, t, tab: 'skills', selection: { ...selection } })) })
   assert.deepEqual([subscribed, removed], [2, 1])
 })
 
-test('a build without the status read keeps the plain subtitle', async () => {
+test('a build without the status read still shows expert actions', async () => {
   const remote = createRemote()
   delete remote.hubStatus
   const tree = await mount(remote)
   assert.equal(tree.root.findAll(node => typeof node.props.className === 'string'
     && node.props.className.includes('dsh-ct-hub-summary')).length, 0)
-  assert.ok(instanceText(tree.toJSON()).includes(hubZh.hubSubtitle))
+  assert.ok(buttonByText(tree, hubZh.hubExpertsNew))
 })
 
-test('a toast stays visible when switching tabs', async () => {
+test('a toast reports session errors in the expert tab', async () => {
   const remote = createRemote()
   remote.expertsOverview = async () => envelope({
     available: true,
@@ -162,38 +123,12 @@ test('a toast stays visible when switching tabs', async () => {
   })
   const tree = await mount(remote)
   // The page has no session starter here, so 「使用」 reports a failure toast.
-  await click(visiblePanel(tree).findAll(node => node.type === 'button').find(node => instanceText(node) === '使用'))
-  await click(tabButtons(tree)[1])
+  await click(tree.root.findAll(node => node.type === 'button').find(node => instanceText(node) === '使用'))
   await flush()
   const viewports = tree.root.findAll(node => node.props.className === 'dsh-ct-toasts')
   assert.equal(viewports.length, 1)
   const text = instanceText(viewports[0])
   assert.ok(text.includes(hubZh.hubExpertsStartFailed))
-})
-
-test('the arrow keys, Home, and End move between the tabs', async () => {
-  const tree = await mount(createRemote())
-  const press = async (index, key) => {
-    const event = { key, preventDefault() { this.prevented = true } }
-    await act(async () => { tabButtons(tree)[index].props.onKeyDown(event) })
-    return event
-  }
-  const selected = () => tabButtons(tree).map(tab => tab.props['aria-selected'])
-  await press(0, 'ArrowRight')
-  assert.deepEqual(selected(), [false, true])
-  await press(1, 'ArrowLeft')
-  assert.deepEqual(selected(), [true, false])
-  await press(0, 'End')
-  assert.deepEqual(selected(), [false, true])
-  await press(1, 'ArrowRight')
-  assert.deepEqual(selected(), [true, false])
-  await press(0, 'ArrowLeft')
-  assert.deepEqual(selected(), [false, true])
-  await press(1, 'Home')
-  assert.deepEqual(selected(), [true, false])
-  const other = await press(0, 'a')
-  assert.equal(other.prevented, undefined)
-  assert.deepEqual(selected(), [true, false])
 })
 
 function createSlots() {
@@ -216,24 +151,15 @@ function createCtx(slots, uiWorkspace) {
   return { locale: { bind: () => createTranslator(hubZh) }, slots, uiWorkspace }
 }
 
-test('the launcher and the page are registered under one panel id', () => {
+test('both localized tabs register in order and dispose together', () => {
   const slots = createSlots()
   const dispose = registerHub(createCtx(slots), createRemote())
 
-  const launcher = slots.registrations.find(entry => entry.options.name === 'sidebar.panellist')
-  assert.ok(launcher, 'the sidebar launcher is registered')
-  assert.equal(launcher.options.id, HUB_PANEL_ID)
-  assert.equal(launcher.options.label(), hubZh.hubNav)
-  assert.equal(launcher.component, HubPanelIcon)
-
-  const page = slots.registrations.find(entry => entry.options.name === 'main')
-  assert.ok(page, 'the main panel is registered')
-  assert.equal(page.options.key, HUB_PANEL_ID)
-  assert.equal(page.component, HubPage)
-  // The navigation launcher is the only entry: never project this whole page
-  // into the plugin manager's package details as a second copy.
-  assert.deepEqual(slots.registrations.map(entry => entry.options.name), ['sidebar.panellist', 'main'])
-
+  const options = slots.registrations.map(entry => entry.options)
+  assert.deepEqual(options.map(o => o.name), ['plugins.tab', 'plugins.tab'])
+  assert.deepEqual(options.map(o => o.label()), ['专家', '技能'])
+  assert.deepEqual(options.map(o => o.id), ['chat-toolbox-experts', 'chat-toolbox-skills'])
+  assert.ok(options[0].order > 0 && options[1].order > options[0].order)
   dispose()
   assert.equal(slots.registrations.length, 0, 'both registrations are withdrawn')
 })
@@ -243,7 +169,7 @@ test('the page receives a session starter built on the workspace UI', () => {
   const started = []
   const ctx = createCtx(slots, { startSession: (workspaceId, options) => { started.push({ workspaceId, options }) } })
   const dispose = registerHub(ctx, createRemote())
-  const page = slots.registrations.find(entry => entry.options.name === 'main')
+  const page = slots.registrations[0]
   page.options.inject().startSession('standard')
   assert.deepEqual(started, [{ workspaceId: undefined, options: { agentPreset: 'standard' } }])
   dispose()
@@ -253,7 +179,7 @@ test('the workspace starter reports an asynchronous failure on the selected pres
   const slots = createSlots(), remote = createRemote()
   const dispose = registerHub(createCtx(slots, { async startSession() { throw new Error('session unavailable') } }), remote)
   remote.expertsOverview = () => ({ available: true, presets: [{ id: 'standard' }], experts: [] })
-  const props = slots.registrations.find(entry => entry.options.name === 'main').options.inject()
+  const props = slots.registrations[0].options.inject()
   const tree = await renderPage(HubPage, hubZh, props)
   await click(buttonByText(tree, hubZh.hubExpertsUse))
   assert.ok(instanceText(tree.toJSON()).includes(`${hubZh.hubExpertsStartFailed}: session unavailable`))
@@ -263,12 +189,12 @@ test('the workspace starter reports an asynchronous failure on the selected pres
 test('a build without the workspace UI leaves the session starter undefined', () => {
   const slots = createSlots()
   const dispose = registerHub(createCtx(slots, undefined), createRemote())
-  const page = slots.registrations.find(entry => entry.options.name === 'main')
+  const page = slots.registrations[0]
   assert.equal(page.options.inject().startSession, undefined)
   dispose()
 })
 
-test('a renamed slot disables only its own surface', () => {
+test('a missing plugins.tab slot leaves no orphaned launcher', () => {
   const slots = createSlots()
   const originalWarn = console.warn
   console.warn = () => {}
@@ -276,12 +202,12 @@ test('a renamed slot disables only its own surface', () => {
     const ctx = createCtx({
       ...slots,
       inject(name, factory) {
-        if (name === 'main') throw new Error('slot "main" does not exist')
+        if (name === 'plugins.tab') throw new Error('slot "plugins.tab" does not exist')
         return slots.inject(name, factory)
       },
     })
     const dispose = registerHub(ctx, createRemote())
-    assert.deepEqual(slots.registrations.map(entry => entry.options.name), ['sidebar.panellist'])
+    assert.deepEqual(slots.registrations.map(entry => entry.options.name), [])
     dispose()
   } finally {
     console.warn = originalWarn

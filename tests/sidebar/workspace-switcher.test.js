@@ -502,11 +502,91 @@ test('layout and menu signals share a frame without reading either catalog, and 
   run()
   assert.equal(reads, 0)
   catalog.set({ ids: [], byId: {} })
+  assert.equal(reads, 1) // Capture task transitions even when the frame never runs.
+  reads = 0
   assert.equal(frames.size, 1)
   dispose()
   menu.active.set(null)
   assert.equal(frames.size, 0)
   assert.equal(reads, 0)
+})
+
+test('open menu tracks concurrent tasks per workspace until the last one stops', async () => {
+  const list = sessions([session('x'), session('y'), session('z'), session('loose')], 'x')
+  list.byId.y.running = list.byId.z.running = true
+  const source = createSource(list)
+  let resolveMenu, tree
+  const dispose = createWorkspaceSwitcher({
+    workspaces: { list: createSource({ items: [workspace('a', ['x', 'y']), workspace('b', ['z'])] }) },
+    sessions: { list: source }, document: fakeDocument(), window: {},
+    contextMenus: menuWithResolver(resolve => { resolveMenu = resolve }),
+  })
+  const actions = resolveMenu()
+  renderer.act(() => {
+    tree = renderer.create(actions.map(({ id, icon }) => React.createElement(WorkspaceSwitcherIcon, { key: id, icon })))
+  })
+  const states = () => tree.root.findAllByType('span').map(node => !node.props.hidden)
+  assert.deepEqual(states(), [true, true, false])
+  async function update(...ids) {
+    await renderer.act(async () => {
+      for (const id of list.ids) list.byId[id].running = ids.includes(id)
+      source.set(list)
+      await Promise.resolve()
+    })
+  }
+  await update('x', 'y', 'loose')
+  assert.deepEqual(states(), [true, false, true])
+  await update('x')
+  assert.deepEqual(states(), [true, false, false])
+  await update()
+  assert.deepEqual(states(), [false, false, false])
+  renderer.act(() => tree.unmount())
+  dispose()
+})
+
+test('unseen completions survive remount and failed navigation, then clear independently', async () => {
+  const list = sessions([session('x'), session('y'), session('z'), session('other')], 'x')
+  const source = createSource(list)
+  const saved = new Map()
+  const localStorage = {
+    getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
+  }
+  let menu, success = false
+  const mount = () => createWorkspaceSwitcher({
+    workspaces: { list: createSource({ items: [workspace('a', ['x']), workspace('b', ['y', 'other']), workspace('c', ['z'])] }) },
+    sessions: { list: source }, document: fakeDocument(), window: { localStorage },
+    contextMenus: menuWithResolver(resolve => { menu = resolve }),
+    uiWorkspace: { openSession: () => success }, onError() {},
+  })
+  const dispose = mount()
+  const states = () => menu().map(item => item.icon.activity.getSnapshot())
+  assert.deepEqual(states(), [0, 0, 0])
+  for (const row of Object.values(list.byId)) row.running = true
+  source.set(list)
+  for (const id of ['x', 'y', 'z']) list.byId[id].running = false
+  source.set(list)
+  assert.deepEqual(states(), [0, 3, 2])
+  let tree
+  renderer.act(() => { tree = renderer.create(React.createElement(WorkspaceSwitcherIcon, { icon: menu()[1].icon })) })
+  assert.equal(tree.root.findByType('i').props.title, 'workspace.unread')
+  assert.equal(tree.root.findByType('span').props.hidden, false)
+  renderer.act(() => tree.unmount())
+  dispose()
+  const cleanup = mount()
+  assert.deepEqual(states(), [0, 3, 2])
+  menu()[1].run()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(states(), [0, 3, 2])
+  success = true
+  menu()[1].run()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(states(), [0, 1, 2])
+  delete list.byId.x.retainedBy
+  list.byId.z.retainedBy = { mainView: 1 }
+  source.set(list)
+  assert.deepEqual(states(), [0, 1, 0])
+  assert.equal(saved.size, 0)
+  cleanup()
 })
 
 test('shared menu icon renders the same inline glyph for folder and current keys', () => {

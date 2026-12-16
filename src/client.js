@@ -1,9 +1,12 @@
 import TYPERT_REMOTE from '../remote.js'
 import { createRecallController } from './recall/client-workflow.js'
+import { PersistentStatusDock, PERSISTENT_DOCK_ID, PERSISTENT_DOCK_ORDER } from './persistent-status.js'
 import { mountEnhancerSurfaces } from './enhancer/client/index.js'
 import { zh, en } from './shared/strings.js'
 import { registerRetentionSettings, settingsEn, settingsZh } from './settings-page.js'
 import { mountJsonImport } from './connectors/action.js'
+import { mountEffortSlider } from './effort-slider.js'
+import { mountModelMenu } from './model-menu.js'
 import { registerHub } from './hub-surface.js'
 import { recallEn, recallZh } from './recall/locale.js'
 import { featureFlags, scopedForm } from './config/domains.js'
@@ -19,6 +22,7 @@ import { ChatZhToggleButton } from './zh/zh-toggle.js'
 import { RecallToastOverlay, buildToastCopy } from './recall/toast-overlay.js'
 import {
   mountSidebarSnapGuard,
+  mountPanelNavigation,
   mountPinnedNavWheelGuard,
   mountActivityBarTitles,
   mountFootActionTooltipPlacement,
@@ -79,6 +83,7 @@ export {
 }
 export { MESSAGE_RECALL_STYLES, SIDEBAR_ACTIVITY_BAR_STYLES, buildToastCopy }
 export { mountStylesheet, mountSidebarSnapGuard, mountPinnedNavWheelGuard, mountActivityBarTitles, mountFootActionTooltipPlacement }
+export { PersistentStatusDock, PERSISTENT_DOCK_ID, PERSISTENT_DOCK_ORDER }
 export {
   WORKSPACE_MENU_KIND,
   WORKSPACE_MENU_ID,
@@ -406,6 +411,7 @@ function mountChinese(child) {
 }
 
 function mountSidebar(child) {
+  child.effect(() => mountPanelNavigation(child), 'chat-toolbox: panel navigation')
   child.effect(() => {
     if (!globalThis.document?.head) return () => {}
     const style = document.createElement('style')
@@ -470,6 +476,16 @@ function mountToolbox(child) {
     en: { ...en, ...recallEn, ...settingsEn, ...hubEn },
   }), 'chat-toolbox: dictionaries')
   child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
+  // Keep the built-in activity and usage cells. A null projection renders nothing.
+  child.slots.inject('conversation.composer.dock', () => child.slots.register({
+    name: 'conversation.composer.dock',
+    id: PERSISTENT_DOCK_ID,
+    order: PERSISTENT_DOCK_ORDER,
+    locale: NS,
+    inject: () => ({ locale: child.locale.getSnapshot().active }),
+  }, PersistentStatusDock))
+  child.inject(['modelDirectories'], mountEffortSlider)
+  child.inject(['modelDirectories'], mountModelMenu)
   child.inject(['remote.connectors', 'remote.mcpManager'], ctx => {
     mountJsonImport(ctx, ctx.remote.connectors)
   })

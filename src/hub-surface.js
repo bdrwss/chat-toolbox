@@ -1,1 +1,1 @@
-export { HUB_PANEL_ID, HubPage, registerHub } from './hub/page.js'
+export { HubPage, registerHub } from './hub/page.js'

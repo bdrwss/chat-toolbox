@@ -49,7 +49,7 @@ const SB_RAIL_COLUMN = `${SB_RAIL_FRAME} > div:has(> [data-slot='sidebar'])`
 const SB_RAIL_CENTER = `${SB_RAIL_FRAME} > div:has(> div [data-slot='main'])`
 const SB_RAIL = `${SB_RAIL_COLUMN} > [data-slot='sidebar'] > div:not(:has([data-sidebar-scrollport]))`
 const SB_RAIL_NEW_SESSION = `${SB_RAIL} > div:has(> [data-slot='sidebar.session.action'])`
-const SB_RAIL_NEW_SESSION_BUTTON = `${SB_RAIL_NEW_SESSION} > [data-slot='sidebar.session.action'] > button:first-child`
+
 const SB_RAIL_LOGO_ROW = `${SB_RAIL} > div:has(> button[data-sidebar-toggle])`
 const SB_RAIL_TOGGLE = `${SB_RAIL_LOGO_ROW} > button[data-sidebar-toggle]`
 const SB_RAIL_REGION = `${SB_RAIL} > div:has(> div > nav)`
@@ -71,9 +71,6 @@ const SB_FOOT_RAIL_OCC = `${SB_FOOT_RAIL_LANE} > ${FOOTER_ENTRY}`
    states, so toggling the sidebar cannot shift the navigation or the canvas. */
 const RAIL_WIDTH = 46
 const RAIL_WIDTH_PX = `${RAIL_WIDTH}px`
-/* (46 - 36) / 2 = 5px, matching the expanded toggle and account button. */
-const RAIL_ICON_INSET = 5
-const RAIL_ICON_INSET_PX = `${RAIL_ICON_INSET}px`
 // One step for each 36px icon and its 4px gap, in both sidebar states.
 const aboveDock = offset => `calc(${offset}px + var(${DOCK_COUNT_VAR}, 0) * 40px)`
 /* The stable body-level host is positioned from the account button's actual
@@ -142,9 +139,9 @@ const ACTIVITY_ICON_BUTTON_SELECTORS = [
   SB_TOGGLE,
   SB_RAIL_TOGGLE,
   `${SB_COMPACT_ROOT} [data-sidebar-toggle]`,
-  `${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
-  `${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button`,
-  `${SB_COMPACT_SESSION} button`,
+  `${SB_NEW_SESSION} [data-slot='sidebar.session.action'] button:not(:first-child)`,
+  `${SB_RAIL_NEW_SESSION} [data-slot='sidebar.session.action'] button:not(:first-child)`,
+  `${SB_COMPACT_SESSION} button:not(:first-child)`,
   SB_ACCOUNT_BUTTON,
   `${SB_FOOT_OCC} button:first-of-type`,
   `${SB_FOOT_RAIL_OCC} button:first-of-type`,
@@ -164,6 +161,7 @@ ${SB_SNAP_SHELL} [data-sidebar-toggle],
 ${NOT_DS_BOT_HTML} body > [${DOCK_HOST_ATTR}] > button[${STATUS_DOCK_ATTR}]`
 
 export const ACTIVITY_NAV_SELECTOR_EXPORT = eventSelector(ACTIVITY_NAV_SELECTOR)
+export const PANEL_NAV_SELECTOR = eventSelector(`${SB_NAV}, ${SB_COMPACT_NAV}`)
 export const ACTIVITY_BAR_BUTTON_SELECTOR_EXPORT = eventSelector(ACTIVITY_ICON_BUTTON_SELECTORS.join(', '))
 
 export const SIDEBAR_ACTIVITY_BAR_STYLES = `
@@ -298,12 +296,8 @@ ${SB_NAV} {
   width: 40px;
   min-height: 0;
   margin: 0;
-  /* Head: the chat toggle (8px + 36px), then the New Session row's 38px bar
-     plus its 6px top gap, so the first panel button starts below that row in
-     the expanded column (y=128). The collapsed rail reserves the same band for
-     its New Session icon, keeping the panel navigation at one position in both
-     states. Foot: the account button (36px + 8px). */
-  padding: 88px 0 48px;
+
+  padding: 48px 0 48px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -465,17 +459,13 @@ ${SB_LOGO_ROW} {
   padding-inline-start: 46px;
 }
 
-/* Expanded: lift the New Session row out of the sidebar head into the icon
-   column, matching the collapsed rail. The row spans the column (top to just
-   above the account button) without intercepting clicks; its real New Session
-   button takes the second slot (y=48, the band the nav already reserves) and
-   additive actions such as DeepSeek chat import stack at the column foot. */
+/* Keep additive session actions at the foot of the column. */
+
 ${SB_NEW_SESSION} {
   position: absolute;
   z-index: 2;
   inset-block: 0 ${aboveDock(52)};
-  /* Center the 40px row in the 46px band: (46 - 40) / 2 = 3px. The New Session
-     button inside sits at +2px, so its 36px box keeps the same centre. */
+
   inset-inline-start: 3px;
   box-sizing: border-box;
   display: flex;
@@ -483,9 +473,7 @@ ${SB_NEW_SESSION} {
   justify-content: flex-end;
   align-items: center;
   width: 40px;
-  /* Override the host's (0,4,0) Windows rule on .newSessionRow (margin-top: 6px)
-     so the row's padding box starts at y=0 and its New Session button
-     (inset-block-start: 48px) aligns with the collapsed rail. */
+
   margin: 0 !important;
   padding: 0;
   pointer-events: none;
@@ -505,48 +493,9 @@ ${SB_NEW_SESSION} > :not([data-slot='sidebar.session.action']) {
   pointer-events: auto;
 }
 
-${SB_NEW_SESSION_BUTTON} {
-  position: absolute;
-  inset-block-start: 48px;
-  inset-inline-start: 2px;
-  background: transparent;
-}
-
-${SB_NEW_SESSION_BUTTON}:hover,
-${SB_RAIL_NEW_SESSION_BUTTON}:hover {
-  background-color: var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 7%,transparent));
-}
-
-${SB_NEW_SESSION_BUTTON}:focus-visible,
-${SB_RAIL_NEW_SESSION_BUTTON}:focus-visible {
-  outline: var(--dsw-focus-ring-width, 1.5px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary,Highlight));
-  outline-offset: -2px;
-}
-
-/* Centre the glyph without reserving space for a hidden label or shortcut. */
-${SB_NEW_SESSION_BUTTON} > span,
-${SB_RAIL_NEW_SESSION_BUTTON} > span {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  overflow: visible;
-  mask-image: none;
-}
-
-${SB_NEW_SESSION_BUTTON} > span > span,
-${SB_RAIL_NEW_SESSION_BUTTON} > span > span {
-  width: auto;
-  gap: 0;
-  justify-content: center;
-}
-
-${SB_NEW_SESSION_BUTTON} > span > span > span,
-${SB_NEW_SESSION_BUTTON} > span + span,
-${SB_RAIL_NEW_SESSION_BUTTON} > span > span > span,
-${SB_RAIL_NEW_SESSION_BUTTON} > span + span {
-  display: none;
+${SB_NEW_SESSION_BUTTON},
+${SB_COMPACT_SESSION} > button:first-child {
+  display: none !important;
 }
 
 /* Flatten the host's import card and the Classic Agent return pill. Both get
@@ -664,19 +613,6 @@ ${SB_RAIL_TOGGLE}::before {
   mask-size: 18px 18px;
 }
 
-/* Windows fixes the New Session button in the caption. Move that real button
-   into the rail's second slot, directly below the chat/collapse toggle; its
-   handlers and label travel with it. The row itself stays at the foot so
-   additive actions (for example DeepSeek chat import) remain reachable above
-   the account button without sitting between the rail's navigation controls. */
-${SB_RAIL_NEW_SESSION_BUTTON} {
-  position: absolute;
-  z-index: 31;
-  inset-block-start: 48px;
-  inset-inline-start: ${RAIL_ICON_INSET_PX};
-  background: transparent;
-}
-
 ${SB_RAIL_NEW_SESSION} {
   order: 2;
   flex: none;
@@ -690,15 +626,12 @@ ${SB_RAIL}:has(button.bt-return) > div:has(> [data-slot='sidebar.session.action'
   margin-bottom: ${aboveDock(92)};
 }
 
-/* The workspace region stays hidden by the host's collapsed layout. Its top
-   edge clears the chat toggle and the New Session slot above, so the panel
-   navigation starts at the same y=128 as it does in the expanded column. */
 ${SB_RAIL_REGION} {
   order: 1;
   position: static;
   flex: 1 1 auto;
   min-height: 0;
-  margin-top: 44px;
+  margin-top: 4px;
 }
 
 ${SB_RAIL_REGION} > div {

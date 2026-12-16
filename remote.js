@@ -310,6 +310,7 @@ const skillScope = {
   cwd: optional(nonempty()),
 }
 const skillView = {
+  project: optional(nonempty()),
   name: nonempty(),
   description: text(),
   whenToUse: optional(text()),
@@ -329,10 +330,12 @@ const skillsOverview = resultType('SkillsOverview', {
   warning: optional(text()),
   detail: optional(text()),
   manifestWarning: optional(text()),
+  projectsIncomplete: optional(bool()),
   skills: array(object(skillView)),
 })
 const skillsReadRequest = requestType('SkillsReadRequest', () => ({
   name: nonempty(),
+  project: optional(nonempty()),
   ...skillScope,
 }))
 const skillsReadResult = resultType('SkillsReadResult', {
@@ -520,59 +523,59 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     result: saveSlashOverridesResult('The merged override dictionary after persisting.'),
   },
   hubStatus: {
-    line: 309,
+    line: 314,
     description: 'Report which expert and skill sources the running DSH exposes, with counts where available.',
     result: hubStatus('Availability of the agent-preset registry, skill registry and Session-addressed catalog.'),
   },
   expertsOverview: {
-    line: 320,
+    line: 325,
     description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
     result: expertsOverview('Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.'),
   },
   expertsRead: {
-    line: 324,
+    line: 329,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
     request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {
-    line: 328,
+    line: 333,
     description: 'Create or replace one expert, persist it, and register it as a preset.',
     request: expertsSaveRequest('The expert to store; invalid input comes back as per-field errors.'),
     result: expertsSaveResult('The stored expert with its registration state.'),
   },
   expertsRemove: {
-    line: 332,
+    line: 337,
     description: 'Delete one expert and withdraw its preset registration.',
     request: expertsRemoveRequest('Expert id to delete.'),
     result: expertsRemoveResult('Removal confirmation.'),
   },
   skillsOverview: {
-    line: 336,
-    description: 'List the skills visible to one Session or the Host registry, with plugin ownership flags.',
+    line: 341,
+    description: 'List global, current preset and loaded project skills with ownership flags.',
     request: skillsOverviewRequest('Optional Session id and working directory that select the skill view.'),
     result: skillsOverview('The user skill root, discovery source, and visible skills.'),
   },
   skillsRead: {
-    line: 340,
+    line: 345,
     description: 'Read one visible skill instruction file, capped for preview.',
-    request: skillsReadRequest('Skill name plus the optional Session scope used for discovery.'),
+    request: skillsReadRequest('Skill name, optional Session scope and project identifier from the catalog.'),
     result: skillsReadResult('Skill metadata and, for a local file, its bounded text content.'),
   },
   skillsSave: {
-    line: 344,
+    line: 349,
     description: 'Add a skill under the user DSH skill root and record its ownership.',
     request: skillsSaveRequest('Skill name, description, optional when-to-use and invocation flags, and Markdown body.'),
     result: skillsSaveResult('The written skill name and absolute SKILL.md path.'),
   },
   skillsRemove: {
-    line: 348,
+    line: 353,
     description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
     request: skillsRemoveRequest('Skill name to delete.'),
     result: skillsRemoveResult('Removal confirmation and whether the skill directory itself was removed.'),
   },
   reviewTools: {
-    line: 352,
+    line: 357,
     description: 'Check the Host PATH for gh and glab without running either command.',
     result: resultType('ReviewToolsResult', { gh: bool(), glab: bool() })('Presence of the default GitHub and GitLab command names.'),
   },

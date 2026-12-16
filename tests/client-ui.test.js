@@ -503,10 +503,8 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
     css,
     /scrollport\] > nav\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*3px;[^}]*width:\s*40px;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-width:\s*none;/s,
   )
-  // The head clears the chat toggle (8px + 36px), the New Session row
-  // (38px bar + 6px gap), and keeps the panel navigation at y=128 so it lines
-  // up with the collapsed rail's reserved New Session slot.
-  assert.match(css, /scrollport\] > nav\s*\{[^}]*padding:\s*88px 0 48px;/s)
+
+  assert.match(css, /scrollport\] > nav\s*\{[^}]*padding:\s*48px 0 48px;/s)
   // The activity bar reuses the sidebar fill, so the two columns read as one
   // surface; a 0.5px divider on the column's inner edge is what separates them.
   // Both the full-height strip and the nav paint the fill (the nav sits above
@@ -569,16 +567,14 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES renders the expanded sidebar as an icon column
   assert.match(css, /> button\[data-sidebar-toggle\]\s*\{[^}]*position:\s*absolute;[^}]*top:\s*8px;[^}]*inset-inline-start:\s*5px;[^}]*width:\s*36px;[^}]*height:\s*36px;/s)
   assert.match(css, /\[data-sidebar-toggle\] > svg,\s*\[data-slot='sidebar'\] \[data-sidebar-toggle\] > span:not\(\[data-slot\]\)\s*\{[^}]*display:\s*none\s*!important;/s)
   assert.match(css, /\[data-sidebar-toggle\]::before\s*\{[^}]*background-color:\s*currentColor;[^}]*(?:-webkit-)?mask-image:\s*url\("data:image\/svg\+xml,[^"]+%3Cpath[^"]+"\);/s)
-  // Expanded New Session row spans the activity bar from y=0 and resets the
-  // host's Windows (0,4,0) `margin-top: 6px` rule so the New Session button at
-  // y=48 keeps a uniform 4px gap below the toggle (8..44) and above nav (88+).
+
   assert.match(
     css,
     /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\)\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*0 calc\(52px \+ var\(--dsh-mr-dock-count, 0\) \* 40px\);[^}]*margin:\s*0\s*!important;/s,
   )
   assert.match(
     css,
-    /\[data-sidebar-scrollport\]\) > div:has\(> \[data-slot='sidebar\.session\.action'\]\) > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*2px;/s,
+    /scrollport\]\)[^{}]*sidebar\.session\.action[^{}]* > button:first-child,\s*[^{}]*sidebar-collapsed[^{}]*sidebar\.session\.action[^{}]* > button:first-child\s*\{\s*display: none !important;/s,
   )
   // Additive session actions (e.g. DeepSeek chat import) drop the wide card
   // chrome and match the collapsed rail's flat 36x36 button and 18px glyph.
@@ -686,12 +682,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
     css,
     /\[data-sidebar-collapsed='true'\][\s\S]*?\[data-sidebar-toggle\]::before\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;[^}]*mask-size:\s*18px 18px;/s,
   )
-  // The real New Session button moves out of the caption into the rail's
-  // second 36px slot, directly below the chat/collapse toggle.
-  assert.match(
-    css,
-    /\[data-sidebar-collapsed='true'\][^{}]* > \[data-slot='sidebar\.session\.action'\] > button:first-child\s*\{[^}]*position:\s*absolute;[^}]*inset-block-start:\s*48px;[^}]*inset-inline-start:\s*5px;/s,
-  )
+
   // Additive New Session actions move below the navigation instead of sitting
   // between the toggle and the panel list.
   assert.match(
@@ -700,7 +691,7 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES keeps a persistent Windows rail after the host
   )
   assert.match(
     css,
-    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > nav\)\s*\{[^}]*order:\s*1;[^}]*flex:\s*1 1 auto;[^}]*margin-top:\s*44px;/s,
+    /\[data-sidebar-collapsed='true'\][\s\S]*? > div:has\(> div > nav\)\s*\{[^}]*order:\s*1;[^}]*flex:\s*1 1 auto;[^}]*margin-top:\s*4px;/s,
   )
   // The original nav stays mounted and scrollable in the remaining flow space
   // rather than absolutely overlapping the actions.
@@ -738,10 +729,10 @@ test('SIDEBAR_ACTIVITY_BAR_STYLES shares one button/icon/paint contract across w
   assert.match(css, contract, 'one rule fixes geometry and ink for every activity-bar button')
   const buttons = css.slice(0, css.search(contract)).split('}').at(-1)
   for (const mode of ["[data-sidebar-scrollport]", "[data-sidebar-collapsed='true']"]) {
-    assert.ok(buttons.split('\n').some(line => line.includes(mode) && line.includes("[data-slot='sidebar.session.action'] button,")),
-      `new session and import must share the 36px button box in ${mode}`)
+    assert.ok(buttons.split('\n').some(line => line.includes(mode) && line.includes("[data-slot='sidebar.session.action'] button:not(:first-child),")),
+      `import must keep the 36px button box in ${mode}`)
   }
-  assert.match(css, /\[data-slot='sidebar\.session\.action'\] button,[^{}]*\{[^}]*border:\s*0 !important;/s)
+  assert.match(css, /\[data-slot='sidebar\.session\.action'\] button:not\(:first-child\),[^{}]*\{[^}]*border:\s*0 !important;/s)
   assert.match(css, /button:first-of-type[\s\S]*?width:\s*36px\s*!important;/s,
     'panel and footer selectors target the primary button, never secondary actions')
   assert.match(css, /button\.dshRemoteExitLink\s*\{[^}]*display:\s*none\s*!important;[^}]*width:\s*0\s*!important;/s,
@@ -1046,6 +1037,11 @@ test('mountStylesheet injects combined styles into document.head and cleans up o
       'the activity-bar CSS is toggled separately so turning the setting off restores the host sidebar',
     )
     assert.ok(appended[0].textContent.includes(MESSAGE_RECALL_STYLES))
+    const picker = appended[0].textContent.match(/\[role="menu"\] > \[role="presentation"\][^{]*_itemName[^{]*_itemDesc[^{]*\{([^}]+)\}/)?.[1]
+    assert.ok(picker, 'scroll only the preset menu viewport with paired names and descriptions')
+    assert.match(picker, /max-height: min\(480px, 60dvh\)/)
+    assert.match(picker, /overflow-y: auto/)
+    assert.match(picker, /overscroll-behavior-y: contain/)
     assert.ok(appended[0].textContent.includes('.dsh-pe-button{'))
     assert.equal(appended[0].textContent.split('.dsh-pe-settings-page{').length, 2)
     assert.equal(removed, false)

@@ -52,6 +52,7 @@ async function fixture(options = {}) {
     stateFile,
     sessionCatalog: () => options.sessionCatalog,
     registry: () => options.registry,
+    workspaces: options.workspaces,
   })
   return { store, dir, root, stateFile }
 }
@@ -328,4 +329,33 @@ test('an aborted discovery call rejects instead of falling back', async () => {
     registry: registry([]),
   })
   await assert.rejects(() => store.overview({ sessionId: 's-1' }, controller.signal))
+})
+
+test('loaded projects preserve same-name skills, refuse stale previews and retry failed roots', async () => {
+  const roots = []
+  let failed = true
+  const { store, dir } = await fixture({
+    workspaces: () => roots.map(path => ({ path })),
+    registry: { async list({ cwd }) {
+      if (!cwd) return [discovered({ source: 'user-dsh' })]
+      if (failed && cwd === roots[1]) throw new Error('offline')
+      return [discovered({ path: join(cwd, 'SKILL.md'), source: 'project-agents' }),
+        discovered({ name: 'outside', path: join(dir, 'SKILL.md'), source: 'project-dsh' })]
+    } },
+  })
+  for (const name of ['one', 'two']) {
+    const root = join(dir, name)
+    roots.push(root)
+    await mkdir(root)
+    await writeFile(join(root, 'SKILL.md'), name)
+  }
+  const first = await store.overview()
+  assert.equal(first.projectsIncomplete, true)
+  assert.equal(first.skills.length, 2)
+  failed = false
+  assert.deepEqual((await store.overview()).skills.map(row => row.project), [undefined, ...roots])
+  const request = { name: VALID.name, project: roots[1] }
+  assert.equal((await store.read(request)).content, 'two')
+  roots.pop()
+  await assert.rejects(store.read(request), { code: 'skill-not-found' })
 })

@@ -345,3 +345,22 @@ test('the first read shows placeholders until the catalog arrives', async () => 
   assert.equal(tree.root.findAll(node => typeof node.props.className === 'string'
     && node.props.className.split(' ').includes('dsh-ct-skeleton')).length, 6)
 })
+
+test('skill scopes combine with search and keep project identity in previews', async () => {
+  const project = { name: 'meeting-project', project: '/repo', path: '/repo/.agents/skills/notes.md' }
+  const remote = createRemote({ overview: { ...OVERVIEW, skills: [...OVERVIEW.skills, project] }, read: project })
+  const tree = await mount(remote)
+  const names = () => tree.root.findAllByType('h4').map(textOf)
+  assert.equal(names().length, 3)
+  const search = tree.root.find(node => node.props.type === 'search')
+  await act(async () => { search.props.onChange({ target: { value: 'meeting' } }) })
+  await click(buttonByText(tree, hubZh.hubSkillScopeGlobal))
+  assert.deepEqual(names(), [SKILL.name])
+  await click(buttonByText(tree, hubZh.hubSkillScopeAll))
+  assert.equal(names().length, 2)
+  await click(buttonByText(tree, hubZh.hubSkillScopeProject))
+  assert.deepEqual(names(), [project.name])
+  assert.equal(remote.calls.length, 1)
+  await click(buttonByText(tree, hubZh.hubSkillDetail))
+  assert.equal(remote.calls.at(-1).request.project, '/repo')
+})

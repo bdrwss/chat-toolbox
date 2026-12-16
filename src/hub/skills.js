@@ -93,7 +93,7 @@ function normalizeList(value) {
  *   registry: () => unknown,
  * }} options
  */
-export function createSkillStore({ root, stateFile, sessionCatalog, registry }) {
+export function createSkillStore({ root, stateFile, sessionCatalog, registry, workspaces }) {
   const rootPath = () => resolve(typeof root === 'function' ? root() : root)
   const statePath = () => (typeof stateFile === 'function' ? stateFile() : stateFile)
 
@@ -204,6 +204,44 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     }
   }
 
+  // Only trust workspace paths supplied by the Host. A project may shadow a
+  // global skill, so query the registry without a cwd for globals as well.
+  async function collectProjects(discovered, signal) {
+    const projects = new Map()
+    const globals = []
+    const reg = registry?.()
+    let incomplete = false
+    const isProject = skill => skill?.source === 'project-dsh' || skill?.source === 'project-agents'
+    if (workspaces) {
+      try {
+        const roots = new Set(workspaces().map(row => row.path).filter(path => typeof path === 'string' && isAbsolute(path)))
+        if (discovered.sessionScoped) roots.add(undefined)
+        for (const cwd of roots) {
+          signal?.throwIfAborted()
+          try {
+            const result = await reg.list({ cwd, signal })
+            for (const skill of normalizeList(result)) {
+              if (!skill?.name || skill.invocation?.userInvocable === false) continue
+              if (!cwd && !isProject(skill)) globals.push(skill)
+              if (cwd && isProject(skill) && typeof skill.path === 'string' && isPathInside(cwd, skill.path)) {
+                projects.set(resolve(skill.path), { ...skill, project: cwd })
+              }
+            }
+          } catch (error) {
+            if (signal?.aborted) throw error
+            incomplete = true
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        incomplete = true
+      }
+    }
+    const base = discovered.skills.filter(skill => !isProject(skill)
+      && !(typeof skill?.path === 'string' && projects.has(resolve(skill.path))))
+    return { rows: [...base, ...globals, ...projects.values()], incomplete }
+  }
+
   async function overview(request = {}, signal) {
     signal?.throwIfAborted()
     // Best effort: a read-only or uncreatable user root must not hide the
@@ -211,12 +249,16 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     try { ensureRoot() } catch { /* the provider reports the root as unreadable */ }
     const manifest = readManifest({ strict: false })
     const discovered = await discover({ ...request, signal })
+    const { rows, incomplete } = await collectProjects(discovered, signal)
     signal?.throwIfAborted()
     const byName = new Map()
-    for (const skill of discovered.skills) {
-      if (typeof skill?.name !== 'string' || !skill.name || byName.has(skill.name)) continue
-      const managed = managedView(skill, manifest)
-      byName.set(skill.name, {
+    for (const skill of rows) {
+      if (typeof skill?.name !== 'string' || !skill.name) continue
+      const key = skill.project ? JSON.stringify([skill.project, skill.name]) : skill.name
+      if (byName.has(key)) continue
+      const managed = !skill.project && managedView(skill, manifest)
+      byName.set(key, {
+        ...(skill.project ? { project: skill.project } : {}),
         name: skill.name,
         description: typeof skill.description === 'string' ? skill.description : '',
         ...(typeof skill.whenToUse === 'string' ? { whenToUse: skill.whenToUse } : {}),
@@ -250,6 +292,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     const skills = [...byName.values()].sort((left, right) => left.name.localeCompare(right.name))
     return {
       root: rootPath(),
+      ...(incomplete ? { projectsIncomplete: true } : {}),
       source: discovered.source,
       sessionScoped: discovered.sessionScoped,
       ...(discovered.warning === undefined ? {} : { warning: discovered.warning }),
@@ -261,7 +304,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
 
   async function locate(name, request, signal) {
     const view = await overview(request, signal)
-    const skill = view.skills.find(item => item.name === name)
+    const skill = view.skills.find(item => item.name === name && item.project === request.project)
     if (skill === undefined) throw skillError('skill-not-found', `Skill not found in this view: ${name}`, { name })
     return { view, skill }
   }
@@ -273,7 +316,7 @@ export function createSkillStore({ root, stateFile, sessionCatalog, registry }) 
     try {
       ({ skill } = await locate(name, request, signal))
     } catch (error) {
-      if (signal?.aborted) throw error
+      if (signal?.aborted || request.project !== undefined) throw error
       // A just-created skill may not be in the Host's cached catalog yet; the
       // ownership record still gives us the exact file to preview.
       const record = readManifest({ strict: false }).skills[name]

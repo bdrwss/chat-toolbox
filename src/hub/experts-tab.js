@@ -1,6 +1,7 @@
 /** The Host's read-only presets and the plugin's editable expert presets. */
 import React from 'react'
 import { Notice, iconButton } from '../shared/settings-ui.js'
+import { ExpertTransfer } from './expert-transfer.js'
 import { ExpertIcon, PresetIcon } from './icons.js'
 import { action, card, CatalogTab, section } from './catalog.js'
 import { EXPERT_LIMITS as EXPERT_FIELD_LIMITS } from './fields.js'
@@ -26,7 +27,7 @@ function statusBadge(status, t) {
   return h('span', { className: `dsh-ct-hub-badge${suffix}` }, t(STATUS_KEYS[status] ?? 'hubExpertsStatusPending'))
 }
 
-function list({ overview, t, matches, open, add, startSession, push }) {
+function list({ host, overview, t, matches, open, add, startSession, push }) {
   async function use(presetId) {
     if (typeof startSession !== 'function') return push('error', t('hubExpertsStartFailed'))
     try { await startSession(presetId) } catch (failure) {
@@ -62,7 +63,8 @@ function list({ overview, t, matches, open, add, startSession, push }) {
   }
   return h(React.Fragment, null,
     overview.available ? null : h(Notice, { kind: 'warn' }, t('hubExpertsUnavailable')),
-    section(t('hubExpertsMine'), experts, t(overview.experts.length ? 'hubExpertsNoMatch' : 'hubExpertsEmptyMine'), overview.experts.length ? null : add),
+    section(t('hubExpertsMine'), experts, t(overview.experts.length ? 'hubExpertsNoMatch' : 'hubExpertsEmptyMine'), overview.experts.length ? null : add,
+      h(ExpertTransfer, { host, overview, t, push })),
     section(t('hubExpertsHost'), presets, t(overview.presets.length ? 'hubExpertsNoMatch' : 'hubExpertsEmptyHost')))
 }
 
@@ -125,6 +127,6 @@ const expert = {
   },
 }
 
-export function ExpertsTab({ remote, t, startSession, toasts, onOverview }) {
-  return h(CatalogTab, { spec: expert, remote, t, startSession, toasts, onOverview })
+export function ExpertsTab({ remote, t, startSession, toasts, onOverview, search }) {
+  return h(CatalogTab, { spec: expert, remote, t, startSession, toasts, onOverview, search })
 }

@@ -13,6 +13,7 @@
  */
 
 import React from 'react'
+import { createWorkspaceActivity } from './workspace-activity.js'
 import { elementOf } from '../shared/utils.js'
 import {
   buttonHint, HEADER_SELECTOR, LIST_AREA_SELECTOR, observeAncestorPath, PROJECT_ROW_SELECTOR, ROW_KEY_SELECTOR,
@@ -42,7 +43,7 @@ export const STYLE_ATTR = 'data-chat-toolbox-workspace-switcher-styles'
 export const HEADER_CONTROL_GAP = 4
 /** Five 28px controls plus four 4px gaps = 156px. */
 export const HEADER_ACTIONS_WIDTH = 5 * 28 + 4 * HEADER_CONTROL_GAP
-/** Expanded floor with the 46px activity rail: five controls + readable name. */
+/** Expanded sidebar floor including the 46px activity rail. */
 export const SIDEBAR_MIN_WIDTH = 300
 
 export { HEADER_SELECTOR, ROW_KEY_SELECTOR, PROJECT_ROW_SELECTOR }
@@ -67,7 +68,21 @@ const CHECK_ICON = React.createElement('svg', {
 
 /** Keyed shared-menu icon: folder for accounts, check for the current one. */
 export function WorkspaceSwitcherIcon({ icon }) {
-  return icon?.key === WORKSPACE_CURRENT_ICON_KEY ? CHECK_ICON : FOLDER_ICON
+  const glyph = icon?.key === WORKSPACE_CURRENT_ICON_KEY ? CHECK_ICON : FOLDER_ICON
+  if (!icon?.activity) return glyph
+  return React.createElement(React.Fragment, null, glyph, React.createElement(WorkspaceActivity, icon.activity))
+}
+
+function WorkspaceActivity({ subscribe, getSnapshot, label, unreadLabel }) {
+  const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return React.createElement(React.Fragment, null,
+    React.createElement('span', {
+      className: 'dsh-mr-ws-activity', hidden: !(state & 1),
+      role: 'img', 'aria-label': label, title: label,
+    }),
+    (state & 2) !== 0 && React.createElement('i', {
+      className: 'dsh-mr-ws-unread', role: 'img', 'aria-label': unreadLabel, title: unreadLabel,
+    }))
 }
 
 /** Pure wheel state machine; returns a direction only after one full step. */
@@ -193,6 +208,7 @@ export function createWorkspaceSwitcher(options) {
         ? await uiWorkspace?.openSession?.(target.sessionId)
         : await uiWorkspace?.openWorkspace?.(target.workspaceId)
       if (opened === false) throw new Error('Navigation declined')
+      if (!disposed && attempt === navigation && isVisible()) activity.visit(view)
     } catch (error) {
       if (disposed || attempt !== navigation) return
       // Keep the selection usable for a manual retry.
@@ -211,6 +227,7 @@ export function createWorkspaceSwitcher(options) {
   function activate(view, order = readOrder()) {
     if (!order.includes(view)) return
     if (view === viewState.view && view !== retryView) {
+      if (!viewState.pendingView) activity.visit(view)
       contextMenus?.close?.()
       return
     }
@@ -553,6 +570,32 @@ export function createWorkspaceSwitcher(options) {
     try { store.actions.setSidebar(minSidebarWidth) } catch { /* stock floor remains */ }
   }
 
+  // Menu actions are captured on open. Share one activity index across mounted icons.
+  const activity = createWorkspaceActivity(win)
+  let activityArchivedIds
+  const isVisible = () => !doc.hidden && doc.hasFocus?.() !== false
+  function refreshActivity() {
+    if (disposed) return
+    if (!membership || pending.has('workspaces')) {
+      const snapshot = getWorkspaceSnapshot()
+      membership = sessionWorkspaceMap(snapshot.items)
+      activityArchivedIds = snapshot.archivedSessionIds
+    }
+    activity.update(getSessions(), membership, activityArchivedIds, isVisible())
+  }
+
+  function menuIcon(id) {
+    return {
+      key: id === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
+      activity: {
+        label: t('workspace.running'),
+        unreadLabel: t('workspace.unread'),
+        getSnapshot: () => activity.snapshot(id),
+        subscribe: activity.subscribe,
+      },
+    }
+  }
+
   function sync(changes) {
     if (disposed) return
     const structural = changes.has('tree')
@@ -562,7 +605,11 @@ export function createWorkspaceSwitcher(options) {
     let snapshot
     if (catalogChange || changes.has('selection') || viewState.pendingView) {
       snapshot = catalog()
-      if (workspaceChange) membership = sessionWorkspaceMap(snapshot.workspaces)
+      if (workspaceChange) {
+        membership = sessionWorkspaceMap(snapshot.workspaces)
+        activityArchivedIds = snapshot.archivedIds
+        activity.update(snapshot.sessions, membership, activityArchivedIds, isVisible())
+      }
       if (catalogChange) resolver = undefined
       viewState = reconcileWorkspaceView(viewState, snapshot.workspaces, snapshot.sessions, undefined, snapshot.archivedIds, membership)
     }
@@ -643,20 +690,20 @@ export function createWorkspaceSwitcher(options) {
       target: WORKSPACE_MENU_KIND,
       order: 10,
       resolve: () => {
-        const { workspaces, sessions, archivedIds } = catalog()
+        const snapshot = catalog()
+        const { workspaces, sessions, archivedIds } = snapshot
+        const owners = sessionWorkspaceMap(workspaces)
         return workspaceRows(workspaces)
           .filter(workspace => typeof workspace.workspaceId === 'string' && workspace.workspaceId !== '')
           .map(workspace => ({
             id: `workspace:${workspace.workspaceId}`,
             label: normalizeWorkspaceTitle(workspace, t),
-            icon: {
-              key: workspace.workspaceId === viewState.view ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY,
-            },
+            icon: menuIcon(workspace.workspaceId),
             run: () => activate(workspace.workspaceId),
-          })).concat(hasUngroupedSessions(workspaces, sessions, archivedIds) ? [{
+          })).concat(hasUngroupedSessions(workspaces, sessions, archivedIds, owners) ? [{
             id: `workspace:${UNGROUPED_VIEW}`,
             label: t('workspace.ungrouped'),
-            icon: { key: viewState.view === UNGROUPED_VIEW ? WORKSPACE_CURRENT_ICON_KEY : WORKSPACE_MENU_ICON_KEY },
+            icon: menuIcon(UNGROUPED_VIEW),
             run: () => activate(UNGROUPED_VIEW),
           }] : [])
       },
@@ -679,7 +726,13 @@ export function createWorkspaceSwitcher(options) {
   }
   doc.addEventListener?.('input', onSearchInput, true)
   const unsubscribeWorkspaces = workspaces?.list?.subscribe?.(() => scheduleSync('workspaces'))
-  const unsubscribeSessions = sessions?.list?.subscribe?.(() => scheduleSync('sessions'))
+  // Running and finished signals can arrive in one frame, especially in a hidden window.
+  const unsubscribeSessions = sessions?.list?.subscribe?.(() => {
+    refreshActivity()
+    scheduleSync('sessions')
+  })
+  win?.addEventListener?.('focus', refreshActivity)
+  doc.addEventListener?.('visibilitychange', refreshActivity)
   const unsubscribeMenus = contextMenus?.active?.subscribe?.(() => scheduleSync('menu'))
   const layout = layoutStore()
   const unsubscribeLayout = layout?.subscribe?.(() => scheduleSync('layout'))
@@ -746,6 +799,9 @@ export function createWorkspaceSwitcher(options) {
     disposed = true
     if (frameHandle !== undefined) win?.cancelAnimationFrame?.(frameHandle)
     pending.clear()
+    activity.dispose()
+    win?.removeEventListener?.('focus', refreshActivity)
+    doc.removeEventListener?.('visibilitychange', refreshActivity)
     membership = undefined
     if (wheelResetTimer !== null) clearTimeout(wheelResetTimer)
     if (flashTimer !== null) clearTimeout(flashTimer)
@@ -760,6 +816,44 @@ export function createWorkspaceSwitcher(options) {
 }
 
 export const WORKSPACE_SWITCHER_STYLES = `
+:is(button, [role="menuitem"]):has(.dsh-mr-ws-activity) {
+  position: relative;
+  padding-inline-end: 30px;
+}
+
+.dsh-mr-ws-unread {
+  position: absolute;
+  inset-inline-end: 11px;
+  top: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+:is(button, [role="menuitem"]):has(.dsh-mr-ws-unread) { font-weight: 600; }
+:is(button, [role="menuitem"]):has(.dsh-mr-ws-activity:not([hidden]) + .dsh-mr-ws-unread) {
+  padding-inline-end: 44px;
+}
+.dsh-mr-ws-activity:not([hidden]) + .dsh-mr-ws-unread { inset-inline-end: 28px; }
+
+.dsh-mr-ws-activity:not([hidden]) {
+  position: absolute;
+  inset-inline-end: 9px;
+  top: calc(50% - 6px);
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--dsw-alias-state-business-primary, Highlight);
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+
+@keyframes dsh-mr-ws-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .dsh-mr-ws-activity:not([hidden]) { animation: dsh-mr-ws-spin .8s linear infinite; }
+}
+
 [${SWITCHER_ATTR}] {
   display: contents;
 }
@@ -783,10 +877,7 @@ export const WORKSPACE_SWITCHER_STYLES = `
 }
 
 [${NAME_ATTR}] {
-  /* The name owns every pixel left by the five fixed action controls. It can
-     shrink to a chevron-only width instead of pushing them under the
-     header's overflow clip; long names ellipsize inside their own span. */
-  flex: 1 1 0 !important;
+  flex: 0 0 100% !important;
   min-width: 24px;
   max-width: none;
   justify-content: flex-start !important;
@@ -808,6 +899,7 @@ export const WORKSPACE_SWITCHER_STYLES = `
 .dsh-mr-ws-chevron {
   display: inline-flex;
   flex: none;
+  margin-inline-start: auto;
   opacity: 0.72;
   transition: transform 150ms var(--ds-ease-in-out, ease);
 }
@@ -830,7 +922,11 @@ export const WORKSPACE_SWITCHER_STYLES = `
 /* Normalize all five controls (our two plus the stock search/view/add) to the
    same 28px box and one 4px rhythm. The stock search wrapper and header-action
    cluster otherwise add different gaps/margins around their children. */
-[data-sidebar-workspace-header] {
+[data-sidebar-workspace-header]:has(> [${SWITCHER_ATTR}]) {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  height: auto !important;
+  flex-shrink: 0;
   gap: ${HEADER_CONTROL_GAP}px;
 }
 
@@ -853,11 +949,17 @@ export const WORKSPACE_SWITCHER_STYLES = `
 }
 
 [data-sidebar-workspace-header]:not(:has(input[tabindex='0'])) [class*='search']:has(> input[type='text']) {
+  display: flex;
+  align-items: center;
   flex: none;
   width: 28px;
   height: 28px;
   margin: 0;
   padding: 0;
+}
+
+[data-sidebar-workspace-header] [class*='searchSlot'] input[tabindex='-1'] {
+  position: absolute;
 }
 
 [data-sidebar-workspace-header] [class*='searchButton'],

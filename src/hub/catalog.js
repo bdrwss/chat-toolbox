@@ -19,11 +19,11 @@ export const action = (icon, label, onClick, disabled) => iconButton(icon, label
   onClick, disabled, className: 'dsh-mr-btn dsh-ct-hub-btn-sm',
 })
 
-export function section(title, cards, empty, add) {
+export function section(title, cards, empty, add, tools) {
   return h('section', { className: 'dsh-ct-hub-section' },
     h('div', { className: 'dsh-ct-hub-section-head' },
       h('h3', { className: 'dsh-ct-hub-section-title' }, title),
-      h('span', { className: 'dsh-ct-hub-section-count' }, String(cards.length))),
+      h('span', { className: 'dsh-ct-hub-section-count' }, String(cards.length)), tools),
     cards.length ? h('div', { className: 'dsh-ct-hub-grid' }, cards)
       : h('div', { className: 'dsh-ct-hub-empty' }, status(empty), add))
 }
@@ -94,12 +94,16 @@ function useCatalog(remote, spec, sessionId, onOverview) {
   return { ...(visible ? state : { scope, loading: true }), dialog, setPopup }
 }
 
-export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: shared, onOverview }) {
+export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: shared, onOverview, search }) {
   const { scope, loading, overview, error, dialog, setPopup } = useCatalog(remote, spec, sessionId, onOverview)
   const host = scope?.host
   const own = useToasts()
   const { toasts, push, dismiss } = shared ?? own
-  const [query, setQuery] = useState('')
+  const [query, updateQuery] = useState(search?.query ?? '')
+  const setQuery = value => {
+    if (search) search.query = value
+    updateQuery(value)
+  }
   const searchRef = useRef(null)
   const label = (key, params) => t(spec.prefix + key, params)
   const clearSearch = () => {
@@ -117,7 +121,7 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     if (host.dialog?.token === dialog.token && !host.dialog.busy) show(null)
   }
 
-  async function open(mode, key, kind) {
+  async function open(mode, key, kind, project) {
     if (!scope || host.scope !== scope || host.dialog?.busy || host.remote !== remote) return
     if (mode === 'create' && spec.disableCreate(overview)) return
     const token = {}
@@ -126,7 +130,7 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     show(pending)
     if (!pending.loading) return
     try {
-      const request = spec.readRequest?.(overview, key, kind) ?? { [spec.key]: key, ...scope.request }
+      const request = spec.readRequest?.(overview, key, kind) ?? { [spec.key]: key, ...scope.request, ...(project ? { project } : {}) }
       const value = await callHubRemote(remote, `${spec.kind}sRead`, request)
       if (host.dialog !== pending) return
       if (value?.[spec.key] !== key || (kind && value.kind !== kind)) throw new Error(`Unexpected ${spec.kind} details`)
@@ -152,7 +156,7 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
     if (!overview) return null
     const needle = query.trim().toLowerCase()
     const matches = (...values) => !needle || values.some(value => typeof value === 'string' && value.toLowerCase().includes(needle))
-    return spec.list({ overview, t, matches, open, add: add(false), startSession, push })
+    return spec.list({ host, overview, t, matches, open, add: add(false), startSession, push })
   }, [spec, overview, t, query, scope, startSession, push])
 
   async function submit() {

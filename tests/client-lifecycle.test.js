@@ -46,6 +46,7 @@ async function harness(t, { forms = true, loading = false, connectors = false } 
   for (const name of ['sessions', 'workspaces', 'uiWorkspace', 'conversation']) root.provide(name, {})
   root.provide('locale', {
     register(name) { locales.add(name); return () => locales.delete(name) },
+    getSnapshot: () => ({ active: 'zh' }),
     bind: () => key => key,
   })
   root.provide('slots', {
@@ -84,7 +85,10 @@ test('live form mounts each feature once, applies newer switches before a late p
   const h = await harness(t)
   assert.deepEqual(h.mounts, ['dsh-chat-toolbox'])
   assert.deepEqual([...h.locales], ['chat-toolbox'])
-  assert.equal(h.slots.size, 3)
+  assert.equal(h.slots.size, 4)
+  const clock = h.slots.get('conversation.composer.dock/chat-toolbox-persistent-status')
+  assert.equal(clock.locale, 'chat-toolbox')
+  assert.equal(clock.inject().locale, 'zh')
   assert.equal(getChatZhLive().enabled, false)
   h.save({ recallEnabled: true, sidebarActivityBar: true, enhancerEnabled: true },
     { zhEnabled: true, chatZhMode: 'zh', translatorMode: 'dictionary', slashMenuZh: false })
@@ -112,14 +116,16 @@ test('live form mounts each feature once, applies newer switches before a late p
   h.save({ hubEnabled: true })
   h.save({ hubEnabled: true })
   await settle()
-  assert.ok(h.slots.has('main/chat-toolbox-hub'))
-  assert.equal(h.slots.size, 5)
+  assert.equal(h.slots.has('main/chat-toolbox-hub'), false)
+  assert.ok(h.slots.has('plugins.tab/chat-toolbox-experts'))
+  assert.ok(h.slots.has('plugins.tab/chat-toolbox-skills'))
+  assert.equal(h.slots.size, 6)
   assert.equal(h.styles.has('data-dsh-toolbox-activity-bar'), false)
   assert.deepEqual([...h.locales], ['chat-toolbox'])
   assert.deepEqual(h.duplicate, [])
   h.save({})
   await settle()
-  assert.equal(h.slots.size, 3)
+  assert.equal(h.slots.size, 4)
   await h.dispose()
   assert.equal(h.signal.aborted, true)
   assert.equal(h.releases, 1)
@@ -149,10 +155,10 @@ test('a late default form is authoritative even after a failed poll guessed the 
 
 test('without config forms a Host reply alone controls feature mounting', async t => {
   const h = await harness(t, { forms: false })
-  assert.equal(h.slots.size, 0)
+  assert.deepEqual([...h.slots.keys()], ['conversation.composer.dock/chat-toolbox-persistent-status'])
   h.poll.resolve({ ...off, recallEnabled: true, zhEnabled: false })
   await settle()
-  assert.equal(h.slots.size, 5)
+  assert.equal(h.slots.size, 6)
   assert.ok(h.slots.has('conversation.chat.node/steering'))
   assert.equal(h.slots.has('settings.section/chat-toolbox'), false)
   await h.dispose()

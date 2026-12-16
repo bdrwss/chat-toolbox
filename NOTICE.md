@@ -4,6 +4,14 @@
 
 This local distribution is adapted from `dsh-chat-toolbox` 4.1.0. Its supplied package manifest declares MIT. The supplied reference tree did not include a separate license file. Retain any existing attribution in the sources. No new upstream copyright holder is asserted here. Confirm the original notice before public redistribution.
 
+## OpenAI Codex model instructions
+
+OpenAI Codex, Copyright 2025 OpenAI. `src/vendor/astra-persistent.json` contains
+only `persistent_instructions` and `persistent_turn_budget` for `gpt-6.3-astra`
+from [the 0.177.4 catalog](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/models-manager/models.json).
+The source is licensed under the Apache License 2.0, included in
+`src/vendor/codex-LICENSE.txt`. The toolbox adapts tool references to Harness at runtime.
+
 ## Typert Remote metadata
 
 `src/vendor/typert-remote-info.js` is adapted from `@deepseek-ai/dsh-typert-protocol` 0.2.2-rc.5. Its distributed license follows.
