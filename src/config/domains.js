@@ -2,7 +2,14 @@ import { readLive, RETENTION_DEFAULTS } from './retention-settings.js'
 
 // This map is also the complete import allowlist for 4.x profiles.
 export const DOMAIN_KEYS = Object.freeze({
-  tools: Object.freeze(['recallEnabled', 'sidebarActivityBar', 'panelPins', 'enhancerEnabled', 'hubEnabled']),
+  tools: Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'panelPins',
+    'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
+    'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
+    'modelLabelEnabled', 'agentTeamEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+    'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
+    'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled',
+    'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorRecordsEnabled', 'advisorManualFeedbackEnabled',
+    'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewModel']),
   zh: Object.freeze(['zhEnabled', 'slashMenuZh', 'chatZh', 'chatZhMode', 'chatZhTarget', 'translatorMode']),
   retention: Object.freeze(Object.keys(RETENTION_DEFAULTS)),
   enhancer: Object.freeze(['activeProfile', 'profiles', 'referenceContext', 'referenceImages', 'referenceFiles',
@@ -11,13 +18,29 @@ export const DOMAIN_KEYS = Object.freeze({
     'contextMaxBytes', 'fileMaxBytes', 'fileMaxCount']),
 })
 const owners = new Map(Object.entries(DOMAIN_KEYS).flatMap(([domain, keys]) => keys.map(key => [key, domain])))
-export const SWITCHES = Object.freeze(['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled'])
-export const enabled = (config, key) => readLive(config?.[key]) !== false
+export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar',
+  'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
+  'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
+  'modelLabelEnabled', 'agentTeamEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+  'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled', 'advisorEnabled', 'advisorModelMenuEnabled',
+  'advisorManualEnabled', 'advisorContextEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled',
+  'advisorRecordsEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled'])
+const optIn = new Set(['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled'])
+export function enabled(config, key) {
+  const value = readLive(config?.[key], key.startsWith('advisor') ? false : undefined)
+  return optIn.has(key) ? value === true : value !== false
+}
+export function advisorMaxCalls(config) {
+  const value = readLive(config?.advisorMaxCalls)
+  return Number.isSafeInteger(value) && value >= 1 && value <= 5 ? value : 2
+}
 export const featureFlags = config => Object.fromEntries(SWITCHES.map(key => [key, enabled(config, key)]))
 
 function readField(config, domain, key) {
   const value = config?.[domain]?.[key]
-  return readLive(value) === undefined ? config?.[key] : value
+  // A broken advisor handle is not an absent field. Preserve it so a stale
+  // legacy opt-in or an empty fallback route cannot authorize another call.
+  return readLive(value, key.startsWith('advisor') ? value : undefined) === undefined ? config?.[key] : value
 }
 
 // Preserve volatile handles. The two services share this view for the entire fiber.

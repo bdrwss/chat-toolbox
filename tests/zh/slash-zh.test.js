@@ -9,10 +9,31 @@ import {
   getSlashLive,
   setSlashLive,
   isBuiltinCommand,
+  isUntranslatedRow,
 } from '../../src/client.js'
 
 const span = (text, extra = {}) => ({ text, hasSvg: false, hasKbd: false, ...extra })
 
+test('isUntranslatedRow flags the /timeline row before translation and clears it after', () => {
+  const row = { source: 'command', name: 'timeline', description: 'Open Timeline or import a task-tree checkpoint' }
+  assert.equal(isUntranslatedRow(row, {}), true, 'English /timeline counts as untranslated')
+  assert.equal(isUntranslatedRow(row, { 'command:timeline': '打开时间线或导入任务树检查点' }), false,
+    'a saved command:timeline entry removes it from the untranslated count')
+  assert.equal(isUntranslatedRow(row, { timeline: '打开时间线' }), false, 'bare-name fallback also clears it')
+})
+
+test('isUntranslatedRow ignores localized, built-in, empty and non-ASCII rows', () => {
+  assert.equal(isUntranslatedRow({ source: 'command', name: 'compact', description: 'Summarize' }, {}), false,
+    'Host-localized built-in command is never pending')
+  assert.equal(isUntranslatedRow({ source: 'skill', name: 'x', description: '创建文档' }, {}), false,
+    'already-Chinese description is not pending')
+  assert.equal(isUntranslatedRow({ source: 'skill', name: 'y', description: '仅用户 · 创建文档' }, {}), false,
+    'localized marker plus Chinese body is not pending')
+  assert.equal(isUntranslatedRow({ source: 'command', name: 'z', description: '' }, {}), false,
+    'empty description has nothing to translate')
+  assert.equal(isUntranslatedRow({ source: 'command', name: 'mycmd', description: 'Does something useful.' }, {}), true,
+    'a normal English command stays pending')
+})
 test('classifySpans reads skill rows as [name, description]', () => {
   assert.deepEqual(
     classifySpans([span('office'), span('Create or edit Office files.')], 'skill'),

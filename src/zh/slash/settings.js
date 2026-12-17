@@ -6,7 +6,7 @@
  */
 import React, { useState } from 'react'
 import { Details, iconButton, Notice, SettingsCard, Switch } from '../../shared/settings-ui.js'
-import { isBuiltinCommand, mergeSlashDict } from './dict.js'
+import { isUntranslatedRow, mergeSlashDict } from './dict.js'
 import { getSlashLive, setSlashLive } from './live.js'
 import { remoteValueOf } from '../../shared/utils.js'
 
@@ -19,11 +19,17 @@ function format(text, values) {
 }
 
 /**
- * Pick the session to scan: a running one first, else the most recently updated
- * non-blank top-level session, else the first listed id. The slash catalogs are
- * largely session-independent, so this is a stable default rather than a focus guess.
+ * Pick the session to scan. The slash menu belongs to the session the workspace
+ * currently has open, so its selection wins; the fallback (a running session,
+ * else the most recently updated non-blank top-level one) only applies when no
+ * selection store is available. Scanning a different session is exactly how a
+ * menu row can be missed.
  */
-export function pickScanSessionId(sessions) {
+export function pickScanSessionId(sessions, selection) {
+  const selected = typeof selection?.getSnapshot === 'function'
+    ? selection.getSnapshot()?.sessionId
+    : undefined
+  if (typeof selected === 'string' && selected !== '') return selected
   const snapshot = sessions?.list?.getSnapshot?.()
   const ids = snapshot?.ids ?? []
   const byId = snapshot?.byId ?? {}
@@ -45,7 +51,7 @@ export function makeSlashTools(ctx) {
   const remote = ctx.remote?.chatToolbox
   if (!remote) return undefined
   return {
-    sessionId: () => pickScanSessionId(ctx.sessions),
+    sessionId: () => pickScanSessionId(ctx.sessions, ctx.uiWorkspace?.selection),
     scan: sessionId => remote.scanSlash({ sessionId }, undefined),
     translate: items => remote.translateSlash({ items }, undefined),
     save: entries => remote.saveSlashOverrides({ entries }, undefined),
@@ -83,11 +89,12 @@ export function SlashDictionarySection({
       setSlashLive(getSlashLive().enabled, mergeSlashDict(scanned.overrides ?? {}))
       const rows = scanned.rows ?? []
       const dict = getSlashLive().dict
-      const pending = rows.filter(row =>
-        !(row.source === 'command' && isBuiltinCommand(row.name))
-        && !dict[`${row.source}:${row.name}`] && !dict[row.name])
+      const pending = rows.filter(row => isUntranslatedRow(row, dict))
       setPendingRows(pending)
-      setNotice({ kind: 'status', text: format(t('slashScanned'), { total: rows.length, pending: pending.length }) })
+      const summary = format(t('slashScanned'), { total: rows.length, pending: pending.length })
+      // A catalog the Host could not fully read must never look like a clean scan.
+      const text = scanned.incomplete ? summary + ' ' + t('slashScanIncomplete') : summary
+      setNotice({ kind: scanned.incomplete ? 'error' : 'status', text })
     } catch {
       setNotice({ kind: 'error', text: t('slashScanFailed') })
     } finally {

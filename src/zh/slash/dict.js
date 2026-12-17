@@ -48,6 +48,34 @@ export function isBuiltinCommand(name) {
   return BUILTIN_COMMANDS.has(name)
 }
 
+/** A description that already contains CJK text needs no translation entry. */
+function hasChinese(text) {
+  return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(text)
+}
+
+/**
+ * Shared translation-status rule used by the scan and the display guard.
+ * A row is pending only when it has a description, is not a Host-localized
+ * built-in command, has no dictionary entry, and still reads as untranslated
+ * text. Keeping this in one place stops the scan from disagreeing with what
+ * the menu renders: rows already in Chinese (a Host-localized copy or a
+ * `仅用户 · ` prefixed description) are never counted as untranslated.
+ * @param {{source:string,name:string,description:string}} row
+ * @param {Record<string,string>} dict merged dictionary
+ * @returns {boolean} true when the row should be counted as untranslated
+ */
+export function isUntranslatedRow(row, dict) {
+  if (!row || typeof row.name !== 'string' || row.name === '') return false
+  if (typeof row.description !== 'string' || row.description.trim() === '') return false
+  if (row.source === 'command' && isBuiltinCommand(row.name)) return false
+  const entry = dict?.[row.source + ':' + row.name] ?? dict?.[row.name]
+  if (typeof entry === 'string' && entry.trim() !== '') return false
+  // Strip a leading localized marker (the Host owns "仅用户 · ") before deciding
+  // whether the remaining description is still English.
+  const text = row.description.replace(/^[^\s]+ · /u, '')
+  return !hasChinese(text)
+}
+
 /** Merge user overrides over the built-in defaults; only non-empty string values win. */
 export function mergeSlashDict(overrides) {
   const dict = { ...SLASH_ZH_DEFAULTS }

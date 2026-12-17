@@ -251,7 +251,7 @@ export function createRewriteSource(controller, t) {
     name: 'prompt-enhancer-rewrite',
     order: 5,
     showGroupTitle: false,
-    candidates(_session, request) {
+    async candidates(_session, request) {
       if (request.position !== 'leading' || !REWRITE_COMMAND.startsWith(request.query.toLowerCase())) return []
       return [{
         name: REWRITE_COMMAND,

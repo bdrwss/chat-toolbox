@@ -17,6 +17,7 @@ export {
   isBuiltinCommand,
   mergeSlashDict,
   translateDescription,
+  isUntranslatedRow,
 } from './slash/dict.js'
 export { classifySpans } from './slash/rows.js'
 export { getSlashLive, setSlashLive, addSlashRefreshHook } from './slash/live.js'

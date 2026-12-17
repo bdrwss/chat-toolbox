@@ -99,7 +99,7 @@ const toolboxTypes = serviceTypes(`
   TranslateSlashResult SaveSlashOverridesRequest SaveSlashOverridesResult TranslateChatRequest
   ChatTranslation TranslateChatResult
   HubStatus ExpertView ExpertsOverview ExpertsReadRequest ExpertsReadResult
-  ExpertsSaveRequest ExpertsSaveResult ExpertsRemoveRequest ExpertsRemoveResult SkillView
+  ExpertsSaveRequest ExpertsSaveResult ExpertsRemoveRequest ExpertsRemoveResult SkillView AdvisorReviewRequest AdvisorReviewResult CodeReviewRequest CodeReviewResult
   SkillsOverviewRequest SkillsOverview SkillsReadRequest SkillsReadResult SkillsSaveRequest
   SkillsSaveResult SkillsRemoveRequest SkillsRemoveResult ReviewToolsResult
 `)

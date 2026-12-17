@@ -2,7 +2,13 @@
 
 ## Chat toolbox
 
-Use Settings → General → Chat toolbox to toggle five tools independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
+Use Settings → General → Chat toolbox to toggle features independently. Switching one off retains its settings. Hover or focus an icon for help. Esc closes dialogs. The compatibility check distinguishes a closed surface from a missing anchor.
+
+## Second-model advisor
+
+Choose **Advisor model** in the model menu without changing the main model. Type `/advisor What risks remain in this plan?` to ask a question. By default the advisor receives visible conversation and progress. The reply appears above the composer for this visit. In **Tools → Switch settings**, you can turn off session progress or share manual advice with the main model.
+
+Select an advisor and enable session progress to use **Smart consultation** for complex decisions, repeated failures and important edits, or **Required review** for plans and delivery. Both are opt-in and share a default limit of two automatic calls per turn. Extra charges may apply. Expand a review for the model, reason, advice, elapsed time and the main model’s assessment. Esc collapses it.
 
 ## Astra long-running tasks
 
@@ -26,7 +32,9 @@ Settings → General → PromptCraft manages custom model and rule profiles, imp
 
 ## Activity bar and Chinese display
 
-The 46 px activity bar supports workspace switching and remembers unpinned entries. It pauses under DS Bot. Slash-menu descriptions retain the original command names. The header cycles through bilingual, Chinese only and off. Translation targets row headings and previews, excluding expanded output and file contents. Dictionary-only mode skips machine translation. Host translation may forward text to its provider. Put `chat-zh.json` and `slash-zh.json` in `DSH_HOME/chat-toolbox/`. DSH_HOME defaults to `~/.dsh`.
+The 46 px activity bar supports workspace switching and remembers unpinned entries. It pauses under DS Bot. Slash-menu descriptions retain the original command names. The header cycles through bilingual, Chinese only and off, saving that quick choice immediately. Settings → Tools → Tool and reasoning title translation separately saves the switch, display mode and target language, and asks before changing tabs with unsaved edits.
+
+Translation covers row titles and summaries such as tool calls, reasoning previews, command summaries and errors. It does not translate actual user or assistant messages or read expanded reasoning, command output and file contents. Module names, paths, variables and error codes in natural-language errors are protected and restored; a failed verification keeps the original text. Dictionary-only mode is distinct from an unavailable Host service. Host translation may forward text to its provider. Anonymous routes remain stateless; paid model routes use the active open conversation when required. Built-in dictionary entries and error prefixes are Chinese, so another target language can produce mixed output. Put `chat-zh.json` and `slash-zh.json` in `DSH_HOME/chat-toolbox/`. DSH_HOME defaults to `~/.dsh`.
 
 ## Experts and skills
 

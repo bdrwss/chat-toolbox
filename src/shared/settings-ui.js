@@ -9,6 +9,7 @@
  */
 import React from 'react'
 import { ActionTooltip } from './tooltip.js'
+import { modelGroups } from '../config/model-route.js'
 
 const h = React.createElement
 
@@ -74,7 +75,7 @@ export function SettingsCard({ title, hint, titleId, hintId, control, controlId,
  * `titleIsLabel: false` and own their labels.
  */
 export function SettingsRow({
-  title, hint, titleId, hintId, controlId, control, error, errorId,
+  title, hint, titleId, hintId, controlId, control, error, errorId, warning, warningId,
   titleIsLabel = true, className,
 }) {
   const TitleTag = titleIsLabel ? 'label' : 'span'
@@ -86,10 +87,48 @@ export function SettingsRow({
         htmlFor: titleIsLabel ? controlId : undefined,
       }, title),
       hint === undefined ? null : h('p', { id: hintId, className: 'dsh-mr-row-hint' }, hint),
-      error === undefined ? null : h('p', { id: errorId, className: 'dsh-mr-row-error', role: 'alert' }, error)),
+      error === undefined ? null : h('p', { id: errorId, className: 'dsh-mr-row-error', role: 'alert' }, error),
+      warning === undefined ? null : h('p', { id: warningId, className: 'dsh-mr-row-warning' }, warning)),
     h('div', { className: 'dsh-mr-row-control' }, control))
 }
 
+export { parseModelRoute } from '../config/model-route.js'
+
+/**
+ * Model choices seen by the composer: every group's models in the active
+ * session's directory, as provider/model routes, deduplicated.
+ */
+export function collectModelRoutes(directory) {
+  const groups = directory?.store?.getSnapshot?.()?.groups
+  return modelGroups(groups).flatMap(({ id, models }) => models.map(model => ({
+    value: `${id}/${model.id}`, label: model.name, provider: id,
+  })))
+}
+
+/**
+ * A single model picker fed by the composer's model directory. The empty
+ * route keeps "follow the session model" selectable. Unknown saved routes
+ * stay visible as a disabled option instead of being silently dropped.
+ */
+export function ModelRouteSelect({ inputId, value, routes, followLabel, disabled, describedById, onChange }) {
+  const current = typeof value === 'string' ? value.trim() : ''
+  const listed = routes.some(route => route.value === current)
+  const unknown = current !== '' && !listed
+  const providers = [...new Set(routes.map(route => route.provider))]
+  return h('select', {
+    id: inputId,
+    className: 'dsh-mr-input dsh-mr-route-select',
+    value: current,
+    disabled,
+    'aria-describedby': describedById,
+    onChange: event => onChange(event.target.value),
+  },
+  h('option', { value: '' }, followLabel),
+  providers.map(provider => h('optgroup', { key: provider, label: provider },
+    routes.filter(item => item.provider === provider).map(item =>
+      h('option', { key: item.value, value: item.value }, item.label)))),
+  unknown ? h('option', { key: current, value: current, disabled: true }, current) : null)
+}
 /** One compact switch cell used in a two-column grid. */
 export function ToggleCell({
   title, hint, titleId, hintId, controlId, checked, disabled, onChange,
@@ -257,6 +296,7 @@ export const SETTINGS_STYLES = `
 .dsh-mr-input{box-sizing:border-box;width:92px;height:32px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:8px;background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;text-align:right;font-variant-numeric:tabular-nums;transition:border-color .16s ease,box-shadow .16s ease}
 .dsh-mr-input:focus{outline:none;border-color:var(--dsw-alias-link,#2563eb);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-link,#2563eb) 18%,transparent)}
 .dsh-mr-input:disabled{opacity:.5;cursor:default}
+.dsh-mr-input-route{width:200px;max-width:100%;text-align:left;font-variant-numeric:normal}
 .dsh-mr-input[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,#dc2626);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 15%,transparent)}
 .dsh-mr-input-text{width:168px;text-align:left;font-variant-numeric:normal}
 
@@ -302,6 +342,12 @@ export const SETTINGS_STYLES = `
 .dsh-mr-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .dsh-mr-card-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;margin-top:8px;border-top:.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
 .dsh-mr-card-actions button[data-ct-icon=save]:enabled{color:var(--dsw-alias-link,#2563eb);background:color-mix(in srgb,currentColor 9%,transparent)}
+.dsh-mr-card-buttons{display:inline-flex;align-items:center;gap:6px;flex:none}
+.dsh-mr-dirty{color:var(--dsw-alias-state-warn-primary,#b45309)}
+.dsh-mr-notice-row{display:flex;align-items:center;gap:8px;margin-top:8px}
+.dsh-mr-notice-row>.dsh-mr-notice{flex:1 1 auto;min-width:0}
+.dsh-mr-row-warning{margin:2px 0 0;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px}
+.dsh-mr-dialog-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .dsh-mr-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:background-color .16s ease,border-color .16s ease,opacity .16s ease}
 .dsh-mr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas)))}
 .dsh-mr-btn:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:2px}
@@ -338,15 +384,25 @@ export const SETTINGS_STYLES = `
 .dsh-ct-card:focus-within{border-color:color-mix(in srgb,var(--dsw-alias-link,#2563eb) 48%,var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent)))}
 @media (hover:hover) and (pointer:fine){.dsh-ct-card:hover{border-color:color-mix(in srgb,var(--dsw-alias-link,#2563eb) 34%,var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent)))}}
 /* The controls must adapt to the card, not the width of both columns. */
-#dsh-mr-panel-tools>.dsh-mr-card{min-width:0;container-type:inline-size}
+#dsh-mr-panel-tools .dsh-mr-card{min-width:0;container-type:inline-size}
+/* The diagnostics disclosure spans the full width below both columns. */
 #dsh-mr-panel-tools>.dsh-mr-details{grid-column:1/-1}
 @container (max-width:480px){
   .dsh-mr-card-head:has(.dsh-mr-segment){flex-direction:column;gap:8px;align-items:stretch}
   .dsh-mr-card-control .dsh-mr-segment{width:100%;box-sizing:border-box}
   .dsh-mr-card-control .dsh-mr-segment-option span{white-space:normal;text-align:center}
 }
+/* Tools tab: two independent columns. Each column stacks its own cards with
+   height driven by content alone; align-items:flex-start prevents a short card
+   from being stretched to match a taller card in the other column. */
+.dsh-mr-columns{display:flex;flex-direction:column;gap:12px;min-width:0}
+.dsh-mr-column{display:flex;flex-direction:column;gap:12px;min-width:0;align-items:stretch}
+/* The tools card keeps its title on the left and the More-switches button on
+   the right, vertically centered within the header row. */
+.dsh-mr-card-tools .dsh-mr-card-head{align-items:center}
 @container (min-width:540px){
-  #dsh-mr-panel-tools:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
+  #dsh-mr-panel-tools:not([hidden]){display:flex;flex-direction:column}
+  #dsh-mr-panel-tools:not([hidden]) .dsh-mr-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 }
 @container (max-width:520px){
   .dsh-mr-toggle-grid{grid-template-columns:1fr}
@@ -362,6 +418,16 @@ export const SETTINGS_STYLES = `
   .dsh-mr-row-input .dsh-mr-row-text{padding-top:0}
   .dsh-mr-row-input .dsh-mr-row-control{width:100%}
   .dsh-mr-row-input .dsh-mr-input-text{width:100%}
+}
+/* Model route rows: keep the label/hint flexible and the picker compact. */
+.dsh-mr-row-input .dsh-mr-row-text{flex:1 1 auto;min-width:0;max-width:230px}
+.dsh-mr-row-input .dsh-mr-row-hint{overflow-wrap:anywhere}
+.dsh-mr-row-input .dsh-mr-row-control{flex:0 1 210px;min-width:0}
+.dsh-mr-route-select{box-sizing:border-box;width:100%;max-width:210px;min-width:0;text-align:left;font-variant-numeric:normal;padding-right:26px;cursor:pointer}
+.dsh-mr-route-select:disabled{cursor:default}
+@container (max-width:420px){
+  .dsh-mr-row-input .dsh-mr-row-control{flex:1 1 100%;width:100%}
+  .dsh-mr-row-input .dsh-mr-route-select{max-width:100%}
 }
 @media(prefers-reduced-motion:reduce){
   .dsh-mr-btn,.dsh-mr-tab,.dsh-mr-switch-track,.dsh-mr-switch-track::after,.dsh-mr-details-chevron,.dsh-mr-about-chevron,.dsh-mr-segment-option span{transition:none}

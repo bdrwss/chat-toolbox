@@ -1,37 +1,30 @@
 /**
- * Settings-page section for the conversation-area Chinese display layer.
+ * Settings-page section for the conversation-row display layer.
  *
- * Three fields share one Save: the master toggle, the display mode (bilingual or
- * Chinese-only), and the language tag handed to the translator. The user
- * dictionary path is explained here but edited as a file — the Host reads
- * `%USERPROFILE%\.dsh\chat-toolbox\chat-zh.json` and merges it over the built-in
- * entries, so a missing file simply means "defaults only".
- *
- * Saving also updates the live client state immediately (the mounted guard
- * re-renders synchronously), matching the slash-menu toggle's behaviour. When the
- * Host reports that no translator service is mounted, the section says so: the
- * dictionary still applies, but free text stays in English until the service is
- * enabled.
+ * The master switch, display mode and target language form one explicit draft;
+ * nothing is sent until Save. The Host dictionary and translator status are
+ * live, while translation failures are summarized without source text.
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { Details, iconButton, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../../shared/settings-ui.js'
-import { getChatZhLive, setChatZhLive, subscribeChatZh } from './live.js'
+import {
+  getChatZhActivity, getChatZhLive, resetChatZhActivity, setChatZhLive, subscribeChatZh,
+} from './live.js'
 import { readLive } from '../../config/retention-settings.js'
 import { normalizeChatZhTarget } from './target.js'
 
 const h = React.createElement
+
+function format(text, values) {
+  return String(text).replace(/\{(\w+)\}/g, (match, key) => values[key] === undefined ? match : String(values[key]))
+}
 
 /** Config fields this section owns. */
 export const CHAT_ZH_SETTINGS_KEYS = Object.freeze(['chatZh', 'chatZhMode', 'chatZhTarget'])
 
 export { chatZhSettingsZh, chatZhSettingsEn } from '../../locale/toolbox.js'
 
-/**
- * Normalize the three config fields into the shape the section edits. The target
- * is trimmed but not validated here, so an invalid saved value stays visible in
- * the field until the user corrects it.
- * @param {Record<string, unknown>} rawConfig
- */
+/** Normalize the three config fields into the shape the section edits. */
 export function chatZhConfigOf(rawConfig) {
   const enabled = readLive(rawConfig?.chatZh) !== false
   const mode = readLive(rawConfig?.chatZhMode) === 'zh' ? 'zh' : 'bilingual'
@@ -41,27 +34,40 @@ export function chatZhConfigOf(rawConfig) {
 }
 
 /**
- * The Chinese-layer card inside the settings page's Tools tab: the page-owned
- * toggle in the header and the three-field draft with its own Save.
+ * The Chinese-layer card inside the Tools tab.
  * @param {{ form: object, t: (key: string) => string }} props
  */
-export function ChatZhSection({ form, t, suspended = false }) {
+export function ChatZhSection({ form, t, suspended = false, onDirtyChange, discardToken = 0 }) {
   const subscribe = useCallback(listener => form.subscribe(listener), [form])
   const read = useCallback(() => form.getSnapshot(), [form])
   const snapshot = useSyncExternalStore(subscribe, read, read)
   const live = useSyncExternalStore(subscribeChatZh, getChatZhLive, getChatZhLive)
+  const activity = useSyncExternalStore(subscribeChatZh, getChatZhActivity, getChatZhActivity)
   const stored = chatZhConfigOf(snapshot?.value ?? {})
   const storedKey = JSON.stringify(stored)
   const [draft, setDraft] = useState(stored)
-  const [dirty, setDirty] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState(undefined)
+  const changed = JSON.stringify(draft) !== storedKey
 
   useEffect(() => {
-    if (!dirty) setDraft(stored)
-  }, [storedKey, dirty])
+    if (!changed) setDraft(stored)
+    // storedKey is the serialized form snapshot; stored itself is fresh each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKey, changed])
   useEffect(() => {
-    // A success notice fades; a failure stays until the user changes something.
+    onDirtyChange?.(changed)
+    return () => onDirtyChange?.(false)
+  }, [changed, onDirtyChange])
+  useEffect(() => {
+    if (discardToken > 0) {
+      setDraft(stored)
+      setNotice(undefined)
+    }
+    // A token is an explicit command; stored changes are handled above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken])
+  useEffect(() => {
     if (notice === undefined || notice.kind !== 'status') return undefined
     const timer = setTimeout(() => setNotice(undefined), 2000)
     return () => clearTimeout(timer)
@@ -76,18 +82,24 @@ export function ChatZhSection({ form, t, suspended = false }) {
     })
   }
 
-  const disabled = suspended || busy || snapshot?.writable === false
+  const disabled = suspended || saving || snapshot?.writable === false
   const target = draft.target.trim() === '' ? 'zh-CN' : draft.target.trim()
   const targetValid = normalizeChatZhTarget(target) !== null
-  const update = (patch) => {
+  const targetChinese = /^(?:zh|cmn|yue)(?:[-_]|$)/i.test(target)
+  const dictionaryActive = live.translatorMode === 'dictionary' || snapshot.value?.translatorMode === 'dictionary'
+  const update = patch => {
     setDraft(current => ({ ...current, ...patch }))
-    setDirty(true)
+    setNotice(undefined)
+  }
+  const discard = () => {
+    setDraft(stored)
     setNotice(undefined)
   }
 
   const save = async () => {
-    if (busy || !targetValid) return
-    setBusy(true)
+    if (saving || !targetValid || !changed) return
+    setSaving(true)
+    setNotice(undefined)
     try {
       const accepted = await form.mutate([
         { op: 'set', path: ['chatZh'], value: draft.enabled },
@@ -98,7 +110,6 @@ export function ChatZhSection({ form, t, suspended = false }) {
         setNotice({ kind: 'error', text: `${t('chatZhSaveFailed')} — ${t('chatZhSaveHint')}` })
         return
       }
-      setDirty(false)
       setDraft({ enabled: draft.enabled, mode: draft.mode, target })
       setChatZhLive({
         ready: true,
@@ -111,13 +122,13 @@ export function ChatZhSection({ form, t, suspended = false }) {
     } catch {
       setNotice({ kind: 'error', text: `${t('chatZhSaveFailed')} — ${t('chatZhSaveHint')}` })
     } finally {
-      setBusy(false)
+      setSaving(false)
     }
   }
 
   return h(SettingsCard, {
     title: t('chatZh'),
-    hint: t('chatZhShort'),
+    hint: t('chatZhScopeHint'),
     titleId: 'dsh-mr-chatZh-card-title',
     hintId: 'dsh-mr-chatZh-card-hint',
     controlId: 'dsh-mr-chatZh',
@@ -153,8 +164,10 @@ export function ChatZhSection({ form, t, suspended = false }) {
     hint: t('chatZhTargetHint'),
     titleId: 'dsh-mr-chatZhTarget-title',
     hintId: 'dsh-mr-chatZhTarget-hint',
-    error: targetValid ? undefined : t('chatZhTargetInvalid'),
+    warning: targetValid && !targetChinese ? t('chatZhTargetMixed') : undefined,
+    error: !targetValid ? t('chatZhTargetInvalid') : undefined,
     errorId: 'dsh-mr-chatZhTarget-error',
+    warningId: 'dsh-mr-chatZhTarget-mixed',
     controlId: 'dsh-mr-chatZhTarget',
     control: h('input', {
       id: 'dsh-mr-chatZhTarget',
@@ -162,9 +175,9 @@ export function ChatZhSection({ form, t, suspended = false }) {
       type: 'text',
       value: draft.target,
       disabled,
-      'aria-invalid': targetValid ? undefined : true,
+      'aria-invalid': !targetValid || undefined,
       'aria-describedby': targetValid
-        ? 'dsh-mr-chatZhTarget-hint'
+        ? `dsh-mr-chatZhTarget-hint${targetChinese ? '' : ' dsh-mr-chatZhTarget-mixed'}`
         : 'dsh-mr-chatZhTarget-hint dsh-mr-chatZhTarget-error',
       onChange: event => update({ target: event.target.value }),
     }),
@@ -172,12 +185,24 @@ export function ChatZhSection({ form, t, suspended = false }) {
   h(Details, { summary: t('chatZhDictDetails') },
     h('p', { className: 'dsh-mr-details-text' }, t('chatZhHint')),
     h('p', { className: 'dsh-mr-details-text' }, t('chatZhDictHint'))),
-  !suspended && live.translator === false ? h(Notice, { kind: 'warn' }, t(snapshot.value?.translatorMode === 'dictionary' ? 'dictionaryOnly' : 'chatZhNoTranslator')) : null,
+  !suspended && live.translator === false ? h(Notice, { kind: 'warn' },
+    t(dictionaryActive ? 'chatZhDictionaryActive' : 'chatZhNoTranslator')) : null,
+  activity.failed > 0 || activity.skipped > 0 ? h('div', { className: 'dsh-mr-notice-row' },
+    h(Notice, { kind: activity.phase === 'paused' ? 'warn' : 'error' },
+      format(t('chatZhActivity'), {
+        failed: activity.failed,
+        skipped: activity.skipped,
+        error: t(`chatZhError.${activity.error ?? 'failed'}`),
+      })),
+    iconButton('refresh', t('chatZhRetry'), { disabled: suspended, onClick: () => resetChatZhActivity() })) : null,
   h('div', { className: 'dsh-mr-card-actions' },
-    h('span', { className: 'dsh-mr-footer-status' }, t('chatZhScope')),
-    iconButton('reset', t('reset'), { disabled, onClick: () => update({ enabled: true, mode: 'bilingual', target: 'zh-CN' }) }),
-    iconButton(busy ? 'busy' : 'save', t('chatZhSave'), {
-      disabled: disabled || !dirty || !targetValid, onClick: () => { void save() },
-    })),
+    h('span', { className: changed ? 'dsh-mr-footer-status dsh-mr-dirty' : 'dsh-mr-footer-status' },
+      changed ? t('chatZhUnsaved') : t('chatZhScope')),
+    h('span', { className: 'dsh-mr-card-buttons' },
+      iconButton('reset', t('chatZhDiscard'), { disabled: disabled || !changed, onClick: discard }),
+      iconButton(saving ? 'busy' : 'save', t('chatZhSave'), {
+        disabled: disabled || !changed || !targetValid,
+        onClick: () => { void save() },
+      }))),
   notice ? h(Notice, { kind: notice.kind === 'error' ? 'error' : 'status' }, notice.text) : null)
 }

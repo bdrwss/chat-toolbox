@@ -84,16 +84,24 @@ function RootSwitch({ useProjection, t, locked, dismiss, reportFailure, actions,
       title: t('mode.description'), onClick: toggle }, title, h('span', { 'aria-hidden': true })))
 }
 
-export function mountModelMenu(ctx) {
-  const label = 'conversation.input.model.label'
-  ctx.slots.inject(label, () => ctx.slots.register({ name: label,
-    inject: () => ({ resolveText: text => ctx.locale.resolveText(text) }),
-  }, ModelLabel))
-  // Reuse the official pane's session-bound save and confirmation callbacks.
-  const name = 'conversation.input.model.options'
-  ctx.inject(['remote.agentTeams'], scope => scope.slots.inject(name, () => scope.slots.register({
-    name, id: 'agent-team', priority: -1, locale: 'agent-team',
-    inject: sessionId => ({ actions: scope.slots.entriesOfSlot(teamPane)
-      .find(entry => entry.options.key === 'agent-team')?.inject?.(sessionId) }),
-  }, TeamSwitch)))
+export function mountModelMenu(ctx, { labelEnabled = true, teamEnabled = true } = {}) {
+  if (labelEnabled) {
+    const label = 'conversation.input.model.label'
+    ctx.slots.inject(label, () => ctx.slots.register({ name: label,
+      inject: () => ({ resolveText: text => ctx.locale.resolveText(text) }),
+    }, ModelLabel))
+  }
+  if (teamEnabled) {
+    // Reuse the official pane's session-bound save and confirmation callbacks.
+    // The agentTeams service is declared as a scope dependency, so it is already
+    // available here; never call ctx.inject() from inside an effect callback.
+    const name = 'conversation.input.model.options'
+    ctx.slots.inject(name, () => ctx.slots.register({
+      name, id: 'agent-team', priority: -1, locale: 'agent-team',
+      inject: sessionId => ({
+        actions: ctx.slots.entriesOfSlot(teamPane)
+          .find(entry => entry.options.key === 'agent-team')?.inject?.(sessionId),
+      }),
+    }, TeamSwitch))
+  }
 }

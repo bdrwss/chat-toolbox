@@ -55,6 +55,15 @@ test('every Remote input and result has a cached validator matching the ordered 
   }
 })
 
+test('the optional automatic advisor budget accepts only one to five whole calls', () => {
+  const { result } = remote.methods['chatToolbox/uiOptions']
+  assert.deepEqual(result.jsonSchema.properties.advisorMaxCalls, { type: 'integer', minimum: 1, maximum: 5 })
+  const schema = result.create()
+  const value = example(result.jsonSchema)
+  for (const advisorMaxCalls of [undefined, 1, 2, 5]) schema.parse({ ...value, advisorMaxCalls })
+  for (const advisorMaxCalls of [0, 1.5, 6, '2']) assert.throws(() => schema.parse({ ...value, advisorMaxCalls }))
+})
+
 test('strict requests reject extra keys even for the four legacy open JSON projections', () => {
   const open = new Set(['scanSlash', 'translateSlash', 'translateChat', 'saveSlashOverrides'])
   for (const method of remote.descriptors) {

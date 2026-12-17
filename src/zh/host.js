@@ -5,7 +5,8 @@ import { failure } from '../shared/remote-error.js'
 import { readJson, writeJson } from '../shared/json-store.js'
 import { readLive as readConfigValue } from '../config/retention-settings.js'
 import { normalizeChatZhTarget } from './chat/target.js'
-import { featureFlags } from '../config/domains.js'
+import { protectChatText } from './chat/classify.js'
+import { advisorMaxCalls, featureFlags } from '../config/domains.js'
 
 /** One translation batch stays small so a burst never becomes a long request. */
 const CHAT_ZH_MAX_BATCH = 20
@@ -18,9 +19,10 @@ const CHAT_ZH_MAX_CHARS = 1200
 const CHAT_ZH_PROBE_PREFIX = '\u0001probe:'
 /** Map one translator failure onto the per-item codes the client can act on. */
 export function translationFailureCode(error) {
-  const code = typeof error?.code === 'string' ? error.code : ''
+  const code = typeof error?.code === 'string' ? error.code.toUpperCase().replaceAll('-', '_') : ''
   const message = typeof error?.message === 'string' ? error.message : ''
   if (/TIMEOUT/i.test(code) || /timeout|timed out/i.test(message)) return 'timeout'
+  if (/SESSION_REQUIRED|SESSION_INACTIVE|FORBIDDEN|BAD_REQUEST/i.test(code)) return 'session'
   if (/UNAVAILABLE|INACTIVE/i.test(code)
     || /unavailable|not configured|not available|fetch failed|ENOTFOUND|ECONN/i.test(message)) return 'unavailable'
   return 'failed'
@@ -108,8 +110,12 @@ export const withTranslation = Base => class TranslationHost extends Base {
       chatZh: readToggle(this.config?.zhEnabled) && readToggle(this.config?.chatZh),
       chatZhMode: this.readConfigString(this.config?.chatZhMode, 'bilingual', ['bilingual', 'zh']),
       chatZhTarget: configuredChatZhTarget(this.config),
-      chatZhTranslator: hasTranslator(this.translator()),
+      chatZhTranslator: flags.zhEnabled ? hasTranslator(this.translator()) : false,
+      translatorMode: readConfigValue(this.config?.translatorMode) === 'dictionary' ? 'dictionary' : 'host',
       chatZhDict: flags.zhEnabled ? this.readChatZhDict() : {},
+      advisorMaxCalls: advisorMaxCalls(this.config),
+      advisorModel: this.readConfigString(this.config?.advisorModel, '', undefined),
+      reviewModel: this.readConfigString(this.config?.reviewModel, '', undefined),
     }
   }
 
@@ -131,20 +137,47 @@ export const withTranslation = Base => class TranslationHost extends Base {
     if (!readToggle(this.config?.zhEnabled)) throw failure('disabled', 'Chinese tools are turned off')
     const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : undefined
     const rows = []
+    const seen = new Set()
+    const push = (source, name, description) => {
+      if (typeof name !== 'string' || name === '') return
+      const key = `${source}:${name}`
+      if (seen.has(key)) return
+      seen.add(key)
+      rows.push({ source, name, description: typeof description === 'string' ? description : '' })
+    }
+    // A catalog we cannot read makes the scan incomplete. Reporting it beats the
+    // old behaviour: skipping commands and claiming "0 untranslated".
+    let incomplete = false
     try {
+      // Commands are the data behind the menu's command rows. Resolve the exact
+      // receiving agent when the session has one (the menu calls commands.list
+      // with that same agent, so scoped shadows agree). When no live agent is
+      // registered — a cold, archived or just-opened session — fall back to the
+      // global command view instead of dropping every command. commands.list(
+      // undefined) returns the global layer, which is where plugin commands such
+      // as /timeline live; the previous agent-only guard silently omitted them.
       const agent = sessionId === undefined ? undefined : this.ctx.agents?.get?.(sessionId)
       const commands = this.ctx.get('commands')
-      if (agent !== undefined && typeof commands?.list === 'function') {
-        for (const descriptor of commands.list(agent)) {
-          rows.push({ source: 'command', name: descriptor.name, description: descriptor.description ?? '' })
+      if (typeof commands?.list === 'function') {
+        try {
+          signal?.throwIfAborted()
+          for (const descriptor of commands.list(agent)) {
+            push('command', descriptor?.name, descriptor?.description)
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error
+          incomplete = true
         }
+      } else {
+        incomplete = true
       }
+      // Skills come from the same Session-addressed catalog the menu reads.
       for (const summary of await this.scanSkills(sessionId, signal)) {
-        rows.push({ source: 'skill', name: summary.name, description: summary.description ?? '' })
+        push('skill', summary?.name, summary?.description)
       }
       // Carry the persisted dictionary so the client can reconcile translations over
       // the same proven RPC, independent of the uiOptions poll and of the GUI origin.
-      return { rows, overrides: this.readSlashZhOverrides() }
+      return { rows, overrides: this.readSlashZhOverrides(), incomplete }
     } catch (error) {
       if (error instanceof RemoteError) throw error
       throw failure('scan-failed', error instanceof Error ? error.message : 'Failed to scan the slash catalog')
@@ -231,6 +264,17 @@ export const withTranslation = Base => class TranslationHost extends Base {
    * metadata only (timestamps, event names, counts, target language), never a
    * fragment's text or a probe's payload.
    */
+  activeChatTranslationSession(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+      throw failure('bad-request', 'An active sessionId is required for durable translation')
+    }
+    const id = sessionId.trim()
+    this.assertSessionAccess?.(id)
+    const agent = this.ctx.agents?.get?.(id)
+    if (!agent) throw failure('session-inactive', 'The conversation for translation is not active')
+    return id
+  }
+
   async translateChat(request, signal) {
     signal?.throwIfAborted()
     const entries = Array.isArray(request?.texts) ? request.texts : []
@@ -255,6 +299,10 @@ export const withTranslation = Base => class TranslationHost extends Base {
       throw failure('translator-unavailable', 'The translator service is not available; enable the translation plugin to use conversation Chinese.')
     }
     const target = normalizeChatZhTarget(request?.target) ?? configuredChatZhTarget(this.config)
+    const requestedSession = typeof request?.sessionId === 'string' && request.sessionId.trim() !== ''
+      ? request.sessionId.trim()
+      : undefined
+    let sessionId
     const texts = []
     for (const value of raw) {
       if (typeof value !== 'string') continue
@@ -268,11 +316,28 @@ export const withTranslation = Base => class TranslationHost extends Base {
     const translations = []
     for (const text of texts) {
       signal?.throwIfAborted()
+      const protectedText = protectChatText(text)
       try {
-        const spec = translator.resolve({ text, targetLanguage: target })
-        const translated = await translator.translate(spec, signal)
-        const zh = typeof translated === 'string' ? translated.trim() : ''
-        if (zh === '') translations.push({ text, zh: null, error: 'failed' })
+        let translated
+        try {
+          const spec = translator.resolve({
+            text: protectedText.text,
+            targetLanguage: target,
+            ...(sessionId === undefined ? {} : { sessionId }),
+          })
+          translated = await translator.translate(spec, signal)
+        } catch (error) {
+          if (signal?.aborted) throw error
+          const code = typeof error?.code === 'string' ? error.code : ''
+          // Paid official routes require a durable active Session. Anonymous
+          // routes stay stateless unless they explicitly ask for one.
+          if (code !== 'TRANSLATION_SESSION_REQUIRED' || requestedSession === undefined || sessionId !== undefined) throw error
+          sessionId = this.activeChatTranslationSession(requestedSession)
+          const spec = translator.resolve({ text: protectedText.text, targetLanguage: target, sessionId })
+          translated = await translator.translate(spec, signal)
+        }
+        const zh = protectedText.restore(typeof translated === 'string' ? translated : '')
+        if (zh === null || zh === '') translations.push({ text, zh: null, error: 'failed' })
         else translations.push({ text, zh })
       } catch (error) {
         if (signal?.aborted) throw error

@@ -26,9 +26,9 @@ export const INTEGER_KEYS = Object.freeze(['maxMessages', 'maxRedo', 'maxAgeDays
 export const BOOLEAN_KEYS = Object.freeze(['pruneOnLimit', 'pruneOnStartup', 'persist'])
 
 /** Unwrap a live (volatile) config handle; plain values pass through. */
-export function readLive(value) {
+export function readLive(value, onError = undefined) {
   if (value !== null && typeof value === 'object' && !Array.isArray(value) && typeof value.get === 'function') {
-    try { return value.get() } catch { return undefined }
+    try { return value.get() } catch { return onError }
   }
   return value
 }

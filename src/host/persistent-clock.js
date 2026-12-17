@@ -18,7 +18,7 @@ function assertArgs(args, count) {
 
 // Inclusion is queried at ToolStep.capture, before agent/pre-step. Return the same
 // definitions on lookup and enumeration so Harness can pin them for this step.
-export function mountClock(ctx, now) {
+export function mountClock(ctx, now, isEnabled = () => true) {
   const sleepers = new Map()
   const wake = (agent, reason) => sleepers.get(agent)?.(reason)
   ctx.on('agent/inbox/inserted', ({ agent }) => wake(agent, 'input'))
@@ -63,7 +63,7 @@ export function mountClock(ctx, now) {
     isConcurrencySafe: () => true,
     async execute(args, { agent, signal }) {
       signal.throwIfAborted()
-      if (!persistentRoot(agent)) throw new Error('Persistent clock unavailable')
+      if (!isEnabled() || !persistentRoot(agent)) throw new Error('Persistent clock unavailable')
       assertArgs(args, 0)
       return { current_time: formatUtc(now()) }
     },
@@ -81,7 +81,7 @@ export function mountClock(ctx, now) {
       if (!Number.isInteger(duration) || duration < 1 || duration > maxSleepMs) {
         throw new RangeError(`duration_ms must be between 1 and ${maxSleepMs}`)
       }
-      if (!persistentRoot(agent)) throw new Error('Persistent clock unavailable')
+      if (!isEnabled() || !persistentRoot(agent)) throw new Error('Persistent clock unavailable')
       const start = performance.now()
       const reason = await wait(agent, duration, signal)
       signal.throwIfAborted()
@@ -92,7 +92,7 @@ export function mountClock(ctx, now) {
   }]
   // As with Harness's AgentToolRegistry, the unscoped catalog can list names
   // for policy validation. Execution always requires the exact scoped agent.
-  const visible = scope => scope === undefined || persistentRoot(scope)
+  const visible = scope => isEnabled() && (scope === undefined || persistentRoot(scope))
   ctx.tools.include({
     get: (name, scope) => visible(scope) ? entries.find(tool => tool.name === name) : undefined,
     getAll: scope => visible(scope) ? entries : [],

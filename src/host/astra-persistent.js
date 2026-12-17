@@ -30,12 +30,15 @@ function renderBudget(window, names) {
 
 /** One request snapshot drives instructions, reminder and replay. The Goal
  * driver alone owns scheduling, round limits and permission to continue. */
-export async function mountAstraPersistent(ctx, { now = Date.now } = {}) {
+export async function mountAstraPersistent(ctx, { now = Date.now, isEnabled = () => true } = {}) {
   const handle = await ctx.sessionProjections.register(persistentProjection)
   ctx.fiber.assertActive()
-  mountClock(ctx, now)
+  mountClock(ctx, now, isEnabled)
   const samples = new WeakMap()
   function read({ agent, modelSelection, toolStep }) {
+    // A disabled Persistent feature contributes no instructions, clock tools or
+    // time reminders, so an overlapping Harness/official feature is unobstructed.
+    if (!isEnabled()) return
     if (!modelSelection || !persistentRoot(agent, modelSelection)) return
     // AgentLoop captures a fresh selection for each proposed step, and passes
     // it unmodified from assembly to pre-step. A retry uses that same assembly.
@@ -71,7 +74,7 @@ export async function mountAstraPersistent(ctx, { now = Date.now } = {}) {
 
   ctx.on('agent/pre-step', async ({ agent, modelSelection, turn, step, messages, signal }, next) => {
     const decision = await next()
-    if (signal.aborted || decision.kind !== 'enter' || !persistentRoot(agent, modelSelection)) return decision
+    if (signal.aborted || !isEnabled() || decision.kind !== 'enter' || !persistentRoot(agent, modelSelection)) return decision
     // Never resurrect a withdrawn prompt or a rejected continuation. An empty
     // step after a tool result, on the other hand, is a real inference.
     if (!decision.messages.length && (step === 1 || messages.length)) return decision

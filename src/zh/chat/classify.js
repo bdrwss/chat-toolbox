@@ -18,11 +18,15 @@ const FLAG_LIKE = /^(?:--?[A-Za-z]|-[A-Za-z]\b)/
 const FILE_LIKE = /^[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+$/
 const BARE_TOKEN = /^[A-Za-z0-9_$@#.:\\/-]+$/
 /**
- * Characters that mark a value as data rather than prose: quoted arguments,
- * shell pipes and redirects, braces and brackets of code, variables. English
- * sentences and error messages (which quote with a single apostrophe) keep none.
+ * Structural code/data markers. Quotes, angle brackets and dollar signs are
+ * deliberately absent: real errors routinely contain `"module"`, `<retry>` or
+ * `$PATH` inside an otherwise translatable sentence. The Host protects those
+ * fragments before translation; here, obvious expressions and shell syntax
+ * still stay out of the translator.
  */
-const CODE_LIKE = /[`"{}[\]<>|$=]/
+const CODE_LIKE = /[`{}[\]|=]/
+const SHELL_OPERATOR = /(?:&&|\|\||(?:^|\s)\d?>>?|\$\([^)]*\)|\$\{[^}]+\})/
+const PROGRAM_ERROR = /^(?:error|exception|failure|fatal|warning)\b|^\w*(?:Error|Exception|Failure)\b|\b(?:cannot|could not|unable to|not found|timed out|access denied|permission denied|invalid (?:module|json|response|request|input|argument|configuration)|unexpected token|module not found|command failed|operation failed|request failed)\b/i
 /** A glob or a wildcard path segment. */
 const GLOB_LIKE = /\*/
 /** An option flag anywhere in the value (`pytest -q`, `--verbose`). */
@@ -36,12 +40,70 @@ const CODE_REFERENCE = /^[\w.$-]+:\s*[A-Z][A-Z0-9_]*$/
  * not also start an English sentence are listed, so prose is never mistaken for
  * a command.
  */
-const COMMAND_LIKE = /^(?:npm|npx|pnpm|yarn|bun|node|deno|python[23]?|pip[23]?|uv|git|gh|ls|ll|cd|cat|grep|rg|rm|rmdir|mv|cp|mkdir|touch|echo|export|curl|wget|tar|docker|sudo|chmod|chown|cmake|cargo|rustc|tsc|pytest|jest|vitest|esbuild|vite|pwsh|powershell|bash|sh|zsh|brew|apt|apt-get|choco|winget|scoop|sed|awk|xargs)\s/
+const COMMAND_LIKE = /^(?:npm|npx|pnpm|yarn|bun|node|deno|python[23]?|pip[23]?|uv|git|gh|ls|ll|cd|cat|grep|rg|rm|rmdir|mv|cp|mkdir|touch|echo|export|curl|wget|tar|docker|sudo|chmod|chown|cmake|cargo|rustc|tsc|pytest|jest|vitest|esbuild|vite|pwsh|powershell|bash|sh|zsh|brew|apt|apt-get|choco|winget|scoop|sed|awk|xargs)(?=\s)/
 /** `a · b · c` rows (tool summaries) are resolved segment by segment. */
 const SEGMENT_SEPARATOR = /\s+·\s+/
 
 /** Longest single fragment sent to the translator (the Host enforces the same cap). */
 export const CHAT_ZH_MAX_TEXT = 1200
+
+/**
+ * Protect machine-shaped parts of an otherwise human-readable error message.
+ * The Host replaces these with opaque placeholders before translation and only
+ * restores them after verifying that every placeholder survived. Quoted prose
+ * is intentionally not hidden: quotes alone do not make an error non-human.
+ */
+const PROTECTED_PATTERNS = [
+  /https?:\/\/[^\s]+/gi,
+  /(?:[A-Za-z]:[\\/]|\\\\|\.{1,2}[\\/]|~[\\/]|\/)[^\s,;:]+/g,
+  /\b[A-Za-z0-9_$@.-]+\.(?:[A-Za-z0-9]+)\b/g,
+  /--?[A-Za-z][\w-]*(?:=[^\s]+)?/g,
+  /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/g,
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g,
+  /`[^`\n]+`/g,
+  /"[A-Za-z0-9_./\\@-]+"|'[A-Za-z0-9_./\\@-]+'/g,
+  /<[A-Za-z][\w:-]{0,40}>/g,
+]
+
+/**
+ * @param {string} text
+ * @returns {{ text: string, restore: (translated: string) => string | null }}
+ */
+export function protectChatText(text) {
+  const source = typeof text === 'string' ? text : ''
+  const values = []
+  let protectedText = source
+  for (const pattern of PROTECTED_PATTERNS) {
+    protectedText = protectedText.replace(pattern, match => {
+      const index = values.indexOf(match)
+      if (index >= 0) return `ZX${index}XZ`
+      const next = values.length
+      values.push(match)
+      return `ZX${next}XZ`
+    })
+  }
+  return {
+    text: protectedText,
+    restore(translated) {
+      if (typeof translated !== 'string') return null
+      const output = translated.trim()
+      for (let index = 0; index < values.length; index += 1) {
+        const marker = `ZX${index}XZ`
+        if (output.split(marker).length !== 2) return null
+      }
+      let valid = true
+      const restored = output.replace(/ZX(\d+)XZ/g, (match, rawIndex) => {
+        const index = Number(rawIndex)
+        if (!Number.isInteger(index) || values[index] === undefined) {
+          valid = false
+          return match
+        }
+        return values[index]
+      })
+      return valid ? restored : null
+    },
+  }
+}
 
 /**
  * Why a fragment must not be translated, or null when it may be.
@@ -65,11 +127,12 @@ export function skipReason(text) {
   if (FILE_LIKE.test(value)) return 'file'
   // Data, not prose: a command with quoted arguments, a JSON body, a glob, an
   // error code. Machine translation would only corrupt these.
-  if (CODE_LIKE.test(value)) return 'code'
+  if (CODE_LIKE.test(value)) return PROGRAM_ERROR.test(value) ? null : 'code'
+  if (SHELL_OPERATOR.test(value)) return 'command'
   if (GLOB_LIKE.test(value)) return 'glob'
   if (UPPER_IDENTIFIER.test(value) || CODE_REFERENCE.test(value)) return 'identifier'
-  if (FLAG_TOKEN.test(value)) return 'flag'
   if (COMMAND_LIKE.test(value)) return 'command'
+  if (FLAG_TOKEN.test(value)) return 'flag'
   return null
 }
 

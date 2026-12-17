@@ -1,8 +1,10 @@
-import React, { useSyncExternalStore } from 'react'
+import React, { useEffect, useSyncExternalStore } from 'react'
 import { IconButtonWithTooltip } from '../shared/tooltip.js'
 import {
   getChatZhLive,
+  isCurrentChatZhWrite,
   nextChatZhState,
+  nextChatZhWriteToken,
   setChatZhLive,
   subscribeChatZh,
   writeChatZhConfig,
@@ -35,30 +37,48 @@ function ZhGlyph({ mode }) {
 export function ChatZhToggleButton({ t, shortcut, disabled = false }) {
   const state = useSyncExternalStore(subscribeChatZh, getChatZhLive, getChatZhLive)
   const mode = state.enabled === false ? 'original' : state.mode
+  const dictionaryOnly = state.translator === false && state.translatorMode === 'dictionary'
+  useEffect(() => {
+    if (!['saved', 'session'].includes(state.write?.phase)) return undefined
+    const token = state.write.token
+    const timer = setTimeout(() => {
+      if (isCurrentChatZhWrite(token)) setChatZhLive({ write: { token, phase: 'idle' } })
+    }, 2500)
+    return () => clearTimeout(timer)
+  }, [state.write?.phase, state.write?.token])
   const label = [
     t(mode === 'original' ? 'chatZh.toggleOff' : mode === 'zh' ? 'chatZh.toggleZh' : 'chatZh.toggleBilingual'),
     typeof shortcut === 'string' && shortcut.trim(),
-    state.translator === false && t('chatZh.dictionaryMode'),
+    dictionaryOnly ? t('chatZh.dictionaryMode') : state.translator === false && t('chatZh.translatorUnavailable'),
+    state.write?.phase === 'saving' && t('chatZh.toggleSaving'),
+    state.write?.phase === 'error' && t('chatZh.toggleSaveFailed'),
+    state.write?.phase === 'session' && t('chatZh.toggleSessionOnly'),
   ].filter(Boolean).join(' · ')
   return React.createElement(IconButtonWithTooltip, {
     className: 'dsh-mr-header-btn',
     disabled,
     label,
     side: 'bottom',
+    busy: state.write?.phase === 'saving',
     onClick: () => {
       const next = nextChatZhState(state)
+      const previous = { enabled: state.enabled, mode: state.mode }
+      const token = nextChatZhWriteToken()
       setChatZhLive({
         enabled: next.enabled,
         mode: next.mode,
         target: state.target,
         dict: state.dict,
+        write: { token, phase: 'saving' },
       })
-      // When the config form refuses the write, fall back to what is really
-      // saved: the new choice would only last until the next poll, which is
-      // harder to notice than a button that returns at once.
+      // Only the newest click owns rollback. An older failed write must not
+      // overwrite a newer successful choice or a Host reconciliation.
       void writeChatZhConfig({ chatZh: next.enabled, chatZhMode: next.mode }).then((persisted) => {
+        if (!isCurrentChatZhWrite(token)) return
         if (persisted === false) {
-          setChatZhLive({ enabled: state.enabled, mode: state.mode, target: state.target, dict: state.dict })
+          setChatZhLive({ enabled: previous.enabled, mode: previous.mode, write: { token, phase: 'error' } })
+        } else {
+          setChatZhLive({ write: { token, phase: persisted === null ? 'session' : 'saved' } })
         }
       })
     },

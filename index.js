@@ -21,6 +21,9 @@ import { join } from 'node:path'
 import { readReviewTools } from './src/host/review-tools.js'
 import { mountAstraEfforts } from './src/host/astra-efforts.js'
 import { mountAstraPersistent } from './src/host/astra-persistent.js'
+import { createAdvisorRuntime } from './src/host/advisor-loop.js'
+import { runCodeReview } from './src/host/code-review.js'
+import { collectEnhancedText } from './src/enhancer/host/stream.js'
 export { ConfigSchema }
 export { loadRecalledAttachments } from './src/host/recall.js'
 export { translationFailureCode } from './src/zh/host.js'
@@ -44,9 +47,10 @@ const BASELINE_MAX_MESSAGES = 40
 /** How many of the newest baselines keep their memory-only content pre-images. */
 const BASELINE_CONTENT_MAX_MESSAGES = 6
 /** Translate store errors at one RPC boundary. Keep cancellation and coded errors intact. */
-async function callStore(host, scope, signal, run) {
+async function callStore(host, scope, signal, run, domain) {
   signal?.throwIfAborted()
   if (!enabled(host.config, 'hubEnabled')) throw failure('disabled', 'This feature is turned off')
+  if (domain && !enabled(host.config, domain)) throw failure('disabled', 'This feature is turned off')
   try {
     return await run()
   } catch (error) {
@@ -107,6 +111,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     this.baselineRedoBySession = new Map()
     // Raw or Loader-resolved config; invalid fields fall back to defaults field by field.
     this.config = liveConfig(config ?? {})
+    this.advisor = createAdvisorRuntime(this, collectEnhancedText)
     // The enhancement half registers `promptEnhancer` in this same fiber, so the
     // Typert Gateway resolves it exactly like this service and one unload disposes
     // both. It reads the same live config object, keeping volatile fields live.
@@ -199,8 +204,16 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
 
     // The enhancement half owns its own abort/drain effect; it runs in this fiber.
     this.enhancer?.init()
-    mountAstraEfforts(this.ctx)
-    this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => mountAstraPersistent(ctx))
+    this.ctx.effect(() => this.advisor.dispose, 'chat-toolbox: advisor lifetime')
+    this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => this.advisor.mount(ctx))
+    // Astra features stay mounted in stable child fibers. Their switches are
+    // consulted on every relevant call so a toggle takes effect without a plugin
+    // reload (volatile config references update in place).
+    const astraEffortsOn = () => enabled(this.config, 'astraEffortsEnabled')
+    const astraPersistentOn = () => enabled(this.config, 'astraPersistentEnabled')
+    mountAstraEfforts(this.ctx, astraEffortsOn)
+    this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx =>
+      mountAstraPersistent(ctx, { isEnabled: astraPersistentOn }))
 
     // Register the stored experts as presets. Mounting a preset tree is slow, so
     // this starts in the background and withdraws every registration on unload.
@@ -250,7 +263,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
   }
 
   syncExpertPresets() {
-    if (this.expertLifecycle && enabled(this.config, 'hubEnabled')) {
+    if (this.expertLifecycle && enabled(this.config, 'hubEnabled') && enabled(this.config, 'expertsEnabled')) {
       this.stopExperts ??= this.experts.start()
     } else {
       this.stopExperts?.()
@@ -315,46 +328,68 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     signal?.throwIfAborted()
     this.syncExpertPresets()
     const hub = enabled(this.config, 'hubEnabled')
+    const experts = hub && enabled(this.config, 'expertsEnabled')
+    const skills = hub && enabled(this.config, 'skillsEnabled')
     return readHubStatus({
-      presets: hub ? this.ctx.get('agentPresets') : undefined,
-      skills: hub ? this.ctx.get('skills') : undefined,
-      sessionCatalog: hub ? this.ctx.get('sessionSkillCatalog') : undefined,
+      presets: experts ? this.ctx.get('agentPresets') : undefined,
+      skills: skills ? this.ctx.get('skills') : undefined,
+      sessionCatalog: skills ? this.ctx.get('sessionSkillCatalog') : undefined,
     }, signal)
   }
 
   expertsOverview(signal) {
-    return callStore(this, 'expert', signal, () => this.experts.overview())
+    return callStore(this, 'expert', signal, () => this.experts.overview(), 'expertsEnabled')
   }
 
   expertsRead(request, signal) {
-    return callStore(this, 'expert', signal, () => this.experts.read(request?.id, request?.kind))
+    return callStore(this, 'expert', signal, () => this.experts.read(request?.id, request?.kind), 'expertsEnabled')
   }
 
   expertsSave(request, signal) {
-    return callStore(this, 'expert', signal, () => this.experts.save(request))
+    return callStore(this, 'expert', signal, () => this.experts.save(request), 'expertsEnabled')
   }
 
   expertsRemove(request, signal) {
-    return callStore(this, 'expert', signal, () => this.experts.remove(request?.id))
+    return callStore(this, 'expert', signal, () => this.experts.remove(request?.id), 'expertsEnabled')
   }
 
   skillsOverview(request, signal) {
-    return callStore(this, 'skill', signal, () => this.skillHub.overview(skillScope(request), signal))
+    return callStore(this, 'skill', signal, () => this.skillHub.overview(skillScope(request), signal), 'skillsEnabled')
   }
 
   skillsRead(request, signal) {
-    return callStore(this, 'skill', signal, () => this.skillHub.read({ name: request?.name, project: request?.project, ...skillScope(request) }, signal))
+    return callStore(this, 'skill', signal, () => this.skillHub.read({ name: request?.name, project: request?.project, ...skillScope(request) }, signal), 'skillsEnabled')
   }
 
   skillsSave(request, signal) {
-    return callStore(this, 'skill', signal, () => this.skillHub.save(request?.skill))
+    return callStore(this, 'skill', signal, () => this.skillHub.save(request?.skill), 'skillsEnabled')
   }
 
   skillsRemove(request, signal) {
-    return callStore(this, 'skill', signal, () => this.skillHub.remove(request))
+    return callStore(this, 'skill', signal, () => this.skillHub.remove(request), 'skillsEnabled')
   }
 
-  reviewTools(signal) {
+  async reviewTools(signal) {
+    signal?.throwIfAborted()
+    if (!enabled(this.config, 'reviewDiagnosticsEnabled')) throw failure('disabled', 'This feature is turned off')
     return readReviewTools(signal)
+  }
+
+  /** A manual review shares the same session guard and lifetime as automatic calls. */
+  advisorReview(request, signal) {
+    return this.advisor.manual(request, signal)
+  }
+
+  /** Read-only local git-diff review through the same one-shot model pipeline. */
+  codeReview(request, signal) {
+    const work = runCodeReview(this, request, signal, chunks => collectEnhancedText(chunks, {
+      maxOutputBytes: 49152,
+      signal,
+      originalPrompt: '',
+    }))
+    this.enhancer?.pending?.add(work)
+    const remove = () => this.enhancer?.pending?.delete(work)
+    void work.then(remove, remove)
+    return work
   }
 }

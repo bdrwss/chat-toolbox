@@ -1,17 +1,21 @@
 /** Tool switches save immediately. Data and cleanup keep separate drafts. */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, readLive, RETENTION_DEFAULTS, RETENTION_LIMITS,
+  BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS, RETENTION_LIMITS,
 } from './config/retention-settings.js'
-import { SWITCHES } from './config/domains.js'
+import { advisorMaxCalls, enabled, SWITCHES } from './config/domains.js'
+import { advisorPolicy } from './config/advisor.js'
 import { collectDiagnostics, isDsBotActive } from './shared/dom-probes.js'
 import { findOpenSection } from './enhancer/settings-navigation.js'
 import {
-  ChevronIcon, Details, iconButton, Notice, Segmented, SETTINGS_STYLES, SettingsCard, SettingsRow, Switch, ToggleCell,
+  ChevronIcon, collectModelRoutes, Details, iconButton, ModelRouteSelect, Notice, Segmented, SETTINGS_STYLES,
+  SettingsCard, SettingsRow, Switch, ToggleCell,
 } from './shared/settings-ui.js'
+import { Modal } from './shared/dialog.js'
 import {
   SlashDictionarySection,
   makeSlashTools,
+  pickScanSessionId,
 } from './zh/slash/settings.js'
 import { ChatZhSection } from './zh/chat/settings.js'
 
@@ -34,6 +38,47 @@ function useConfig(form) {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
+/**
+ * Routes offered by the composer's model selector for the current main session.
+ * Reads the same directory snapshot the model menu uses, and re-reads when
+ * the active session or the directory contents change. Returns an empty list
+ * when the directory is unavailable, so settings still open and work.
+ */
+export function useModelRoutes(modelDirectories, sessions, uiWorkspace) {
+  const selection = uiWorkspace?.selection
+  const readSessionId = useCallback(
+    () => pickScanSessionId(sessions, selection) ?? undefined, [sessions, selection])
+  const [sessionId, setSessionId] = useState(readSessionId)
+  // Follow the session the composer actually shows. Both the session list and
+  // the workspace selection can change without a React prop change.
+  useEffect(() => {
+    let active = true
+    const update = () => { if (active) setSessionId(readSessionId()) }
+    update()
+    const unsubscribers = []
+    const list = sessions?.list
+    if (typeof list?.subscribe === 'function') unsubscribers.push(list.subscribe(update))
+    if (typeof selection?.subscribe === 'function') unsubscribers.push(selection.subscribe(update))
+    return () => { active = false; for (const stop of unsubscribers) { try { stop?.() } catch {} } }
+  }, [sessions, selection, readSessionId])
+  // Rebind to the current session's directory whenever the session changes,
+  // so catalog loads in the newly selected session are not missed.
+  const read = useCallback(() => {
+    const directory = sessionId === undefined ? undefined : modelDirectories?.directoryFor?.(sessionId)
+    return collectModelRoutes(directory)
+  }, [modelDirectories, sessionId])
+  const [routes, setRoutes] = useState(read)
+  useEffect(() => {
+    let active = true
+    const update = () => { if (active) setRoutes(read()) }
+    update()
+    const directory = sessionId === undefined ? undefined : modelDirectories?.directoryFor?.(sessionId)
+    if (typeof directory?.store?.subscribe === 'function') return directory.store.subscribe(update)
+    return undefined
+  }, [read, sessionId, modelDirectories])
+  return routes
+}
+
 function toDraft(settings) {
   const draft = {}
   for (const key of INTEGER_KEYS) draft[key] = String(settings[key])
@@ -41,11 +86,9 @@ function toDraft(settings) {
   return draft
 }
 
-/** Read the live tool toggles from raw config; invalid values fall back to on. */
+/** Use the same opt-in defaults as the Host, including on a new profile. */
 function toolState(rawConfig) {
-  const state = {}
-  for (const key of TOOL_KEYS) state[key] = readLive(rawConfig?.[key]) !== false
-  return state
+  return Object.fromEntries(TOOL_KEYS.map(key => [key, enabled(rawConfig, key)]))
 }
 
 /** Validate a draft. Returns `{ ok, value, errors }` with per-field error keys. */
@@ -100,8 +143,9 @@ const TABS = Object.freeze([
 const tabElementId = id => `dsh-mr-tab-${id}`
 const panelElementId = id => `dsh-mr-panel-${id}`
 
-export function RetentionSettingsPage({ form, t, slashTools }) {
+export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, sessions, uiWorkspace }) {
   const snapshot = useConfig(form)
+  const modelRoutes = useModelRoutes(modelDirectories, sessions, uiWorkspace)
   const { settings: stored, issues } = normalizeRetention(snapshot.value ?? {})
   const tools = toolState(snapshot.value)
   const [edits, setEdits] = useState({})
@@ -112,6 +156,10 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   const [notice, setNotice] = useState(undefined)
   const [error, setError] = useState(undefined)
   const [activeTab, setActiveTab] = useState(0)
+  const [showAll, setShowAll] = useState(false)
+  const [chatZhDirty, setChatZhDirty] = useState(false)
+  const [pendingTab, setPendingTab] = useState(null)
+  const [chatZhDiscardToken, setChatZhDiscardToken] = useState(0)
   const tabRefs = useRef([])
   const panelsRef = useRef(null)
 
@@ -198,10 +246,12 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   }
 
   const toolRow = key => {
-    const blocked = key === 'sidebarActivityBar' && dsBot
-    const id = 'dsh-mr-' + key
+    const sidebarBlocked = key === 'sidebarActivityBar' && dsBot
+    const blocked = sidebarBlocked || (key.startsWith('advisor') && key !== 'advisorEnabled' && !tools.advisorEnabled)
+      || (key === 'advisorManualFeedbackEnabled' && !tools.advisorManualEnabled)
+    const id = 'dsh-mr-all-' + key
     return h(SettingsRow, {
-      key, title: t(key), hint: t(blocked ? 'sidebar.dsBotDisabled' : key + 'Hint'),
+      key, title: t(key), hint: t(sidebarBlocked ? 'sidebar.dsBotDisabled' : key + 'Hint'),
       titleId: id + '-title', hintId: id + '-hint', controlId: id,
       control: h(Switch, {
         inputId: id, checked: tools[key], disabled: disabled || blocked,
@@ -241,10 +291,26 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
   })
 
   const activateTab = index => {
+    if (index !== activeTab && activeTab === 0 && chatZhDirty) {
+      setPendingTab(index)
+      return
+    }
     setNotice(undefined)
     setError(undefined)
     setActiveTab(index)
     if (panelsRef.current) panelsRef.current.scrollTop = 0
+  }
+  const confirmLeaveChatZh = discard => {
+    const next = pendingTab
+    setPendingTab(null)
+    if (discard) {
+      setChatZhDirty(false)
+      setChatZhDiscardToken(token => token + 1)
+    }
+    if (next !== null) {
+      setActiveTab(next)
+      if (panelsRef.current) panelsRef.current.scrollTop = 0
+    }
   }
 
   const onTabKeyDown = (event, index) => {
@@ -269,6 +335,20 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
     'aria-labelledby': tabElementId(id),
     hidden: activeTab !== index,
   }, children)
+
+  // “Switch settings” dialog. It is the single home for every feature switch and
+  // reads the same form snapshot, so toggles write through immediately and stay
+  // in sync with the rest of the page without extra state.
+  const allSwitchesDialog = showAll ? h(Modal, {
+    title: t('allSwitches'),
+    titleId: 'dsh-mr-all-switches-title',
+    closeLabel: t('close'),
+    onClose: () => setShowAll(false),
+  },
+  h('style', null, SETTINGS_STYLES),
+  h('p', { className: 'dsh-mr-page-sub' }, format(t('allSwitchesHint'), { count: SWITCHES.length })),
+  h(SettingsCard, { title: t('sectionTools'), titleId: 'dsh-mr-all-features-title' },
+    SWITCHES.map(toolRow))) : null
 
   return h('div', { className: 'dsh-mr-settings-page' },
     h('style', null, SETTINGS_STYLES),
@@ -300,24 +380,94 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
       }, t(tab.label)))),
     h('div', { className: 'dsh-mr-panels', ref: panelsRef },
       panel(0, 'tools',
-        h(SettingsCard, { key: 'features', title: t('sectionTools'), titleId: 'dsh-mr-features-title' },
-          SWITCHES.map(toolRow)),
-        h(SettingsCard, { key: 'translator', title: t('translatorMode'), titleId: 'dsh-mr-translator-title',
-          hint: t('translatorModeHint'), control: h(Segmented, {
-            name: 'dsh-mr-translatorMode', labelledBy: 'dsh-mr-translator-title',
-            value: snapshot.value?.translatorMode === 'dictionary' ? 'dictionary' : 'host',
-            disabled: disabled || !tools.zhEnabled,
-            onChange: value => saveTool('translatorMode', value),
-            options: [{ id: 'dsh-mr-translator-host', value: 'host', label: t('hostTranslator') },
-              { id: 'dsh-mr-translator-dictionary', value: 'dictionary', label: t('dictionaryOnly') }],
-          }) }),
-        h(SlashDictionarySection, {
-          key: 'slash', slashTools: tools.zhEnabled ? slashTools : undefined, t,
-          checked: tools.slashMenuZh, disabled: disabled || !tools.zhEnabled,
-          dictionaryOnly: snapshot.value?.translatorMode === 'dictionary',
-          onChange: value => saveTool('slashMenuZh', value),
-        }),
-        h(ChatZhSection, { key: 'chatZh', form, t, suspended: !tools.zhEnabled }),
+        // Two independent columns: each column stacks its own cards top-down, so a
+        // card's height is driven only by its own content. A collapsed disclosure
+        // in one card no longer leaves blank space because its row-mate is taller.
+        h('div', { className: 'dsh-mr-columns' },
+          h('div', { className: 'dsh-mr-column', key: 'main-tools' },
+            h(SettingsCard, {
+              key: 'features', title: t('sectionTools'), titleId: 'dsh-mr-features-title',
+              className: 'dsh-mr-card-tools',
+              // The “Switch settings” button lives in the card header beside the
+              // title; every feature switch is managed from its dialog. It stays
+              // openable while read-only so saved values remain viewable; the
+              // dialog's own switches stay disabled through `disabled`.
+              control: h('button', {
+                type: 'button',
+                className: 'dsh-mr-btn',
+                id: 'dsh-mr-more-switches',
+                'aria-haspopup': 'dialog',
+                'aria-expanded': showAll,
+                disabled: busy,
+                onClick: () => setShowAll(true),
+              }, t('switchSettings')),
+            },
+            tools.advisorEnabled ? h(SettingsRow, {
+              key: 'advisorModel',
+              className: 'dsh-mr-row-input',
+              title: t('advisorModel'),
+              hint: t('advisorModelHint') + ' ' + t(advisorPolicy(snapshot.value).hint),
+              titleId: 'dsh-mr-advisorModel-title',
+              hintId: 'dsh-mr-advisorModel-hint',
+              controlId: 'dsh-mr-advisorModel',
+              control: h(ModelRouteSelect, {
+                inputId: 'dsh-mr-advisorModel',
+                value: snapshot.value?.advisorModel ?? '',
+                routes: modelRoutes,
+                followLabel: t('modelFollowSession'),
+                disabled,
+                describedById: 'dsh-mr-advisorModel-hint',
+                onChange: value => saveTool('advisorModel', value),
+              }),
+            }) : null,
+            tools.advisorEnabled && (tools.advisorSmartEnabled || tools.advisorRequiredEnabled) ? h(SettingsRow, {
+              key: 'advisorMaxCalls', title: t('advisorMaxCalls'), hint: t('advisorMaxCallsHint'),
+              titleId: 'dsh-mr-advisorMaxCalls-title', hintId: 'dsh-mr-advisorMaxCalls-hint', controlId: 'dsh-mr-advisorMaxCalls',
+              control: h('select', {
+                id: 'dsh-mr-advisorMaxCalls', className: 'dsh-mr-input', disabled,
+                'aria-describedby': 'dsh-mr-advisorMaxCalls-hint', value: advisorMaxCalls(snapshot.value),
+                onChange: event => saveTool('advisorMaxCalls', Number(event.target.value)),
+              }, [1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, format(t('advisorMaxCallsOption'), { count })))),
+            }) : null,
+            tools.reviewEnabled ? h(SettingsRow, {
+              key: 'reviewModel',
+              className: 'dsh-mr-row-input',
+              title: t('reviewModel'),
+              hint: t('reviewModelHint'),
+              titleId: 'dsh-mr-reviewModel-title',
+              hintId: 'dsh-mr-reviewModel-hint',
+              controlId: 'dsh-mr-reviewModel',
+              control: h(ModelRouteSelect, {
+                inputId: 'dsh-mr-reviewModel',
+                value: snapshot.value?.reviewModel ?? '',
+                routes: modelRoutes,
+                followLabel: t('modelFollowSession'),
+                disabled,
+                describedById: 'dsh-mr-reviewModel-hint',
+                onChange: value => saveTool('reviewModel', value),
+              }),
+            }) : null),
+            h(SlashDictionarySection, {
+              key: 'slash', slashTools: tools.zhEnabled ? slashTools : undefined, t,
+              checked: tools.slashMenuZh, disabled: disabled || !tools.zhEnabled,
+              dictionaryOnly: snapshot.value?.translatorMode === 'dictionary',
+              onChange: value => saveTool('slashMenuZh', value),
+            })),
+          h('div', { className: 'dsh-mr-column', key: 'translation' },
+            h(SettingsCard, { key: 'translator', title: t('translatorMode'), titleId: 'dsh-mr-translator-title',
+              hint: t('translatorModeHint'), control: h(Segmented, {
+                name: 'dsh-mr-translatorMode', labelledBy: 'dsh-mr-translator-title',
+                value: snapshot.value?.translatorMode === 'dictionary' ? 'dictionary' : 'host',
+                disabled: disabled || !tools.zhEnabled,
+                onChange: value => saveTool('translatorMode', value),
+                options: [{ id: 'dsh-mr-translator-host', value: 'host', label: t('hostTranslator') },
+                  { id: 'dsh-mr-translator-dictionary', value: 'dictionary', label: t('dictionaryOnly') }],
+              }) }),
+            h(ChatZhSection, {
+              key: 'chatZh', form, t, suspended: !tools.zhEnabled,
+              onDirtyChange: setChatZhDirty,
+              discardToken: chatZhDiscardToken,
+            }))),
         h(Details, { key: 'diagnostics', summary: t('diagnostic') },
           h('div', { className: 'dsh-mr-card-actions' },
             h('p', { className: 'dsh-mr-details-text' }, t('diagnosticHint')),
@@ -347,7 +497,17 @@ export function RetentionSettingsPage({ form, t, slashTools }) {
         iconButton(busy ? 'busy' : 'save', t('save'), {
           className: 'dsh-mr-btn dsh-mr-btn-primary', disabled: disabled || !dirty || !valid,
           onClick: () => write(validation.value),
-        }))))
+        }))),
+    allSwitchesDialog,
+    pendingTab !== null ? h(Modal, {
+      title: t('chatZhUnsavedTitle'),
+      titleId: 'dsh-mr-chatZh-unsaved-title',
+      closeLabel: t('close'),
+      onClose: () => setPendingTab(null),
+      footer: h('div', { className: 'dsh-mr-dialog-actions' },
+        h('button', { type: 'button', className: 'dsh-mr-btn', onClick: () => confirmLeaveChatZh(false) }, t('chatZhKeepEditing')),
+        h('button', { type: 'button', className: 'dsh-mr-btn dsh-mr-btn-primary', onClick: () => confirmLeaveChatZh(true) }, t('chatZhDiscardAndLeave'))),
+    }, h('p', { className: 'dsh-mr-page-sub' }, t('chatZhUnsavedLeave'))) : null)
 }
 
 /** Open a settings section through the shell's store action on the sidebar slot. */
@@ -371,7 +531,12 @@ export function registerRetentionSettings(ctx, form) {
     name: 'settings.general.item', id: 'chat-toolbox', order: 26, locale: NS, inject: () => ({ form, openPage }),
   }, RetentionSettingsRow)))
   guarded('settings.section', () => ctx.slots.inject('settings.section', () => ctx.slots.register({
-    name: 'settings.section', id: SETTINGS_SECTION_ID, order: 26, label: () => t('settingsNav'), locale: NS, inject: () => ({ form, slashTools: makeSlashTools(ctx) }),
+    name: 'settings.section', id: SETTINGS_SECTION_ID, order: 26, label: () => t('settingsNav'), locale: NS,
+    // `modelDirectories` is only injected into the effort-slider scope, not this
+    // settings fiber. Reading it as a direct property would throw "cannot get
+    // property ... without inject" and blank the whole section. The registry
+    // lookup returns undefined when the service is absent.
+    inject: () => ({ form, slashTools: makeSlashTools(ctx), modelDirectories: ctx.get?.('modelDirectories'), sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace }),
   }, RetentionSettingsPage)))
   guarded('settings.section.icon', () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id: SETTINGS_SECTION_ID, order: 26, locale: NS,

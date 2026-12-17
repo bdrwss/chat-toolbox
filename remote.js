@@ -168,11 +168,39 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   chatZhMode: optional(choice('bilingual', 'zh')),
   chatZhTarget: optional(text()),
   chatZhTranslator: optional(bool()),
+  translatorMode: optional(choice('host', 'dictionary')),
   chatZhDict: optional(dictionary()),
   recallEnabled: optional(bool()),
+  versionTimelineEnabled: optional(bool()),
   zhEnabled: optional(bool()),
   enhancerEnabled: optional(bool()),
   hubEnabled: optional(bool()),
+  expertsEnabled: optional(bool()),
+  skillsEnabled: optional(bool()),
+  reviewDiagnosticsEnabled: optional(bool()),
+  astraEffortsEnabled: optional(bool()),
+  astraPersistentEnabled: optional(bool()),
+  modelMenuEnabled: optional(bool()),
+  effortSliderEnabled: optional(bool()),
+  modelLabelEnabled: optional(bool()),
+  agentTeamEnabled: optional(bool()),
+  persistentStatusEnabled: optional(bool()),
+  workspaceSwitcherEnabled: optional(bool()),
+  panelPinsEnabled: optional(bool()),
+  rewriteEnabled: optional(bool()),
+  connectorImportEnabled: optional(bool()),
+  advisorEnabled: optional(bool()),
+  advisorModelMenuEnabled: optional(bool()),
+  advisorManualEnabled: optional(bool()),
+  advisorContextEnabled: optional(bool()),
+  advisorSmartEnabled: optional(bool()),
+  advisorRequiredEnabled: optional(bool()),
+  advisorRecordsEnabled: optional(bool()),
+  advisorManualFeedbackEnabled: optional(bool()),
+  advisorMaxCalls: optional(field(() => z.number().int().min(1).max(5), { type: 'integer', minimum: 1, maximum: 5 })),
+  advisorModel: optional(text()),
+  reviewEnabled: optional(bool()),
+  reviewModel: optional(text()),
 })
 const versionsRequest = requestType('VersionsRequest', () => ({ sessionId: nonempty() }))
 const versionsResult = resultType('VersionsResult', {
@@ -199,6 +227,7 @@ const scanSlashRequest = requestType('ScanSlashRequest', () => ({
 const scanSlashResult = resultType('ScanSlashResult', {
   rows: array(slashRow),
   overrides: dictionary(),
+  incomplete: bool(),
 })
 const translateSlashRequest = requestType('TranslateSlashRequest', () => ({
   items: array(slashRow),
@@ -216,12 +245,13 @@ const translateSlashResult = resultType('TranslateSlashResult', {
 const translateChatRequest = requestType('TranslateChatRequest', () => ({
   texts: array(boundedText(1200), 40),
   target: optional(nonempty()),
+  sessionId: optional(nonempty()),
 }), openJson)
 const translateChatResult = resultType('TranslateChatResult', {
   translations: array(object({
     text: text(),
     zh: field(() => z.string().nullable(), { type: ['string', 'null'] }),
-    error: optional(choice('timeout', 'unavailable', 'failed')),
+    error: optional(choice('timeout', 'unavailable', 'session', 'failed')),
   })),
   skipped: integer(),
 })
@@ -421,6 +451,38 @@ const enhanceResult = resultType('EnhanceResult', {
     })),
   })),
 })
+const codeReviewRequest = requestType('CodeReviewRequest', () => ({
+  sessionId: nonempty(),
+  question: optional(boundedText(2000)),
+  model: optional(nonempty()),
+}))
+const codeReviewResult = resultType('CodeReviewResult', {
+  text: text(),
+  changed: bool(),
+  provider: optional(nonempty()),
+  model: optional(nonempty()),
+})
+
+const advisorReviewRequest = requestType('AdvisorReviewRequest', () => ({
+  sessionId: nonempty(),
+  question: nonempty(),
+  history: optional(array(object({
+    role: choice('user', 'assistant'),
+    text: nonempty(),
+  }), 40)),
+  provider: optional(nonempty()),
+  model: optional(nonempty()),
+}))
+const advisorReviewResult = resultType('AdvisorReviewResult', {
+  text: text(),
+  provider: nonempty(),
+  model: nonempty(),
+  id: optional(nonempty()),
+  elapsedMs: optional(integer()),
+  delivered: optional(bool()),
+  reason: optional(boundedText(1000)),
+})
+
 const modelListRequest = requestType('ModelListRequest', () => ({}))
 const modelListResult = resultType('ModelListResult', {
   routes: array(object({
@@ -452,39 +514,39 @@ function methods(service, file, definitions) {
 
 const chatToolbox = methods('chatToolbox', 'index.js', {
   recall: {
-    file: 'src/host/recall.js', line: 275,
+    file: 'src/host/recall.js', line: 277,
     description: 'Recall a pending inbox message in place or replace a session from before a sent user message.',
     request: recallRequest('Target session identity and message selector (targetSeq, itemId, or latest).'),
     result: recallResult('Outcome of recalling the targeted message, including replacement session id and recalled text.'),
   },
   finalizeArchive: {
-    file: 'src/host/recall.js', line: 515,
+    file: 'src/host/recall.js', line: 517,
     description: 'Archive the original session after the client has switched to the recalled replacement session.',
     request: archiveRequest('Original session identity to archive.'),
     result: archiveResult('Archive confirmation.'),
   },
   undoRecall: {
-    file: 'src/host/recall.js', line: 530,
+    file: 'src/host/recall.js', line: 532,
     description: 'Unarchive the original session and restore its pinned state when undoing a recall.',
     request: undoRequest('Original and replacement session identities plus optional pin restoration.'),
     result: undoResult('Restoration confirmation.'),
   },
   archiveChild: {
-    file: 'src/host/recall.js', line: 574,
+    file: 'src/host/recall.js', line: 576,
     description: 'Archive the temporary replacement session after the client has navigated back to the restored original session.',
     request: archiveRequest('Temporary replacement session identity to archive.'),
     result: archiveResult('Archive confirmation.'),
   },
   purgeResidues: {
-    file: 'src/host/recall.js', line: 214,
+    file: 'src/host/recall.js', line: 216,
     description: 'Delete untracked file residues listed by a recall toast (created files the automatic rollback could not remove), confined to the session workspace.',
     request: purgeResiduesRequest('Session whose workspace scopes the deletion, and the absolute paths to remove.'),
     result: purgeResiduesResult('Paths removed from disk and per-path failures.'),
   },
   uiOptions: {
-    file: 'src/zh/host.js', line: 100,
-    description: 'Read the live UI feature toggles derived from the plugin configuration, including the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, chatZhDict).',
-    result: uiOptionsResult('Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions) plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).'),
+    file: 'src/zh/host.js', line: 102,
+    description: 'Read the live UI feature toggles derived from the plugin configuration, including every independently switchable toolbox feature and the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, translatorMode, chatZhDict).',
+    result: uiOptionsResult('Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions), host-side features (Astra efforts, Astra persistent, model menu, connector import), hub tabs, review diagnostics and version timeline, plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).'),
   },
   versions: {
     file: 'src/host/recall.js', line: 134,
@@ -492,90 +554,102 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     request: versionsRequest('Current session.'),
     result: versionsResult('A connected, authorised conversation history.'),
   },
+  codeReview: {
+    file: 'index.js', line: 384,
+    description: 'Review the current workspace uncommitted git diff with a one-shot model call, without staging, writing, or posting a Session message.',
+    request: codeReviewRequest('Session whose workspace to review, an optional review focus, and an optional model route override.'),
+    result: codeReviewResult('The review text, whether changes were found, and the model route used.'),
+  },
+  advisorReview: {
+    file: 'index.js', line: 379,
+    description: 'Ask the selected advisor for a read-only review. Manual feedback to the main model requires an explicit setting.',
+    request: advisorReviewRequest('The authorized session, a question and an optional route override. Legacy client history is ignored.'),
+    result: advisorReviewResult('Advice, model route, elapsed time and optional main-model delivery receipt.'),
+  },
   restoreVersion: {
-    file: 'src/host/recall.js', line: 139,
+    file: 'src/host/recall.js', line: 140,
     description: 'Reopen an accessible version without restoring or changing any files.',
     request: restoreVersionRequest('Current session and a version in its history.'),
     result: restoreVersionResult('Session to navigate to.'),
   },
   scanSlash: {
-    file: 'src/zh/host.js', line: 129,
+    file: 'src/zh/host.js', line: 135,
     description: 'List every slash-menu row (commands + skills) for a session with its source description.',
     request: scanSlashRequest('Optional session whose command catalog and skill catalog to scan.'),
     result: scanSlashResult('All slash-menu rows with source group, name, and source description.'),
   },
   translateSlash: {
-    file: 'src/zh/host.js', line: 185,
+    file: 'src/zh/host.js', line: 218,
     description: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
     request: translateSlashRequest('The untranslated rows to translate.'),
     result: translateSlashResult('Chinese translations keyed by source group and name.'),
   },
   translateChat: {
-    file: 'src/zh/host.js', line: 234,
+    file: 'src/zh/host.js', line: 278,
     description: 'Machine-translate conversation row fragments to Simplified Chinese via the translator service, one result per fragment.',
-    request: translateChatRequest('Conversation fragments to translate plus an optional target language tag.'),
+    request: translateChatRequest('Conversation fragments to translate, optional target language tag, and optional active session for paid routes.'),
     result: translateChatResult('Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.'),
   },
   saveSlashOverrides: {
-    file: 'src/zh/host.js', line: 287,
+    file: 'src/zh/host.js', line: 352,
     description: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
     request: saveSlashOverridesRequest('Dictionary entries (name or source:name to Chinese text) to merge and persist.'),
     result: saveSlashOverridesResult('The merged override dictionary after persisting.'),
   },
   hubStatus: {
-    line: 314,
+    line: 327,
     description: 'Report which expert and skill sources the running DSH exposes, with counts where available.',
     result: hubStatus('Availability of the agent-preset registry, skill registry and Session-addressed catalog.'),
   },
   expertsOverview: {
-    line: 325,
+    line: 340,
     description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
     result: expertsOverview('Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.'),
   },
   expertsRead: {
-    line: 329,
+    line: 344,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
     request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {
-    line: 333,
+    line: 348,
     description: 'Create or replace one expert, persist it, and register it as a preset.',
     request: expertsSaveRequest('The expert to store; invalid input comes back as per-field errors.'),
     result: expertsSaveResult('The stored expert with its registration state.'),
   },
   expertsRemove: {
-    line: 337,
+    line: 352,
     description: 'Delete one expert and withdraw its preset registration.',
     request: expertsRemoveRequest('Expert id to delete.'),
     result: expertsRemoveResult('Removal confirmation.'),
   },
   skillsOverview: {
-    line: 341,
+    line: 356,
     description: 'List global, current preset and loaded project skills with ownership flags.',
     request: skillsOverviewRequest('Optional Session id and working directory that select the skill view.'),
     result: skillsOverview('The user skill root, discovery source, and visible skills.'),
   },
   skillsRead: {
-    line: 345,
+    line: 360,
     description: 'Read one visible skill instruction file, capped for preview.',
     request: skillsReadRequest('Skill name, optional Session scope and project identifier from the catalog.'),
     result: skillsReadResult('Skill metadata and, for a local file, its bounded text content.'),
   },
   skillsSave: {
-    line: 349,
+    line: 364,
     description: 'Add a skill under the user DSH skill root and record its ownership.',
     request: skillsSaveRequest('Skill name, description, optional when-to-use and invocation flags, and Markdown body.'),
     result: skillsSaveResult('The written skill name and absolute SKILL.md path.'),
   },
   skillsRemove: {
-    line: 353,
+    line: 368,
     description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
     request: skillsRemoveRequest('Skill name to delete.'),
     result: skillsRemoveResult('Removal confirmation and whether the skill directory itself was removed.'),
   },
   reviewTools: {
-    line: 357,
+    line: 372,
     description: 'Check the Host PATH for gh and glab without running either command.',
     result: resultType('ReviewToolsResult', { gh: bool(), glab: bool() })('Presence of the default GitHub and GitLab command names.'),
   },

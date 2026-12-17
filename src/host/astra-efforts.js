@@ -42,7 +42,7 @@ function forEffort(snapshot, effort) {
   } }
 }
 
-function extend(adapter) {
+function extend(adapter, isEnabled) {
   // Private snapshot access is version-specific. Leave unknown or already
   // decorated implementations alone, including another plugin's own overrides.
   if (adapter?.constructor?.name !== 'PiAiAdapter' || !Object.isExtensible(adapter)
@@ -50,7 +50,9 @@ function extend(adapter) {
     || Object.hasOwn(adapter, 'resolveModel') || Object.hasOwn(adapter, 'prepareCall')) return
   const { prepareCall, resolveModel, streamWithSnapshot } = adapter
   const prepare = async (provider, id, signal) => {
-    if (!astra.test(id)) return prepareCall.call(adapter, provider, id, signal)
+    // Consult the live switch on every call so disabling immediately returns the
+    // adapter to the Host/official behaviour, even without a reload.
+    if (!isEnabled() || !astra.test(id)) return prepareCall.call(adapter, provider, id, signal)
     // Pi captures current() synchronously in prepareCall. Capture that same
     // generation before the await, even if the profile changes before dispatch.
     const snapshot = adapter.current()
@@ -82,11 +84,27 @@ function extend(adapter) {
   }
 }
 
-export function mountAstraEfforts(ctx) {
+export function mountAstraEfforts(ctx, isEnabled = () => true) {
   const registry = ctx.llm?.adapters
   if (!(registry instanceof Map)) return
   const installed = new Map()
+  // Adapter registrations announce their own catalog changes. A toolbox hot
+  // load/unload or a switch flip also needs to invalidate open directories.
+  const notify = adapters => {
+    for (const [provider, { adapter }] of registry) {
+      if (adapters && !adapters.has(adapter)) continue
+      try {
+        if (adapter.current().models.getModels(provider).some(supportsExtension)) ctx.emit('llm/models-updated', provider)
+      } catch { /* A stale profile or a failing directory observer must not prevent disposal. */ }
+    }
+  }
   const refresh = () => {
+    // Keep the (cheap, call-time-gated) override installed for the adapter's
+    // whole lifetime. `prepare` consults the live switch on every call, so a
+    // disabled switch behaves exactly like the native Host adapter and re-enabling
+    // works without a reload or a config-change event. This avoids the classic
+    // trap where a switch off at startup can never be toggled back on.
+    const changed = new Set(installed.keys())
     const active = new Set(Array.from(registry.values(), route => route.adapter))
     for (const [adapter, restore] of installed) {
       if (!active.has(adapter)) {
@@ -96,28 +114,23 @@ export function mountAstraEfforts(ctx) {
     }
     for (const adapter of active) {
       if (installed.has(adapter)) continue
-      const restore = extend(adapter)
-      if (restore) installed.set(adapter, restore)
+      const restore = extend(adapter, isEnabled)
+      if (restore) {
+        installed.set(adapter, restore)
+        changed.add(adapter)
+      }
     }
+    notify(changed)
   }
-  // Adapter registrations announce their own catalog changes. A toolbox hot
-  // load/unload also needs to invalidate already-open model directories.
-  const notify = () => {
-    for (const [provider, { adapter }] of registry) {
-      if (!installed.has(adapter)) continue
-      try {
-        if (adapter.current().models.getModels(provider).some(supportsExtension)) ctx.emit('llm/models-updated', provider)
-      } catch { /* A stale profile or a failing directory observer must not prevent disposal. */ }
-    }
-  }
-  ctx.effect(() => {
+  const stop = ctx.effect(() => {
     refresh()
-    notify()
     return () => {
+      const changed = new Set(installed.keys())
       for (const restore of installed.values()) restore()
-      notify()
       installed.clear()
+      notify(changed)
     }
   }, 'chat-toolbox: Astra reasoning efforts')
   ctx.on('llm/adapters-updated', refresh)
+  return () => { stop(); installed.clear() }
 }

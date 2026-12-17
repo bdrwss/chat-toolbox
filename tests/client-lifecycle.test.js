@@ -5,10 +5,16 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply, getChatZhLive, getSlashLive, writeChatZhConfig } from '../src/client.js'
 import { createFeatureScopes } from '../src/shared/feature-scopes.js'
 
-const off = { recallEnabled: false, sidebarActivityBar: false, hubEnabled: false, enhancerEnabled: false }
+const off = {
+  recallEnabled: false, sidebarActivityBar: false, hubEnabled: false, enhancerEnabled: false,
+  versionTimelineEnabled: false, expertsEnabled: false, skillsEnabled: false, reviewDiagnosticsEnabled: false,
+  modelMenuEnabled: false, effortSliderEnabled: false, modelLabelEnabled: false, agentTeamEnabled: false,
+  persistentStatusEnabled: false, workspaceSwitcherEnabled: false, panelPinsEnabled: false, rewriteEnabled: false,
+  advisorEnabled: false,
+}
 
 // A traceable slot service gives every subscription to the real calling Cordis fiber.
-async function harness(t, { forms = true, loading = false, connectors = false } = {}) {
+async function harness(t, { forms = true, loading = false, connectors = false, advisor } = {}) {
   const root = new Context()
   const poll = Promise.withResolvers()
   const slots = new Map(), listeners = new Set(), locales = new Set(), styles = new Set()
@@ -31,6 +37,14 @@ async function harness(t, { forms = true, loading = false, connectors = false } 
     versions: async req => ({ ok: true, value: req }),
     restoreVersion: async req => ({ ok: true, value: req }),
   }
+  if (advisor) {
+    chatToolbox.advisorReview = advisor.review
+    root.provide('modelDirectories', { directoryFor: () => advisor.directory })
+    root.provide('inputTriggers', { registerSource(source) {
+      advisor.triggers.set(source.name, source)
+      return () => advisor.triggers.delete(source.name)
+    } })
+  }
   const promptEnhancer = {}
   const official = {}
   root.provide('remote', { chatToolbox, promptEnhancer, connectors: official, async $mount(remote) {
@@ -43,7 +57,8 @@ async function harness(t, { forms = true, loading = false, connectors = false } 
     root.provide('remote.connectors', official)
     root.provide('remote.mcpManager', {})
   }
-  for (const name of ['sessions', 'workspaces', 'uiWorkspace', 'conversation']) root.provide(name, {})
+  root.provide('sessions', { scope: advisor?.scope })
+  for (const name of ['workspaces', 'uiWorkspace', 'conversation']) root.provide(name, {})
   root.provide('locale', {
     register(name) { locales.add(name); return () => locales.delete(name) },
     getSnapshot: () => ({ active: 'zh' }),
@@ -85,12 +100,11 @@ test('live form mounts each feature once, applies newer switches before a late p
   const h = await harness(t)
   assert.deepEqual(h.mounts, ['dsh-chat-toolbox'])
   assert.deepEqual([...h.locales], ['chat-toolbox'])
-  assert.equal(h.slots.size, 4)
-  const clock = h.slots.get('conversation.composer.dock/chat-toolbox-persistent-status')
-  assert.equal(clock.locale, 'chat-toolbox')
-  assert.equal(clock.inject().locale, 'zh')
+  // The persistent dock is behind its own switch (off in the baseline).
+  assert.equal(h.slots.size, 3)
+  assert.equal(h.slots.has('conversation.composer.dock/chat-toolbox-persistent-status'), false)
   assert.equal(getChatZhLive().enabled, false)
-  h.save({ recallEnabled: true, sidebarActivityBar: true, enhancerEnabled: true },
+  h.save({ recallEnabled: true, versionTimelineEnabled: true, sidebarActivityBar: true, enhancerEnabled: true },
     { zhEnabled: true, chatZhMode: 'zh', translatorMode: 'dictionary', slashMenuZh: false })
   await settle()
   assert.equal(h.slots.has('connectors.actions/chat-toolbox-json-import'), false)
@@ -113,19 +127,19 @@ test('live form mounts each feature once, applies newer switches before a late p
   assert.equal(await writeChatZhConfig({ chatZh: false, chatZhMode: 'zh' }), true)
   assert.deepEqual(h.writes[0].map(op => op.path), [['zh', 'chatZh'], ['zh', 'chatZhMode']])
   h.save({})
-  h.save({ hubEnabled: true })
-  h.save({ hubEnabled: true })
+  h.save({ hubEnabled: true, expertsEnabled: true, skillsEnabled: true })
+  h.save({ hubEnabled: true, expertsEnabled: true, skillsEnabled: true })
   await settle()
   assert.equal(h.slots.has('main/chat-toolbox-hub'), false)
   assert.ok(h.slots.has('plugins.tab/chat-toolbox-experts'))
   assert.ok(h.slots.has('plugins.tab/chat-toolbox-skills'))
-  assert.equal(h.slots.size, 6)
+  assert.equal(h.slots.size, 5)
   assert.equal(h.styles.has('data-dsh-toolbox-activity-bar'), false)
   assert.deepEqual([...h.locales], ['chat-toolbox'])
   assert.deepEqual(h.duplicate, [])
   h.save({})
   await settle()
-  assert.equal(h.slots.size, 4)
+  assert.equal(h.slots.size, 3)
   await h.dispose()
   assert.equal(h.signal.aborted, true)
   assert.equal(h.releases, 1)
@@ -155,14 +169,88 @@ test('a late default form is authoritative even after a failed poll guessed the 
 
 test('without config forms a Host reply alone controls feature mounting', async t => {
   const h = await harness(t, { forms: false })
-  assert.deepEqual([...h.slots.keys()], ['conversation.composer.dock/chat-toolbox-persistent-status'])
+  // The persistent dock now needs its own switch, so the baseline is empty.
+  assert.deepEqual([...h.slots.keys()], [])
   h.poll.resolve({ ...off, recallEnabled: true, zhEnabled: false })
   await settle()
-  assert.equal(h.slots.size, 6)
+  assert.equal(h.slots.size, 5)
   assert.ok(h.slots.has('conversation.chat.node/steering'))
   assert.equal(h.slots.has('settings.section/chat-toolbox'), false)
   await h.dispose()
   assert.equal(h.slots.size, 0)
+})
+
+test('independent advisor switches own the picker, request trigger and both record slots', async t => {
+  const triggers = new Map(), calls = []
+  const result = { id: 'opinion', text: 'advice', provider: 'p', model: 'm' }
+  const h = await harness(t, { advisor: { triggers, review: async request => {
+    calls.push(request)
+    return calls.length === 1 ? { ok: true, value: result } : { ...result, id: 'opinion-2' }
+  } } })
+  const dock = 'conversation.input.dock/chat-toolbox-advisor-dock'
+  const tail = 'conversation.chat.turnTail/chat-toolbox-advisor-turn'
+  const menu = 'conversation.input.model.options/chat-toolbox-advisor-model'
+  const pane = 'conversation.input.model.pane/advisor-model'
+  const source = () => triggers.get('chat-toolbox-advisor')
+  const config = { advisorEnabled: true, modelMenuEnabled: true, reviewEnabled: false }
+  const present = () => [menu, pane, dock, tail].map(key => h.slots.has(key))
+  assert.deepEqual(present(), [false, false, false, false])
+  h.save(config)
+  await settle()
+  assert.deepEqual(present(), [true, true, true, true])
+  assert.ok(source())
+  assert.ok(h.styles.has('data-dct-advisor-records'))
+  const store = h.slots.get(menu).inject('a').store
+  assert.equal(store, h.slots.get(pane).inject('a').store)
+  assert.notEqual(store, h.slots.get(menu).inject('b').store)
+  const journal = h.slots.get(dock).inject().journal
+  for (const id of ['a', 'b']) {
+    assert.equal(await source().matchEnter({ sessionId: id }, '/advisor question', new AbortController().signal), 'handled')
+    await settle()
+    assert.equal(journal.read(id).length, 1)
+    assert.equal(journal.read(id)[0].text, 'advice')
+  }
+  assert.deepEqual(calls.map(c => c.sessionId), ['a', 'b'])
+  h.save({ ...config, advisorManualEnabled: false, advisorSmartEnabled: true })
+  await settle()
+  assert.equal(source(), undefined)
+  assert.deepEqual(present(), [true, true, true, true])
+  h.save({ ...config, advisorModelMenuEnabled: false })
+  await settle()
+  assert.ok(source())
+  assert.deepEqual(present(), [false, false, true, true])
+  h.save({ ...config, advisorRecordsEnabled: false })
+  await settle()
+  assert.ok(source())
+  assert.deepEqual(present(), [true, true, false, false])
+  assert.deepEqual(journal.read('a'), [])
+  assert.equal(h.styles.has('data-dct-advisor-records'), false)
+  h.save({ ...config, advisorEnabled: false })
+  await settle()
+  assert.equal(source(), undefined)
+  assert.deepEqual(present(), [false, false, false, false])
+  assert.deepEqual(h.duplicate, [])
+  await h.dispose()
+})
+
+test('reopening the same session id uses a fresh advisor directory and releases both subscriptions', async t => {
+  let session = new Context()
+  const listeners = new Set()
+  const directory = { store: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } } }
+  const h = await harness(t, { advisor: { triggers: new Map(), directory, scope: () => session } })
+  h.save({ advisorEnabled: true, modelMenuEnabled: true })
+  await settle()
+  const menu = h.slots.get('conversation.input.model.options/chat-toolbox-advisor-model')
+  const previous = menu.inject('a').store
+  assert.equal(listeners.size, 1)
+  await session.fiber.dispose()
+  assert.equal(listeners.size, 0)
+  session = new Context()
+  assert.notEqual(menu.inject('a').store, previous)
+  assert.equal(listeners.size, 1)
+  await h.dispose()
+  assert.equal(listeners.size, 0)
+  await session.fiber.dispose()
 })
 
 test('a pending disposal cannot race a later mount or resurrect an unloaded scope', async () => {

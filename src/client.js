@@ -7,6 +7,10 @@ import { registerRetentionSettings, settingsEn, settingsZh } from './settings-pa
 import { mountJsonImport } from './connectors/action.js'
 import { mountEffortSlider } from './effort-slider.js'
 import { mountModelMenu } from './model-menu.js'
+import { mountAdvisorModel } from './advisor-model.js'
+import { createAdvisorController, createAdvisorJournal, registerAdvisorCommand } from './advisor/client.js'
+import { mountAdvisorRecords } from './advisor/records.js'
+import { createReviewController, registerReviewCommand, registerReviewEnter } from './review/client.js'
 import { registerHub } from './hub-surface.js'
 import { recallEn, recallZh } from './recall/locale.js'
 import { featureFlags, scopedForm } from './config/domains.js'
@@ -43,6 +47,7 @@ import {
   getSlashLive,
   setSlashLive,
   isBuiltinCommand,
+  isUntranslatedRow,
 } from './zh/slash-zh.js'
 import { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh } from './zh/chat/dict.js'
 import { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix } from './zh/chat/classify.js'
@@ -131,7 +136,7 @@ export {
   setUpdatePresentationActive,
   settingsStatusButtons,
 } from './sidebar/sidebar-entry.js'
-export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand }
+export { SLASH_ZH_DEFAULTS, classifySpans, translateDescription, mergeSlashDict, mountSlashZhGuard, getSlashLive, setSlashLive, isBuiltinCommand, isUntranslatedRow }
 export { CHAT_ZH_DEFAULTS, mergeChatZhDict, lookupChatZh }
 export { CHAT_ZH_MAX_TEXT, classifyChatText, skipReason, splitChatSegments, stripErrorPrefix }
 export { createChatZhQueue, translationErrorCode, CHAT_ZH_RETRY_DELAYS, CHAT_ZH_MAX_ATTEMPTS, CHAT_ZH_BREAKER_MS }
@@ -154,6 +159,7 @@ const UI_OPTIONS_DEFAULTS = Object.freeze({
   chatZhTarget: 'zh-CN',
   chatZhDict: {},
   chatZhTranslator: undefined,
+  translatorMode: 'host',
 })
 
 /**
@@ -193,6 +199,7 @@ function normalizeUiOptions(value) {
     // undefined while an older Host does not report it; the guard then only has
     // the failure back-off to rely on.
     chatZhTranslator: typeof value?.chatZhTranslator === 'boolean' ? value.chatZhTranslator : undefined,
+    translatorMode: value?.translatorMode === 'dictionary' ? 'dictionary' : 'host',
     chatZhDict: chatDict && typeof chatDict === 'object' ? chatDict : {},
   }
 }
@@ -290,7 +297,7 @@ export function createUiOptionsTracker(remote, applyOptions, report) {
 
 export const inject = ['remote', 'slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'conversation']
 
-function mountRecall(child) {
+function mountRecall(child, versionTimelineEnabled = () => true) {
   const controller = createRecallController({
     remote: {
       recall: (request, signal) => child.remote.chatToolbox.recall(request, signal),
@@ -306,9 +313,12 @@ function mountRecall(child) {
   })
   child.effect(() => () => { controller.dispose() }, 'chat-toolbox: controller lifecycle')
 
+  // The timeline is a distinct feature: with its switch off, no version RPCs are
+  // exposed to the client slots, so no timeline button can appear.
+  const timeline = () => versionTimelineEnabled()
   const baseInject = {
-    versions: async (request, signal) => remoteValueOf(await child.remote.chatToolbox.versions(request, signal)),
-    restoreVersion: async (request, signal) => remoteValueOf(await child.remote.chatToolbox.restoreVersion(request, signal)),
+    versions: timeline() ? async (request, signal) => remoteValueOf(await child.remote.chatToolbox.versions(request, signal)) : undefined,
+    restoreVersion: timeline() ? async (request, signal) => remoteValueOf(await child.remote.chatToolbox.restoreVersion(request, signal)) : undefined,
     uiWorkspace: child.uiWorkspace,
     openSession: controller.openVersionSession,
     recallStore: controller.store,
@@ -382,7 +392,7 @@ function mountRecall(child) {
   }, RecallToastOverlay))
 }
 
-function mountChinese(child) {
+function mountChinese(child, reviewEnabled = () => true) {
   // Slash-menu Chinese descriptions: one always-mounted guard reading the shared
   // live toggle. The Host poll reconciles the toggle; the settings page also sets
   // it on a successful save so flipping the switch reacts immediately. Disabling
@@ -393,11 +403,22 @@ function mountChinese(child) {
   // semantic data attributes instead of the slash menu. Fixed identifiers resolve
   // locally; prose goes through the Host's translator Remote.
   child.effect(() => mountChatZhGuard({
-    translate: (texts, signal) => child.remote.chatToolbox.translateChat({ texts }, signal),
+    translate: (texts, signal) => {
+      const selection = child.uiWorkspace?.selection
+      const snapshot = typeof selection?.getSnapshot === 'function' ? selection.getSnapshot() : undefined
+      const sessionId = typeof snapshot?.sessionId === 'string' && snapshot.sessionId !== ''
+        ? snapshot.sessionId
+        : undefined
+      return child.remote.chatToolbox.translateChat({ texts, ...(sessionId ? { sessionId } : {}) }, signal)
+    },
   }), 'chat-toolbox: chat zh guard')
 
-  child.effect(() => mountReviewGuard(async signal => remoteValueOf(await child.remote.chatToolbox.reviewTools(signal))),
-    'chat-toolbox: review diagnostics')
+  // Review diagnostics live under their own switch; an official review panel
+    // stays untouched while this is off.
+    child.effect(() => {
+      if (!reviewEnabled()) return
+      return mountReviewGuard(async signal => remoteValueOf(await child.remote.chatToolbox.reviewTools(signal)))
+    }, 'chat-toolbox: review diagnostics')
 
   // 3b. Session header three-state toggle for the conversation Chinese layer
   // (双语 → 仅中文 → 关). Same slot, order 45, so the recall button stays first.
@@ -410,7 +431,7 @@ function mountChinese(child) {
   }, ChatZhToggleButton))
 }
 
-function mountSidebar(child) {
+function mountSidebar(child, { workspaceEnabled = true, pinsEnabled = true } = {}) {
   child.effect(() => mountPanelNavigation(child), 'chat-toolbox: panel navigation')
   child.effect(() => {
     if (!globalThis.document?.head) return () => {}
@@ -443,7 +464,7 @@ function mountSidebar(child) {
     )
     // One current Workspace in the sidebar. The controller reads the same
     // public snapshots as the stock browser and only changes view/navigation.
-    menuCtx.effect(() => createWorkspaceSwitcher({
+    if (workspaceEnabled) menuCtx.effect(() => createWorkspaceSwitcher({
       workspaces: child.workspaces,
       sessions: child.sessions,
       uiWorkspace: child.uiWorkspace,
@@ -456,7 +477,7 @@ function mountSidebar(child) {
   child.inject(['configForms'], settingsCtx => {
     const form = scopedForm(settingsCtx.configForms.get(NS), 'tools')
     if (!form) return
-    settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
+    if (pinsEnabled) settingsCtx.effect(() => mountPanelPins(form), 'chat-toolbox: launcher pin persistence')
     settingsCtx.inject(['contextMenus'], menuCtx => {
       menuCtx.effect(() => mountSidebarEntryDock({
         form,
@@ -475,22 +496,10 @@ function mountToolbox(child) {
     zh: { ...zh, ...recallZh, ...settingsZh, ...hubZh },
     en: { ...en, ...recallEn, ...settingsEn, ...hubEn },
   }), 'chat-toolbox: dictionaries')
-  child.effect(() => mountStylesheet(), 'chat-toolbox: stylesheet')
-  // Keep the built-in activity and usage cells. A null projection renders nothing.
-  child.slots.inject('conversation.composer.dock', () => child.slots.register({
-    name: 'conversation.composer.dock',
-    id: PERSISTENT_DOCK_ID,
-    order: PERSISTENT_DOCK_ORDER,
-    locale: NS,
-    inject: () => ({ locale: child.locale.getSnapshot().active }),
-  }, PersistentStatusDock))
-  child.inject(['modelDirectories'], mountEffortSlider)
-  child.inject(['modelDirectories'], mountModelMenu)
-  child.inject(['remote.connectors', 'remote.mcpManager'], ctx => {
-    mountJsonImport(ctx, ctx.remote.connectors)
-  })
   const scopes = createFeatureScopes(child)
   child.effect(() => scopes.dispose, 'chat-toolbox: feature scopes')
+  const journal = createAdvisorJournal()
+  let showAdvisorRecords = false
   let hostOptions, saved, lastKey
   const refresh = () => {
     // A disabled Host parent masks both child switches. A newer form may
@@ -505,17 +514,117 @@ function mountToolbox(child) {
     lastKey = key
     setChatZhLive({
       ready: known, enabled: value.chatZh, mode: value.chatZhMode, target: value.chatZhTarget,
-      translator: saved?.translatorMode === 'dictionary' ? false : value.chatZhTranslator,
+      translator: value.translatorMode === 'dictionary' ? false : value.chatZhTranslator,
+      translatorMode: value.translatorMode,
       dict: mergeChatZhDict(value.chatZhDict),
     })
     setSlashLive(value.slashMenuZh, mergeSlashDict(value.slashZhOverrides))
-    scopes.set('recall', value.recallEnabled, mountRecall)
-    scopes.set('sidebar', value.sidebarActivityBar, mountSidebar)
-    scopes.set('zh', value.zhEnabled, mountChinese)
-    scopes.set('enhancer', value.enhancerEnabled, ctx => mountEnhancerSurfaces(ctx, ctx.remote.promptEnhancer))
-    scopes.set('hub', value.hubEnabled, ctx => {
-      ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox), 'chat-toolbox: hub surfaces')
+    // Composite scope keys make a sub-switch flip remount just that scope, so a
+    // feature gated inside a parent always sees its newest value on the next render.
+    const timelineOn = value.versionTimelineEnabled !== false
+    const reviewOn = value.reviewDiagnosticsEnabled !== false
+    const expertsOn = value.expertsEnabled !== false
+    const skillsOn = value.skillsEnabled !== false
+    scopes.set('recall', value.recallEnabled ? `recall:${timelineOn}` : false, undefined, ctx => mountRecall(ctx, () => timelineOn))
+    const wsOn = value.workspaceSwitcherEnabled !== false
+    const pinsOn = value.panelPinsEnabled !== false
+    scopes.set('sidebar', value.sidebarActivityBar ? `sidebar:${wsOn}:${pinsOn}` : false, undefined,
+      ctx => mountSidebar(ctx, { workspaceEnabled: wsOn, pinsEnabled: pinsOn }))
+    scopes.set('zh', value.zhEnabled ? `zh:${reviewOn}` : false, undefined, ctx => mountChinese(ctx, () => reviewOn))
+    const rewriteOn = value.rewriteEnabled !== false
+    scopes.set('enhancer', value.enhancerEnabled ? `enhancer:${rewriteOn}` : false, ['remote.promptEnhancer'],
+      ctx => mountEnhancerSurfaces(ctx, ctx.remote.promptEnhancer, { rewriteEnabled: rewriteOn }))
+    scopes.set('hub', value.hubEnabled ? `hub:${expertsOn}:${skillsOn}` : false, ['remote.chatToolbox'], ctx => {
+      ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox, {
+        expertsEnabled: () => expertsOn,
+        skillsEnabled: () => skillsOn,
+      }), 'chat-toolbox: hub surfaces')
     })
+    // Feature-specific CSS follows its switch so the native layout returns.
+    const connCss = value.connectorImportEnabled !== false
+    const expertCss = value.hubEnabled !== false && value.expertsEnabled !== false
+    const dockCss = value.persistentStatusEnabled !== false
+    scopes.set('stylesheet', `css:${connCss}:${expertCss}:${dockCss}`, undefined, ctx =>
+      ctx.effect(() => mountStylesheet({ connectorImport: connCss, experts: expertCss, persistentStatus: dockCss })))
+    // Persistent status dock (independent of the Astra feature that feeds it).
+    scopes.set('persistentDock', value.persistentStatusEnabled, undefined, ctx => {
+      ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+        name: 'conversation.composer.dock',
+        id: PERSISTENT_DOCK_ID,
+        order: PERSISTENT_DOCK_ORDER,
+        locale: NS,
+        inject: () => ({ locale: ctx.locale.getSnapshot().active }),
+      }, PersistentStatusDock))
+    })
+    // Model menu sub-features each own a switch so an official equivalent can
+    // take over any one without hiding the others.
+    // Declare each dependency on the scope itself. The mount callback must not
+    // return ctx.inject(...): cordis would treat the fiber as the effect's
+    // cleanup function and reject it as an invalid effect.
+    scopes.set('effortSlider', value.modelMenuEnabled !== false && value.effortSliderEnabled !== false,
+      ['modelDirectories'], ctx => mountEffortSlider(ctx))
+    scopes.set('modelLabel', value.modelMenuEnabled !== false && value.modelLabelEnabled !== false,
+      undefined, ctx => mountModelMenu(ctx, { labelEnabled: true, teamEnabled: false }))
+    scopes.set('agentTeam', value.modelMenuEnabled !== false && value.agentTeamEnabled !== false,
+      ['remote.agentTeams'], ctx => mountModelMenu(ctx, { labelEnabled: false, teamEnabled: true }))
+    // The advisor model picker is its own model-menu feature: a summary row opens
+    // a detail pane that writes only the independent advisorModel config field.
+    // It never calls directory.select, so the session model stays untouched.
+    scopes.set('advisorModelMenu', value.advisorEnabled && value.modelMenuEnabled && value.advisorModelMenuEnabled,
+      ['configForms', 'modelDirectories'], ctx => mountAdvisorModel(ctx))
+    scopes.set('connectorImport', value.connectorImportEnabled,
+      ['remote.connectors', 'remote.mcpManager'], ctx => {
+        mountJsonImport(ctx, ctx.remote.connectors)
+      })
+    // Records and the manual command have independent lifetimes. Hiding cards
+    // must not end a request or switch off the Host's review workflow.
+    showAdvisorRecords = value.advisorEnabled && value.advisorRecordsEnabled
+    if (!showAdvisorRecords) journal.clear()
+    scopes.set('advisorRecords', showAdvisorRecords, ctx => mountAdvisorRecords(ctx, journal))
+    scopes.set('advisor', value.advisorEnabled && value.advisorManualEnabled,
+      ['remote.chatToolbox', 'inputTriggers'], ctx => {
+        const t = ctx.locale.bind(NS)
+        const inputFor = id => {
+          const scope = ctx.get('sessions')?.scope?.(id)
+          return scope ? ctx.get('conversation')?.input?.for?.(scope) : undefined
+        }
+        const controller = createAdvisorController({
+          t, inputFor, journal, showRecords: () => showAdvisorRecords,
+          async review(request, signal) {
+            const result = await ctx.remote.chatToolbox.advisorReview(request, signal)
+            return result?.ok === false ? result : { ok: true, value: remoteValueOf(result) }
+          },
+        })
+        ctx.effect(() => () => controller.dispose(), 'chat-toolbox: cancel manual reviews')
+        ctx.effect(() => registerAdvisorCommand(ctx, controller, t), 'chat-toolbox: /advisor')
+      })
+    // /review is an independent, read-only git-diff review. Its own switch mounts
+    // the slash trigger; the Host RPC is disabled when the switch is off.
+    scopes.set('codeReview', value.reviewEnabled,
+      ['remote.chatToolbox', 'inputTriggers'], ctx => {
+        const reviewText = {
+          'review.menuLabel': 'Review changes',
+          'review.commandDescription': 'Review uncommitted local changes (read-only; nothing is sent).',
+          'review.running': 'A code review is already running for this session.',
+          'review.noChanges': 'No uncommitted changes to review.',
+          'review.result': 'Code review ready:',
+          'error.action': 'Code review failed',
+          'error.failed': 'Code review failed',
+        }
+        const controller = createReviewController({
+          t: key => reviewText[key] ?? key,
+          review: (request, signal) => ctx.remote.chatToolbox.codeReview(request, signal)
+            .then(value => ({ ok: true, value }))
+            .catch(error => ({ ok: false, error })),
+          inputFor: id => {
+            const scope = ctx.get('sessions')?.scope?.(id)
+            return scope ? ctx.get('conversation')?.input?.for?.(scope) : undefined
+          },
+        })
+        const disposeCommand = registerReviewCommand(child, { t: key => reviewText[key] ?? key })
+        const disposeEnter = registerReviewEnter(child, controller, key => reviewText[key] ?? key)
+        ctx.effect(() => () => { disposeCommand?.(); disposeEnter?.(); controller.dispose() }, 'chat-toolbox: /review')
+      })
   }
   // Config form notifications apply saves immediately. The poll supplies the
   // dictionaries and translator availability, and covers hosts without forms.

@@ -32,16 +32,20 @@ export const CHAT_ZH_BREAKER_MS = 60_000
 /** Consecutive rejected batches (other than "service unavailable") before the same pause. */
 const REJECTED_BATCHES_BEFORE_PAUSE = 3
 
+function rejectResponse(error) {
+  const code = error?.code ?? error?.message ?? 'unavailable'
+  const rejection = new Error('translation request rejected')
+  rejection.code = String(code)
+  return rejection
+}
+
 /** Extract `[{ text, zh, error }]` from any supported transport result. */
 function translationsOf(response) {
   if (Array.isArray(response)) return response
   if (!response || typeof response !== 'object') return []
   if ('ok' in response) {
     if (response.ok !== true) {
-      const code = response.error?.code ?? response.error?.message ?? 'unavailable'
-      const error = new Error('translation request rejected')
-      error.code = String(code)
-      throw error
+      throw rejectResponse(response.error)
     }
     return response.value?.translations ?? []
   }
@@ -50,10 +54,11 @@ function translationsOf(response) {
 
 /** Map a thrown error onto the result codes the client understands. */
 export function translationErrorCode(error) {
-  const code = typeof error?.code === 'string' ? error.code : ''
+  const code = typeof error?.code === 'string' ? error.code.toUpperCase().replaceAll('-', '_') : ''
   const message = typeof error?.message === 'string' ? error.message : ''
   if (/TRANSLATION_TIMEOUT|TIMEOUT|ABORT/i.test(code) || /timeout|timed out/i.test(message)) return 'timeout'
-  if (/TRANSLATION_UNAVAILABLE|UNAVAILABLE|SESSION_INACTIVE/i.test(code)
+  if (/SESSION_REQUIRED|SESSION_INACTIVE|FORBIDDEN|BAD_REQUEST/i.test(code)) return 'session'
+  if (/TRANSLATION_UNAVAILABLE|UNAVAILABLE/i.test(code)
     || /unavailable|not configured|not available|fetch failed|ENOTFOUND|ECONN/i.test(message)) return 'unavailable'
   return 'failed'
 }
@@ -111,10 +116,18 @@ export function createChatZhQueue(options = {}) {
   let active = 0
   let requests = 0
   let disposed = false
+  const failures = new Map()
+  let lastSkipped = 0
 
   function report(text, zh, error) {
+    if (error) failures.set(text, error)
+    else failures.delete(text)
     // A detached view must not turn a successful batch into a transport error.
     try { onResult(text, zh, error) } catch { /* Continue with the next fragment. */ }
+  }
+
+  function noteSkipped(count) {
+    if (Number.isSafeInteger(count) && count >= 0) lastSkipped = count
   }
   const cacheGet = text => cache.get(text)
   const cacheSet = (text, zh) => {
@@ -201,6 +214,9 @@ export function createChatZhQueue(options = {}) {
       // is for the old target, so it must not be cached or shown.
       if (startedAt !== generation) return
       const byText = new Map()
+      const value = response && typeof response === 'object' && 'ok' in response ? response.value : response
+        ?? (Array.isArray(response) ? response : undefined)
+      noteSkipped(value?.skipped)
       for (const item of translationsOf(response)) {
         if (!item || typeof item.text !== 'string') continue
         byText.set(item.text, item)
@@ -271,6 +287,8 @@ export function createChatZhQueue(options = {}) {
     inflight.clear()
     attempts.clear()
     parked.clear()
+    failures.clear()
+    lastSkipped = 0
     breakerUntil = rejectedBatches = active = 0
     // Keep the rolling rate limit across switches, including aborted calls.
     const interrupted = [...controllers]
@@ -310,7 +328,7 @@ export function createChatZhQueue(options = {}) {
     stats() {
       return {
         requests, cached: cache.size, pending: pending.size, inflight: inflight.size, active,
-        parked: parked.size, breaker: breakerUntil > now(),
+        parked: parked.size, breaker: breakerUntil > now(), failed: failures.size, skipped: lastSkipped,
       }
     },
     /** The feature was switched off: drop queued work and abort the request in flight. */
@@ -324,6 +342,7 @@ export function createChatZhQueue(options = {}) {
     reset() {
       breakerUntil = 0
       rejectedBatches = 0
+      failures.clear()
       for (const text of parked.keys()) {
         if (!cache.has(text) && !inflight.has(text)) pending.add(text)
       }

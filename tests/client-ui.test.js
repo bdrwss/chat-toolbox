@@ -33,6 +33,7 @@ import {
   zh,
 } from '../src/client.js'
 import { RetentionSettingsPage, settingsZh } from '../src/settings-page.js'
+import { SWITCHES } from '../src/config/domains.js'
 import { SETTINGS_STYLES } from '../src/shared/settings-ui.js'
 import { RETENTION_DEFAULTS } from '../src/config/retention-settings.js'
 
@@ -1099,19 +1100,25 @@ test('every feature switch saves only its own key and diagnostics can be refresh
     tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
   })
   try {
-    const features = ['recallEnabled', 'sidebarActivityBar', 'enhancerEnabled', 'zhEnabled', 'hubEnabled', 'slashMenuZh']
+    const features = ['recallEnabled', 'sidebarActivityBar', 'enhancerEnabled', 'zhEnabled', 'hubEnabled']
+    // Tool switches are consolidated inside the dialog; slashMenuZh remains a
+    // dedicated card on the main page.
+    await act(async () => { tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick() })
     for (const key of features) {
-      const input = tree.root.findByProps({ id: 'dsh-mr-' + key })
+      const input = tree.root.findByProps({ id: 'dsh-mr-all-' + key })
       assert.equal(input.props.checked, true)
       await act(async () => { await input.props.onChange({ target: { checked: false } }) })
       assert.deepEqual(calls.at(-1), [{ op: 'set', path: [key], value: false }])
     }
+    const slashInput = tree.root.findByProps({ id: 'dsh-mr-slashMenuZh' })
+    await act(async () => { await slashInput.props.onChange({ target: { checked: false } }) })
+    assert.deepEqual(calls.at(-1), [{ op: 'set', path: ['slashMenuZh'], value: false }])
     await act(async () => { tree.root.findByProps({ id: 'dsh-mr-translator-dictionary' }).props.onChange() })
     assert.deepEqual(calls.at(-1), [{ op: 'set', path: ['translatorMode'], value: 'dictionary' }])
     const refresh = tree.root.findByProps({ 'aria-label': settingsZh['probe.refresh'] })
     await act(async () => { refresh.props.onClick() })
     assert.equal(tree.root.findAll(n => String(n.props.id).startsWith('dsh-mr-probe-')).length, 6)
-    assert.equal(calls.length, features.length + 1)
+    assert.equal(calls.length, features.length + 2)
   } finally { act(() => tree.unmount()) }
 })
 
@@ -1149,6 +1156,57 @@ test('settings scan counts untranslated rows and translate saves them to the dic
   tree.unmount()
 })
 
+test('settings scan counts the English /timeline row and clears it after translation', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  const savedEntries = []
+  let translatedOnce = false
+  const rows = [
+    { source: 'command', name: 'timeline', description: 'Open Timeline or import a task-tree checkpoint' },
+    { source: 'command', name: 'compact', description: 'Summarize conversation' },
+    { source: 'skill', name: 'office', description: 'Create or edit Office files' },
+  ]
+  const slashTools = {
+    sessionId: () => 's-1',
+    scan: async () => ({ ok: true, value: { rows, overrides: translatedOnce ? { 'command:timeline': '打开时间线' } : {}, incomplete: false } }),
+    translate: async items => ({ ok: true, value: { translations: items.map(i => ({ source: i.source, name: i.name, zh: '译:' + i.name })), skipped: 0 } }),
+    save: async entries => { savedEntries.push(entries); return { ok: true, value: { overrides: entries } } },
+  }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh), slashTools }))
+  })
+  const buttonByLabel = label => tree.root.findAllByType('button').find(b => b.props.children === label)
+  const scan = buttonByLabel(settingsZh.slashScan)
+  await act(async () => { scan.props.onClick() })
+  assert.ok(tree.root.findAllByType('div').some(d => String(d.props.children).includes('扫描到 3 行，其中 1 行未翻译')),
+    'only /timeline is pending: built-in compact and dictionary-covered office are excluded')
+  // Simulate a completed translation: the saved dictionary now has command:timeline.
+  translatedOnce = true
+  await act(async () => { buttonByLabel(settingsZh.slashScan).props.onClick() })
+  assert.ok(tree.root.findAllByType('div').some(d => String(d.props.children).includes('扫描到 3 行，其中 0 行未翻译')),
+    'translated /timeline is no longer counted')
+  tree.unmount()
+})
+
+test('settings scan surfaces an incomplete catalog instead of a clean count', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  const slashTools = {
+    sessionId: () => 's-1',
+    scan: async () => ({ ok: true, value: { rows: [], overrides: {}, incomplete: true } }),
+    translate: async () => ({ ok: true, value: { translations: [], skipped: 0 } }),
+    save: async () => ({ ok: true, value: { overrides: {} } }),
+  }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh), slashTools }))
+  })
+  const scan = tree.root.findAllByType('button').find(b => b.props.children === settingsZh.slashScan)
+  await act(async () => { scan.props.onClick() })
+  assert.ok(tree.root.findAllByType('div').some(d => String(d.props.children).includes(settingsZh.slashScanIncomplete)))
+  tree.unmount()
+})
 test('settings page splits the controls into three tabs without unmounting any of them', async () => {
   const store = createStore({ value: {}, status: 'ready', writable: true })
   const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
@@ -1173,7 +1231,7 @@ test('settings page splits the controls into three tabs without unmounting any o
 
     // Every persisted control stays mounted in every tab; only the panel is hidden.
     const ids = [
-      'dsh-mr-sidebarActivityBar', 'dsh-mr-slashMenuZh', 'dsh-mr-chatZh',
+      'dsh-mr-slashMenuZh', 'dsh-mr-chatZh',
       'dsh-mr-chatZhMode-bilingual', 'dsh-mr-chatZhMode-zh', 'dsh-mr-chatZhTarget',
       'dsh-mr-maxMessages', 'dsh-mr-maxRedo', 'dsh-mr-maxAgeDays',
       'dsh-mr-pruneOnLimit', 'dsh-mr-pruneOnStartup', 'dsh-mr-pruneIntervalMinutes',
@@ -1183,7 +1241,6 @@ test('settings page splits the controls into three tabs without unmounting any o
       for (const id of ids) assert.equal(tree.root.findAll(node => node.props.id === id).length, 1, `${id} is mounted once`)
     }
     assertMounted()
-    assert.equal(control('dsh-mr-sidebarActivityBar').props.type, 'checkbox')
     assert.equal(control('dsh-mr-slashMenuZh').props.type, 'checkbox')
     assert.equal(control('dsh-mr-chatZh').props.type, 'checkbox')
     assert.equal(control('dsh-mr-pruneOnLimit').props.type, 'checkbox')
@@ -1261,6 +1318,127 @@ test('data and cleanup drafts save and reset independently without changing tool
     assert.deepEqual(calls[3], ops({ pruneIntervalMinutes, pruneOnLimit, pruneOnStartup }))
     assert.equal(calls.length, 4)
     assert.equal(control('slashMenuZh').props.checked, false)
+  } finally { act(() => tree.unmount()) }
+})
+
+
+// --- consolidated switch display & “Switch settings” dialog --------------------
+
+test('tool page shows no inline tool switches, only a Switch settings button', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    // No tool switch is rendered inline; every switch lives in the dialog.
+    for (const key of SWITCHES) {
+      assert.equal(tree.root.findAll(node => node.props.id === 'dsh-mr-' + key).length, 0, key + ' not inline')
+      assert.equal(tree.root.findAll(node => node.props.id === 'dsh-mr-all-' + key).length, 0, key + ' hidden until opened')
+    }
+    const settingsButton = tree.root.findByProps({ id: 'dsh-mr-more-switches' })
+    assert.equal(settingsButton.children[0], settingsZh.switchSettings)
+    assert.equal(settingsButton.props['aria-haspopup'], 'dialog')
+    assert.equal(settingsButton.props['aria-expanded'], false)
+  } finally { act(() => tree.unmount()) }
+})
+
+test('Switch settings stays viewable while read-only but its switches cannot be changed', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: false })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return false } }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    const button = tree.root.findByProps({ id: 'dsh-mr-more-switches' })
+    assert.equal(button.props.disabled, false, 'dialog can still be opened to view switches')
+    await act(async () => { button.props.onClick() })
+    const input = tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' })
+    assert.equal(input.props.checked, true)
+    assert.equal(input.props.disabled, true, 'individual switches stay disabled when read-only')
+  } finally { act(() => tree.unmount()) }
+})
+
+test('Switch settings dialog lists every switch and preserves state across reopen', async () => {
+  const calls = []
+  const store = createStore({ value: { versionTimelineEnabled: false }, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate(ops) { calls.push(ops); store.set({ value: { ...store.getSnapshot().value, [ops[0].path[0]]: ops[0].value }, status: 'ready', writable: true }); return true } }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    await act(async () => { tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick() })
+    const dialog = tree.root.findByProps({ role: 'dialog' })
+    assert.ok(dialog, 'dialog opened')
+    assert.equal(tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props['aria-expanded'], true)
+    // All switches are present in the dialog with unique, prefixed ids.
+    for (const key of SWITCHES) {
+      assert.equal(tree.root.findAll(node => node.props.id === 'dsh-mr-all-' + key).length, 1, key + ' in dialog')
+    }
+    const off = tree.root.findByProps({ id: 'dsh-mr-all-versionTimelineEnabled' })
+    assert.equal(off.props.checked, false, 'dialog reflects stored value')
+
+    // Toggling a switch writes through the shared form immediately.
+    const inDialog = tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' })
+    assert.equal(inDialog.props.checked, true)
+    await act(async () => { inDialog.props.onChange({ target: { checked: false } }) })
+    assert.deepEqual(calls.at(-1), [{ op: 'set', path: ['recallEnabled'], value: false }])
+    assert.equal(tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' }).props.checked, false, 'dialog row synced')
+
+    // Toggle the same switch again; the immediate write uses the same form path.
+    const recall = tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' })
+    await act(async () => { recall.props.onChange({ target: { checked: true } }) })
+    assert.equal(tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' }).props.checked, true, 'dialog row updated')
+
+    // Close via the close button, then reopen: saved state persists.
+    await act(async () => { tree.root.findByProps({ 'aria-label': settingsZh.close }).props.onClick() })
+    assert.equal(tree.root.findAll(node => node.props.role === 'dialog').length, 0, 'dialog closed')
+    await act(async () => { tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick() })
+    assert.equal(tree.root.findByProps({ id: 'dsh-mr-all-recallEnabled' }).props.checked, true, 'state persisted after reopen')
+  } finally { act(() => tree.unmount()) }
+})
+
+
+test('tools tab stacks cards in two independent content-height columns', async () => {
+  const store = createStore({ value: {}, status: 'ready', writable: true })
+  const form = { getSnapshot: store.getSnapshot, subscribe: store.subscribe, async mutate() { return true } }
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+  })
+  try {
+    const panels = tree.root.findAll(node => node.props.id === 'dsh-mr-panel-tools')
+    assert.equal(panels.length, 1)
+    const columns = tree.root.findAll(node => node.props.className === 'dsh-mr-columns')
+    assert.equal(columns.length, 1, 'one two-column container')
+    const colDivs = tree.root.findAll(node => node.props.className === 'dsh-mr-column')
+    assert.equal(colDivs.length, 2, 'two independent columns')
+
+    // Each column owns its own cards; the tool card and slash dictionary are in
+    // the first column, translator and chat Chinese in the second.
+    const isCard = node => typeof node.props.className === 'string' && /(^|\s)dsh-mr-card(\s|$)/.test(node.props.className)
+    const first = colDivs[0].findAll(isCard)
+    const second = colDivs[1].findAll(isCard)
+    const toolsCard = first.find(card => card.props['aria-labelledby'] === 'dsh-mr-features-title')
+    assert.ok(toolsCard, 'tools card in first column')
+    // The Switch settings button is the header control, not a bottom action row.
+    assert.equal(tree.root.findAll(node => node.props.id === 'dsh-mr-more-switches').length, 1)
+    assert.equal(toolsCard.findAll(node => node.props.className === 'dsh-mr-card-actions').length, 0, 'no bottom action row')
+    assert.ok(first.some(card => card.props['aria-labelledby'] === 'dsh-mr-slashMenuZh-card-title'), 'slash dictionary in first column')
+    assert.ok(second.some(card => card.props['aria-labelledby'] === 'dsh-mr-translator-title'), 'translator card in second column')
+    assert.ok(second.some(card => card.props['aria-labelledby'] === 'dsh-mr-chatZh-card-title'), 'chat zh card in second column')
+
+    // The layout CSS must not stretch row-mates to equal height.
+    assert.match(SETTINGS_STYLES, /\.dsh-mr-columns\{display:flex;flex-direction:column/)
+    assert.match(SETTINGS_STYLES, /\.dsh-mr-columns\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)[^}]*align-items:start/)
+
+    // A collapsed details disclosure renders no body children visible (native
+    // details owns it), so the card stays compact by content height alone.
+    const slashDetails = tree.root.findAll(node => node.props.className === 'dsh-mr-details')
+    assert.ok(slashDetails.length >= 1, 'slash dictionary disclosure present')
   } finally { act(() => tree.unmount()) }
 })
 

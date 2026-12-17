@@ -271,7 +271,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   const instance = Object.create(ChatToolboxService.prototype)
   // Pin this list independently of both generated Remote descriptions.
   const methods = [
-    'archiveChild', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
+    'advisorReview', 'archiveChild', 'codeReview', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
     'purgeResidues', 'recall', 'restoreVersion',
     'reviewTools', 'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
     'translateSlash', 'uiOptions', 'undoRecall', 'versions',
@@ -286,7 +286,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 25)
+  assert.equal(manifest.invocations.length, 27)
   assert.deepEqual(Object.keys(TYPERT_REMOTE.methods).sort(), [
     ...methods.map(method => `chatToolbox/${method}`),
     'promptEnhancer/enhance', 'promptEnhancer/listModels', 'promptEnhancer/preview',
@@ -337,7 +337,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   }
   // The Host always reports chatZhTranslator, so the manifest type must carry it.
   const uiOptionsType = servicesByKey.get('chatToolbox').types.find(type => type.name === 'UiOptionsResult')
-  assert.match(uiOptionsType.declaration, /chatZhTarget: string; chatZhTranslator: boolean; chatZhDict: Record<string, string>/)
+  assert.match(uiOptionsType.declaration, /chatZhTarget: string; chatZhTranslator: boolean; translatorMode: "host" \| "dictionary"; chatZhDict: Record<string, string>/)
 })
 
 test('expert reads preserve old requests and carry the optional kind all the way to the store', async () => {
@@ -657,6 +657,58 @@ test('scanSlash lists command and skill rows for a session', async t => {
     { source: 'skill', name: 'office', description: 'Create or edit Office files' },
   ])
   assert.deepEqual(res.overrides, {}, 'scan carries the persisted dictionary for client reconcile')
+  assert.equal(res.incomplete, false, 'a readable command catalog is a complete scan')
+})
+
+test('scanSlash includes global commands when the session has no live agent', async t => {
+  // Regression: DSH registers /timeline in the global command layer via
+  // ctx.inject(['commands']). The old agent-only guard skipped every command
+  // whenever agents.get(sessionId) was undefined (cold/archived session), so the
+  // menu showed an English /timeline row that the scan never counted.
+  const host = await createMockHost(t)
+  host.ctx.provide('commands')
+  host.ctx.commands = {
+    list: agent => {
+      assert.equal(agent, undefined, 'global view is read when no live agent exists')
+      return [
+        { name: 'bots', description: 'Open the Bots panel' },
+        { name: 'timeline', description: 'Open Timeline or import a task-tree checkpoint' },
+      ]
+    },
+  }
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => [] }
+  const res = await host.service.scanSlash({ sessionId: 's-cold' })
+  assert.deepEqual(res.rows, [
+    { source: 'command', name: 'bots', description: 'Open the Bots panel' },
+    { source: 'command', name: 'timeline', description: 'Open Timeline or import a task-tree checkpoint' },
+  ])
+  assert.equal(res.incomplete, false)
+})
+
+test('scanSlash passes the exact agent for a live session so scoped shadows match the menu', async t => {
+  const host = await createMockHost(t)
+  const agent = { id: 's-1' }
+  host.agentsMap.set('s-1', agent)
+  host.ctx.provide('commands')
+  let listedWith
+  host.ctx.commands = { list: a => { listedWith = a; return [{ name: 'timeline', description: 'Open Timeline' }] } }
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => [] }
+  await host.service.scanSlash({ sessionId: 's-1' })
+  assert.equal(listedWith, agent, 'the exact receiving agent is used when present')
+})
+
+test('scanSlash flags an incomplete scan instead of silently dropping commands', async t => {
+  const host = await createMockHost(t)
+  host.agentsMap.set('s-1', { id: 's-1' })
+  host.ctx.provide('commands')
+  host.ctx.commands = { list: () => { throw new Error('catalog unavailable') } }
+  host.ctx.provide('skills')
+  host.ctx.skills = { list: async () => [{ name: 'office', description: 'Create or edit Office files' }] }
+  const res = await host.service.scanSlash({ sessionId: 's-1' })
+  assert.equal(res.incomplete, true, 'a failed command catalog is reported, not hidden')
+  assert.deepEqual(res.rows, [{ source: 'skill', name: 'office', description: 'Create or edit Office files' }])
 })
 
 test('scanSlash reads the Session-addressed skill catalog the slash menu uses', async t => {
@@ -785,6 +837,71 @@ test('translateChat translates each fragment and isolates per-item failures', as
     { text: 'offline here', zh: null, error: 'unavailable' },
   ])
   assert.equal(res.skipped, 0)
+})
+
+test('translateChat adds an active session only when the translator requires it', async t => {
+  const host = await createMockHost(t)
+  const specs = []
+  let requiresSession = true
+  host.agentsMap.set('session-1', { id: 'session-1' })
+  host.ctx.provide('translator')
+  host.ctx.translator = {
+    resolve: (spec) => {
+      specs.push(spec)
+      if (requiresSession && spec.sessionId === undefined) {
+        const error = new Error('paid route needs a session')
+        error.code = 'TRANSLATION_SESSION_REQUIRED'
+        throw error
+      }
+      return spec
+    },
+    translate: async spec => `中文:${spec.text}`,
+  }
+  const result = await host.service.translateChat({
+    texts: ['First error', 'Second error'], sessionId: 'session-1',
+  })
+  assert.equal(result.translations.length, 2)
+  assert.equal(specs[0].sessionId, undefined, 'anonymous/stateless resolution is tried first')
+  assert.equal(specs[1].sessionId, 'session-1', 'the same batch reuses the active session')
+  assert.equal(specs.at(-1).sessionId, 'session-1')
+
+  requiresSession = false
+  specs.length = 0
+  await host.service.translateChat({ texts: ['Stateless again'] })
+  assert.equal(specs[0].sessionId, undefined, 'no session is guessed or attached without a request')
+
+  requiresSession = false
+  const cold = await host.service.translateChat({ texts: ['Cold session anonymous'], sessionId: 'missing-session' })
+  assert.equal(cold.translations[0].zh, '中文:Cold session anonymous', 'anonymous translation does not require an active agent')
+  requiresSession = true
+  const inactive = await host.service.translateChat({ texts: ['No active session'], sessionId: 'missing-session' })
+  assert.equal(inactive.translations[0].error, 'session', 'a required durable session reports the session error')
+  // A supplied but unnecessary Session stays omitted on anonymous routes.
+  requiresSession = false
+  host.agentsMap.set('session/with spaces', { id: 'session/with spaces' })
+  await host.service.translateChat({ texts: ['Arbitrary session id'], sessionId: ' session/with spaces ' })
+  assert.equal(specs.at(-1).sessionId, undefined, 'stateless routes still omit a supplied but unnecessary session')
+  requiresSession = true
+  await host.service.translateChat({ texts: ['Needs opaque session'], sessionId: ' session/with spaces ' })
+  assert.equal(specs.at(-1).sessionId, 'session/with spaces', 'session ids are opaque strings, trimmed but not restricted to slug syntax')
+})
+
+test('translateChat protects quoted paths and variables before calling the provider', async t => {
+  const host = await createMockHost(t)
+  const sent = []
+  host.ctx.provide('translator')
+  host.ctx.translator = {
+    resolve: spec => spec,
+    translate: async (spec) => {
+      sent.push(spec.text)
+      return spec.text.replace('Cannot find module', '找不到模块')
+    },
+  }
+  const original = 'Cannot find module "foo" in C:\\work\\app.js with $PATH'
+  const result = await host.service.translateChat({ texts: [original] })
+  assert.equal(sent[0].includes('C:\\work\\app.js'), false)
+  assert.equal(sent[0].includes('$PATH'), false)
+  assert.equal(result.translations[0].zh, '找不到模块 "foo" in C:\\work\\app.js with $PATH')
 })
 
 test('translateChat caps the batch, skips long and duplicate fragments, and honours the configured target', async t => {
@@ -1104,7 +1221,7 @@ test('saveSlashOverrides merges and persists the dictionary', async t => {
 
 test('recall removes pending next-step steering message in place without forking', async t => {
   const host = await createMockHost(t)
-  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 25), true)
+  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 27), true)
   const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
   host.sessionsMap.set('s-1', session)
   host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

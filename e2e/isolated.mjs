@@ -10,12 +10,12 @@ import { spawnOwned, stopOwned } from './lib/process.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const suites = new Map([
-  ['smoke', './smoke.mjs'], ['hub', './hub-dom.mjs'], ['workspace', './workspace-dom.mjs'],
+  ['smoke', './smoke.mjs'], ['advisor-review', './advisor-review-dom.mjs'], ['hub', './hub-dom.mjs'], ['workspace', './workspace-dom.mjs'],
   ['sidebar-icons', './sidebar-icon-stability.mjs'], ['sidebar-footer', './sidebar-footer-spacing.mjs'],
   ['sidebar-notices', './sidebar-notices.mjs'], ['sidebar-performance', './sidebar-performance.mjs'],
 ])
 const windows = process.platform === 'win32'
-const usage = 'Usage: node e2e/isolated.mjs <absolute-local.tgz> [smoke|hub|workspace|sidebar-icons|sidebar-footer|sidebar-notices|sidebar-performance|all]'
+const usage = 'Usage: node e2e/isolated.mjs <absolute-local.tgz> [smoke|advisor-review|hub|workspace|sidebar-icons|sidebar-footer|sidebar-notices|sidebar-performance|all]'
 
 async function isolate() {
   const parent = join(root, '.validation')
@@ -165,13 +165,26 @@ export async function runCli(argv, runSmoke) {
       stage = name + ' browser checks (requires Chromium or E2E_BROWSER)'
       console.log('Running ' + name)
       watchdog = setTimeout(() => { console.error('Timeout during ' + stage); process.exit(1) }, 360_000)
+      let fixture
       try {
-        if (name === 'smoke') {
+        if (name === 'smoke' || name === 'advisor-review') {
+          if (name === 'advisor-review') {
+            stage = 'preparing loopback advisor models'
+            fixture = await (await import('./lib/advisor-provider.mjs')).createAdvisorProvider()
+            process.env.TOOLBOX_FIXTURE_CREDENTIAL = 'local-fixture-only'
+            const configPath = join(profile, 'cordis.patch.yml')
+            await writeFile(configPath, await readFile(configPath, 'utf8') + fixture.patch)
+          }
           stage = 'starting local DSH web'
           server = cli(['--profile', 'web', '--host', '127.0.0.1', '--no-open', '--port', '0'], true)
           const address = await webReady(server)
-          stage = 'PromptCraft smoke'
-          await runSmoke(address)
+          if (name === 'smoke') {
+            stage = 'PromptCraft smoke'
+            await runSmoke(address)
+          } else {
+            stage = 'advisor menu and conversation reviews'
+            await (await import('./advisor-review-dom.mjs')).run(address, fixture.stats)
+          }
         } else {
           // Bundle fixture inputs from the installed tarball, not a stale checkout.
           process.chdir(installed)
@@ -188,6 +201,11 @@ export async function runCli(argv, runSmoke) {
         clearTimeout(watchdog)
         stopOwned(server)
         server = undefined
+        if (fixture) {
+          fixture.dispose()
+          delete process.env.TOOLBOX_FIXTURE_CREDENTIAL
+          console.log('  Local advisor fixture counts', fixture.stats)
+        }
       }
     }
   } catch (error) {

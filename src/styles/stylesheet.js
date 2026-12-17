@@ -59,14 +59,21 @@ const PERSISTENT_STATUS = `
 
 /** Mount once for all composers and settings pages. The activity bar has
  *  its own lifetime so switching it off restores the host sidebar. */
-export const COMBINED_STYLES = `${MESSAGE_RECALL_STYLES}${CHAT_ZH_STYLES}${PROMPT_STYLES}${ACTION_STYLES}${CONNECTOR_ACTIONS}${PRESET_PICKER}${PERSISTENT_STATUS}`
+// Base styles are always mounted. Feature-specific overrides are injected only
+// while their switch is on, so disabling a feature restores the native layout.
+export const BASE_STYLES = `${MESSAGE_RECALL_STYLES}${CHAT_ZH_STYLES}${PROMPT_STYLES}${ACTION_STYLES}`
+export const CONNECTOR_STYLES = CONNECTOR_ACTIONS
+export const PRESET_PICKER_STYLES = PRESET_PICKER
+export const PERSISTENT_STATUS_STYLES = PERSISTENT_STATUS
+/** Backward-compatible aggregate used by older hosts and the artifact assertion. */
+export const COMBINED_STYLES = `${BASE_STYLES}${CONNECTOR_STYLES}${PRESET_PICKER_STYLES}${PERSISTENT_STATUS_STYLES}`
 
 /** Inject the combined stylesheet into document.head; returns its disposer. */
-export function mountStylesheet() {
+export function mountStylesheet({ connectorImport = true, experts = true, persistentStatus = true } = {}) {
   if (typeof document === 'undefined' || !document.head) return () => {}
   const style = document.createElement('style')
   style.setAttribute(STYLE_ELEMENT_ATTR, '')
-  style.textContent = COMBINED_STYLES
+  style.textContent = `${BASE_STYLES}${connectorImport ? CONNECTOR_STYLES : ''}${experts ? PRESET_PICKER_STYLES : ''}${persistentStatus ? PERSISTENT_STATUS_STYLES : ''}`
   document.head.appendChild(style)
   return () => { style.remove() }
 }

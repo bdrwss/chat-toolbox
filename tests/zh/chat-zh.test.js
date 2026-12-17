@@ -29,12 +29,13 @@ import {
   normalizeUiOptions,
   createUiOptionsTracker,
 } from '../../src/client.js'
+import { protectChatText } from '../../src/zh/chat/classify.js'
 
 const { act } = renderer
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const zhOf = text => '译:' + text
 const echo = async texts => ({ translations: texts.map(text => ({ text, zh: zhOf(text) })) })
-const LIVE_OFF = { ready: true, enabled: true, mode: 'bilingual', dict: mergeChatZhDict({}) }
+const LIVE_OFF = { ready: true, enabled: true, mode: 'bilingual', translator: undefined, translatorMode: 'host', dict: mergeChatZhDict({}) }
 
 /* ------------------------------------------------------------------ */
 /* dictionary and classification                                       */
@@ -100,8 +101,8 @@ test('commands, code, globs, and error codes are data, never prose', () => {
   assert.equal(skipReason('npm test'), 'command')
   assert.equal(skipReason('git status'), 'command')
   assert.equal(skipReason('npm run build && npm test'), 'command')
-  assert.equal(skipReason('pytest -q'), 'flag', 'an option anywhere in the value marks a command')
-  assert.equal(skipReason('git commit -m "fix: typo"'), 'code', 'a quoted argument is code')
+  assert.equal(skipReason('pytest -q'), 'command', 'a known executable with options stays a command')
+  assert.equal(skipReason('git commit -m "fix: typo"'), 'command', 'a known shell invocation stays data')
   assert.equal(skipReason('const value = compute(input)'), 'code')
   assert.equal(skipReason('{"pattern": "**/*.ts"}'), 'code')
   assert.equal(skipReason('pattern: **/*.ts'), 'glob')
@@ -110,6 +111,32 @@ test('commands, code, globs, and error codes are data, never prose', () => {
   assert.equal(skipReason("Cannot find module 'foo'"), null)
   assert.equal(skipReason('I tried X; it failed'), null)
   assert.equal(skipReason('Note: something failed'), null)
+})
+
+test('natural-language errors remain translatable even when they quote data-like values', () => {
+  for (const text of [
+    'Cannot find module "foo"',
+    'Failed to parse JSON: unexpected token "x"',
+    'The "build" step failed',
+    'Click <retry> to continue',
+    'The build failed because $PATH is invalid',
+  ]) assert.equal(skipReason(text), null, text)
+  assert.equal(skipReason('Error: Cannot find module "foo"'), null)
+  // Obvious code and shell invocations are still excluded.
+  assert.equal(skipReason('const value = compute(input)'), 'code')
+  assert.equal(skipReason('git commit -m "fix: typo"'), 'command')
+})
+
+test('protected error fragments survive translation and tampering is rejected', () => {
+  const original = 'Cannot find module "foo" in C:\\work\\app.js or $PATH'
+  const protectedText = protectChatText(original)
+  assert.match(protectedText.text, /ZX\d+XZ/)
+  assert.equal(protectedText.text.includes('C:\\work\\app.js'), false)
+  const translated = protectedText.text.replace('Cannot find module', '找不到模块')
+  assert.equal(protectedText.restore(translated), '找不到模块 "foo" in C:\\work\\app.js or $PATH')
+  const missing = translated.replace(/ZX\d+XZ/, '')
+  assert.equal(protectedText.restore(missing), null, 'dropping a placeholder fails closed')
+  assert.equal(protectChatText('Plain error').restore('普通错误'), '普通错误')
 })
 
 test('classifyChatText separates dictionary, prose, and skips', () => {
@@ -845,6 +872,8 @@ test('disabling restores everything and stops requests', async () => {
     guard.dom.fire([{ type: 'characterData', target: summary }])
     await sleep(20)
     assert.equal(rec.requested.length, 1, 'a disabled guard never asks again')
+    const { getChatZhActivity } = await import('../../src/zh/chat/live.js')
+    assert.deepEqual(getChatZhActivity(), { phase: 'idle', failed: 0, skipped: 0, error: null })
   } finally {
     guard.dispose()
   }
@@ -1468,7 +1497,7 @@ test('the header toggle cycles bilingual, Chinese-only, off and persists the cho
     assert.equal(button.props['aria-label'], 'chatZh.toggleBilingual')
     act(() => { button.props.onClick() })
     assert.deepEqual(writes, [{ chatZh: true, chatZhMode: 'zh' }])
-    assert.equal(tree.root.findByType('button').props['aria-label'], 'chatZh.toggleZh')
+    assert.equal(tree.root.findByType('button').props['aria-label'], 'chatZh.toggleZh · chatZh.toggleSaving')
     act(() => { tree.root.findByType('button').props.onClick() })
     assert.deepEqual(writes[1], { chatZh: false, chatZhMode: 'zh' })
   } finally {
@@ -1489,9 +1518,39 @@ test('the header toggle returns to the saved choice when the config form refuses
     await act(async () => { tree.root.findByType('button').props.onClick() })
     await act(async () => { await sleep(10) })
     assert.equal(getChatZhLive().mode, 'bilingual', 'a refused write puts the saved choice back')
-    assert.equal(tree.root.findByType('button').props['aria-label'], 'chatZh.toggleBilingual')
+    assert.equal(tree.root.findByType('button').props['aria-label'], 'chatZh.toggleBilingual · chatZh.toggleSaveFailed')
   } finally {
     act(() => { tree.unmount() })
+    setChatZhConfigWriter(null)
+    setChatZhLive({ ...LIVE_OFF })
+  }
+})
+
+test('an older failed header write cannot roll back a newer successful choice', async () => {
+  let rejectFirst
+  let writes = 0
+  setChatZhConfigWriter(() => {
+    writes += 1
+    return writes === 1
+      ? new Promise((_, reject) => { rejectFirst = reject })
+      : Promise.resolve(true)
+  })
+  setChatZhLive({ ...LIVE_OFF })
+  let tree
+  await act(async () => {
+    tree = renderer.create(React.createElement(ChatZhToggleButton, { t: key => key }))
+  })
+  try {
+    await act(async () => { tree.root.findByType('button').props.onClick() })
+    await act(async () => { tree.root.findByType('button').props.onClick() })
+    rejectFirst(false)
+    await act(async () => { await sleep(10) })
+    assert.equal(getChatZhLive().enabled, false, 'the newest off state survives the older failure')
+    assert.equal(getChatZhLive().mode, 'zh')
+    assert.equal(getChatZhLive().write.phase, 'saved')
+    assert.equal(tree.root.findByType('button').props['aria-label'].startsWith('chatZh.toggleOff'), true)
+  } finally {
+    await act(async () => { tree.unmount() })
     setChatZhConfigWriter(null)
     setChatZhLive({ ...LIVE_OFF })
   }
@@ -1594,6 +1653,10 @@ test('the settings section says when no translator service is mounted', async ()
   try {
     assert.ok(tree.root.findAll(el => el.props.children === 'chatZhNoTranslator').length > 0)
     await act(async () => { setChatZhLive({ translator: true }) })
+    assert.equal(tree.root.findAll(el => el.props.children === 'chatZhNoTranslator').length, 0)
+    await act(async () => { setChatZhLive({ translator: false, translatorMode: 'dictionary' }) })
+    assert.ok(tree.root.findAll(el => typeof el.props.children === 'string'
+      && el.props.children === 'chatZhDictionaryActive').length > 0)
     assert.equal(tree.root.findAll(el => el.props.children === 'chatZhNoTranslator').length, 0)
   } finally {
     act(() => { tree.unmount() })

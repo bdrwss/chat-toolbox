@@ -133,11 +133,13 @@ export const withRecall = Base => class RecallHost extends Base {
 
   async versions(request, signal) {
     this.checkRecall(signal)
+    if (!enabled(this.config, 'versionTimelineEnabled')) throw failure('disabled', 'The version timeline is turned off')
     return listVersions(this, request.sessionId, signal)
   }
 
   async restoreVersion(request, signal) {
     this.checkRecall(signal)
+    if (!enabled(this.config, 'versionTimelineEnabled')) throw failure('disabled', 'The version timeline is turned off')
     return openVersion(this, request, signal)
   }
 

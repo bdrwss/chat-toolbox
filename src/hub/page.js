@@ -68,7 +68,7 @@ function HubContent({ remote, t, startSession, sessionId: explicitSessionId, sel
     h(ToastViewport, { toasts: toasts.toasts, onDismiss: toasts.dismiss, closeLabel: t('hubCloseToast') }))
 }
 
-export function registerHub(ctx, remote) {
+export function registerHub(ctx, remote, tabs = {}) {
   const t = ctx.locale.bind(NS)
   // Starting a session with one preset is the Host workspace UI's own action;
   // a build without it leaves 「使用」 unavailable instead of failing the page.
@@ -80,6 +80,10 @@ export function registerHub(ctx, remote) {
   const selection = ctx.uiWorkspace?.selection
   const disposers = []
   for (const { tab, label, order } of TABS) {
+    // Each tab owns an independent switch so an overlapping official feature can
+    // take over one tab without hiding the other.
+    const enabled = tab === 'experts' ? (tabs.expertsEnabled ?? (() => true)) : (tabs.skillsEnabled ?? (() => true))
+    if (!enabled()) continue
     // The host unmounts inactive tabs. Keep each filter local to its registration.
     const search = { query: '' }
     try {

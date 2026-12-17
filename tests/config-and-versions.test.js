@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { readFile, writeFile } from 'node:fs/promises'
 import { ConfigSchema, fields } from '../src/config/schema.js'
-import { DOMAIN_KEYS, featureFlags, liveConfig, mutateDomain, readDomain, scopedForm } from '../src/config/domains.js'
+import { DOMAIN_KEYS, featureFlags, liveConfig, mutateDomain, readDomain, scopedForm, SWITCHES } from '../src/config/domains.js'
 import { VersionHistory } from '../src/host/versions.js'
 
 test('schema ownership is exhaustive, exclusive and stable for volatile opt-outs', () => {
@@ -14,8 +14,8 @@ test('schema ownership is exhaustive, exclusive and stable for volatile opt-outs
     assert.deepEqual(Object.keys(group).sort(), [...DOMAIN_KEYS[domain]].sort())
   }
   const flags = featureFlags(liveConfig(ConfigSchema({})))
-  assert.deepEqual(Object.keys(flags).sort(), ['enhancerEnabled', 'hubEnabled', 'recallEnabled', 'sidebarActivityBar', 'zhEnabled'])
-  assert.ok(Object.values(flags).every(Boolean))
+  assert.deepEqual(Object.keys(flags).sort(), [...SWITCHES].sort())
+  assert.deepEqual(SWITCHES.filter(key => !flags[key]), ['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled'])
   const raw = ConfigSchema({ sidebarActivityBar: false, chatZh: false, tools: { hubEnabled: false }, zh: { chatZh: true } })
   const view = liveConfig(raw)
   assert.equal(view.chatZh.get(), true)

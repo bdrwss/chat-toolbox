@@ -33,7 +33,7 @@ export const CONFIG_FORM_ID = 'chat-toolbox'
  * @param ctx - Client context with `slots`, `locale`, and `remote.promptEnhancer`.
  * @param remote - The `ctx.remote.promptEnhancer` namespace.
  */
-export function mountEnhancerSurfaces(ctx, remote) {
+export function mountEnhancerSurfaces(ctx, remote, { rewriteEnabled = true } = {}) {
   ctx.effect(
     () => ctx.locale.register(ENHANCER_NS, { zh, en, ja, ko }),
     'prompt-enhancer: dictionaries',
@@ -103,7 +103,7 @@ export function mountEnhancerSurfaces(ctx, remote) {
       inputFor,
     })
     actions.rewrite = rewrite
-    formCtx.effect(() => {
+    if (rewriteEnabled) formCtx.effect(() => {
       const unregister = registerRewriteTrigger(ctx, rewrite, t)
       return () => { unregister?.(); rewrite.dispose() }
     }, 'prompt-enhancer: /rewrite trigger')

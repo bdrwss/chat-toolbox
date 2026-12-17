@@ -32,7 +32,9 @@ import { CHAT_ZH_DEFAULTS, createChatZhLookup } from './dict.js'
 import { isChatProse, splitChatSegments, stripErrorPrefix } from './classify.js'
 import { createChatZhQueue } from './queue.js'
 import { createChatZhRenderer, ZH_LINE_ATTR } from './render.js'
-import { addChatZhRefreshHook, getChatZhLive } from './live.js'
+import {
+  addChatZhRefreshHook, addChatZhRetryHook, getChatZhLive, setChatZhActivity,
+} from './live.js'
 import { CANDIDATE_SELECTOR, CHAT_HEADER, CHAT_NODE, CHAT_ROW_HINT, CONTEXT_SELECTOR, ROW_SELECTOR } from '../../shared/dom-probes.js'
 
 /** Expanded bodies and code are never read: the official CoT layer owns reasoning bodies. */
@@ -140,6 +142,28 @@ export function mountChatZhGuard(options = {}) {
   const waiting = new Map()
   const dirty = new Set()
   const dirtyLines = new Set()
+  let activityTimer = null
+  let lastActivityKey = ''
+
+  const publishActivity = () => {
+    activityTimer = null
+    if (disposed) return
+    const stats = queue.stats()
+    const error = [...warned].at(-1) ?? null
+    const phase = stats.breaker ? 'paused'
+      : stats.failed > 0 ? (stats.active > 0 || stats.pending > 0 ? 'translating' : 'partial')
+        : stats.active > 0 ? 'translating'
+          : stats.pending > 0 || stats.parked > 0 ? 'waiting' : 'idle'
+    const nextError = phase === 'paused' || phase === 'partial' || phase === 'error' ? error : null
+    const key = JSON.stringify([phase, stats.failed, stats.skipped, nextError])
+    if (key === lastActivityKey) return
+    lastActivityKey = key
+    setChatZhActivity({ phase, failed: stats.failed, skipped: stats.skipped, error: nextError })
+  }
+  const scheduleActivity = () => {
+    if (activityTimer !== null) return
+    activityTimer = setTimeout(publishActivity, 250)
+  }
 
   const queue = createChatZhQueue({
     translate: options.translate ?? (async () => ({ translations: [] })),
@@ -150,6 +174,7 @@ export function mountChatZhGuard(options = {}) {
         warned.add(error)
         try { console.warn(`chat-toolbox: chat zh translation failed (${error})`) } catch { /* no console */ }
       }
+      scheduleActivity()
       if (zh && waiting.has(text)) {
         for (const element of waiting.get(text)) dirty.add(element)
         schedule()
@@ -332,6 +357,9 @@ export function mountChatZhGuard(options = {}) {
       renderer.restoreAllTexts()
       if (wasActive) queue.cancel()
       wasActive = false
+      warned.clear()
+      lastActivityKey = ''
+      setChatZhActivity({ phase: 'idle', failed: 0, skipped: 0, error: null })
       reset()
       return
     }
@@ -454,13 +482,20 @@ export function mountChatZhGuard(options = {}) {
     childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: WATCHED_ATTRIBUTES,
   })
   const removeHook = addChatZhRefreshHook(applyAll)
+  const removeRetryHook = addChatZhRetryHook(() => {
+    if (!disposed && wasActive && getState().enabled !== false) queue.reset()
+    lastActivityKey = ''
+    scheduleActivity()
+  })
   applyAll()
 
   return () => {
     disposed = true
     removeHook()
+    removeRetryHook()
     observer.disconnect()
     if (timer !== null) { clearTimeout(timer); timer = null }
+    if (activityTimer !== null) { clearTimeout(activityTimer); activityTimer = null }
     queue.dispose()
     reset()
     renderer.dispose()

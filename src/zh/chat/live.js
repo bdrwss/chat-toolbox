@@ -27,13 +27,18 @@ const DEFAULT_STATE = {
    * mounted; `undefined` while unknown (an older Host never says).
    */
   translator: undefined,
+  translatorMode: 'host',
   dict: { ...CHAT_ZH_DEFAULTS },
+  write: { token: 0, phase: 'idle' },
 }
 
 let state = { ...DEFAULT_STATE }
 const listeners = new Set()
 const refreshHooks = new Set()
+const retryHooks = new Set()
 let configWriter = null
+let writeSequence = 0
+let activity = { phase: 'idle', failed: 0, skipped: 0, error: null }
 
 /** Current live state: `{ ready, enabled, mode, target, translator, dict }`. */
 export function getChatZhLive() {
@@ -58,7 +63,11 @@ export function setChatZhLive(next = {}) {
     mode: next.mode === undefined ? state.mode : (next.mode === 'zh' ? 'zh' : 'bilingual'),
     target: typeof next.target === 'string' && next.target.trim() !== '' ? next.target.trim() : state.target,
     translator: typeof next.translator === 'boolean' ? next.translator : state.translator,
+    translatorMode: next.translatorMode === 'dictionary' ? 'dictionary' : next.translatorMode === 'host' ? 'host' : state.translatorMode,
     dict: next.dict ?? state.dict,
+    write: next.write && typeof next.write.phase === 'string'
+      ? { token: Number(next.write.token) || state.write.token, phase: next.write.phase }
+      : state.write,
   }
   for (const hook of [...refreshHooks]) {
     try { hook() } catch { /* one faulty guard must not starve the others */ }
@@ -66,6 +75,38 @@ export function setChatZhLive(next = {}) {
   for (const listener of [...listeners]) {
     try { listener() } catch { /* ignore subscriber errors */ }
   }
+}
+
+/** Translation activity is deliberately separate from the config state. */
+export function getChatZhActivity() {
+  return activity
+}
+
+export function setChatZhActivity(next = {}) {
+  activity = {
+    phase: ['idle', 'waiting', 'translating', 'partial', 'paused', 'error'].includes(next.phase) ? next.phase : activity.phase,
+    failed: Number.isSafeInteger(next.failed) && next.failed >= 0 ? next.failed : activity.failed,
+    skipped: Number.isSafeInteger(next.skipped) && next.skipped >= 0 ? next.skipped : activity.skipped,
+    error: typeof next.error === 'string' || next.error === null ? next.error : activity.error,
+  }
+  for (const listener of [...listeners]) {
+    try { listener() } catch { /* ignore subscriber errors */ }
+  }
+}
+
+export function resetChatZhActivity() {
+  activity = { phase: 'idle', failed: 0, skipped: 0, error: null }
+  for (const listener of [...listeners]) {
+    try { listener() } catch { /* ignore subscriber errors */ }
+  }
+  for (const hook of [...retryHooks]) {
+    try { hook() } catch { /* one faulty retry hook must not block the others */ }
+  }
+}
+
+export function addChatZhRetryHook(hook) {
+  retryHooks.add(hook)
+  return () => { retryHooks.delete(hook) }
 }
 
 /** Subscribe a React component to live-state changes; returns the disposer. */
@@ -83,6 +124,17 @@ export function addChatZhRefreshHook(hook) {
 /** The settings form, once the client has one, so the header button can persist. */
 export function setChatZhConfigWriter(writer) {
   configWriter = typeof writer === 'function' ? writer : null
+  if (configWriter === null) writeSequence += 1
+}
+
+/** Monotonic token for header writes; stale completions cannot roll back newer ones. */
+export function nextChatZhWriteToken() {
+  writeSequence += 1
+  return writeSequence
+}
+
+export function isCurrentChatZhWrite(token) {
+  return token === writeSequence
 }
 
 /**

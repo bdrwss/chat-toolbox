@@ -267,7 +267,9 @@ test('the slash menu offers only the leading rewrite candidate and inserts plain
   const source = createRewriteSource(controller, t)
   const signal = new AbortController().signal
   assert.equal((await source.candidates({}, { position: 'inline', query: 'rew', signal })).length, 0)
-  const rows = await source.candidates({}, { position: 'leading', query: 'rew', signal })
+  const pending = source.candidates({}, { position: 'leading', query: 'rew', signal })
+  assert.equal(typeof pending.then, 'function', 'DSH chains .then before visiting the next slash source')
+  const rows = await pending
   assert.equal(rows.length, 1)
   assert.equal(rows[0].name, 'rewrite')
   assert.deepEqual(source.onPick({ candidate: rows[0] }), { text: '/rewrite ' })
