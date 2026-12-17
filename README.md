@@ -1,6 +1,6 @@
 # 会话工具箱 · dsh-chat-toolbox
 
-这个 DeepSeek Harness 插件把各项可独立开关的功能放在同一行 Loader 配置里。包名为 `dsh-chat-toolbox`，配置行 ID 沿用 `chat-toolbox`。正式版本为 0.0.2，仅适配 DSH 0.3.0-rc.2。安装前请同时核对桌面版本和 `dsh --version`，旧版同名安装包可能带有不兼容的依赖。
+这个 DeepSeek Harness 插件把各项可独立开关的功能放在同一行 Loader 配置里。包名为 `dsh-chat-toolbox`，配置行 ID 沿用 `chat-toolbox`。版本号以 `package.json` 和发行标签为准，仅适配 DSH 0.3.0-rc.2。安装前请同时核对桌面版本和 `dsh --version`，旧版同名安装包可能带有不兼容的依赖。
 
 ## 从哪里开始
 
