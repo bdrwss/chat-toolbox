@@ -68,13 +68,20 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-error": "0.3.0-rc.2",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
     "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
     "@deepseek-ai/schemastery": "3.20.0",
     "zod": "4.6.6"
   },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
+  },
   "devDependencies": {
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
     "@deepseek-ai/dsh-typert-loader": "0.3.0-rc.2",
     "esbuild": "0.27.7",
     "oxlint": "1.95.0",
@@ -97,14 +104,16 @@
         "@deepseek-ai/dsh-client-ui-context-menu",
         "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-workspace",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-settings-general",
+        "@deepseek-ai/dsh-client-ui-settings-models"
       ]
     }
   },
   "license": "MIT",
   "engines": {
     "node": ">=22",
-    "dsh": "0.3.0-rc.2"
+    "dsh": "*"
   },
   "packageManager": "pnpm@12.26.0"
 }

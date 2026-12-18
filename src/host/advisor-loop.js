@@ -45,10 +45,10 @@ function feedbackText(record) {
   ].join('\n')
 }
 
-function message(record) {
+function message(record, askedAt) {
   return createUserMessage({
     content: [{ type: 'text', text: feedbackText(record) }],
-    source: { kind: ADVISOR_SOURCE, form: 'notice', summary: `Advisor · ${record.model}`.slice(0, 120), advisor: record },
+    source: { kind: ADVISOR_SOURCE, ...(Number.isSafeInteger(askedAt) ? { askedAt } : {}), form: 'notice', summary: `Advisor · ${record.model}`.slice(0, 120), advisor: record },
   })
 }
 
@@ -91,6 +91,7 @@ export function createAdvisorRuntime(service, collect) {
     const controller = new AbortController()
     const joined = AbortSignal.any([signal, shutdown.signal, controller.signal].filter(Boolean))
     const share = modeOf().shareManual
+    const askedAt = agent.session.seq
     const done = Promise.withResolvers()
     active.set(agent, { controller, manual: done.promise })
     try {
@@ -101,7 +102,7 @@ export function createAdvisorRuntime(service, collect) {
       if (share && modeOf().shareManual && handle && local(agent)) {
         const record = { ...answer, id, trigger: 'manual', reason: advisorText(request.question, 1000),
           text: advisorText(answer.text, 8000), status: 'pending' }
-        try { agent.steer(message(record)); delivered = true } catch { /* A closing session still gets its manual answer. */ }
+        try { agent.steer(message(record, askedAt)); delivered = true } catch { /* A closing session still gets its manual answer. */ }
       }
       return { ...answer, id, delivered, reason: advisorText(request.question, 1000) }
     } finally {
@@ -242,14 +243,16 @@ export function createAdvisorRuntime(service, collect) {
       const trigger = nextCheckpoint(open, mode) ?? (mode.smart && open.human && open.timeline && !open.count
         && currentPlan(ctx, agent.session)?.count >= 3 ? 'complex' : undefined)
       if (!trigger) return decision
+      const askedAt = agent.session.seq
       const record = await consult(agent, signal, trigger, '', decision.messages)
       if (!record || signal.aborted) return decision
-      return { ...decision, messages: [...decision.messages, message(record)] }
+      return { ...decision, messages: [...decision.messages, message(record, askedAt)] }
     }, { prepend: true })
     ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
       if (signal.aborted || !modeOf().required || !local(agent) || read(agent)?.open?.turn !== turn) return
+      const askedAt = agent.session.seq
       const record = await consult(agent, signal, 'delivery')
-      if (record && !signal.aborted && !agent.inbox.nextStep.length) agent.steer(message(record))
+      if (record && !signal.aborted && !agent.inbox.nextStep.length) agent.steer(message(record, askedAt))
     })
   }
   return { manual, mount, dispose: () => shutdown.abort() }

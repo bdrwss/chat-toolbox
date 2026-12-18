@@ -24,6 +24,8 @@ export function createAdvisorJournal() {
   }
   return {
     read,
+    anchors: () => [...sessions.values()].flatMap(rows => rows.map(row => row.anchor).filter(Boolean)),
+    replace(id, key, row) { update(id, read(id).map(item => item.id === key ? { ...row, anchor: item.anchor } : item)) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     add(id, row) { update(id, [...read(id), row]) },
     remove(id, key) { update(id, read(id).filter(row => row.id !== key)) },
@@ -60,11 +62,12 @@ export function createAdvisorController(deps) {
       run.facade.setDraft('')
     } catch { /* A released editor cannot consume a draft. */ }
   }
-  function finish(run) {
+  function finish(run, row) {
     if (!current(run)) return false
     active.delete(run.id)
     run.detach()
-    deps.journal?.remove(run.id, run.key)
+    if (row && recordsVisible()) deps.journal.replace(run.id, run.key, row)
+    else deps.journal?.remove(run.id, run.key)
     publish()
     return true
   }
@@ -79,17 +82,15 @@ export function createAdvisorController(deps) {
       const row = { id: value.id ?? run.key + '-done', provider: value.provider, model: value.model,
         trigger: 'manual', reason: value.reason ?? '', text: value.text, elapsedMs: value.elapsedMs ?? Date.now() - run.start,
         status: value.delivered ? 'pending' : 'private', live: !!value.delivered }
-      finish(run)
-      if (recordsVisible()) deps.journal.add(id, row)
-      else notify(facade, 'info', value.text)
+      finish(run, row)
+      if (!recordsVisible()) notify(facade, 'info', value.text)
       consume(run)
     } catch (error) {
-      if (!finish(run) || signal.aborted) return
+      if (!current(run) || signal.aborted) return
       const key = failureKey(error)
-      if (recordsVisible()) {
-        deps.journal.add(id, { id: run.key, trigger: 'manual', elapsedMs: Date.now() - run.start,
-          status: key === 'advisor.timeout' ? 'timeout' : 'failed', errorKey: key })
-      } else notify(facade, 'error', deps.t(key))
+      finish(run, { id: run.key, trigger: 'manual', elapsedMs: Date.now() - run.start,
+        status: key === 'advisor.timeout' ? 'timeout' : 'failed', errorKey: key })
+      if (!recordsVisible()) notify(facade, 'error', deps.t(key))
     }
   }
   function cancel(id) {
@@ -113,7 +114,7 @@ export function createAdvisorController(deps) {
     run.detach = () => parentSignal?.removeEventListener('abort', abort)
     active.set(id, { run })
     if (recordsVisible()) {
-      deps.journal.add(id, { id: run.key, status: 'running', cancel: abort, trigger: 'manual' })
+      deps.journal.add(id, { id: run.key, anchor: deps.anchorFor?.(id), status: 'running', cancel: abort, trigger: 'manual' })
     } else notify(facade, 'info', deps.t('advisor.running'))
     publish()
     void execute(run)

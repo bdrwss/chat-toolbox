@@ -1,10 +1,18 @@
+import { ADVISOR_NODE, advisorEvents, mountPrivateEvents } from './flow.js'
 import React, { useEffect, useSyncExternalStore } from 'react'
 
 const h = React.createElement
 const EMPTY = Object.freeze([])
 const styles = `
 .dct-advice{min-width:0;max-width:100%;display:grid;gap:6px;margin:6px 0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary,CanvasText);--advice-muted:var(--dsw-alias-label-secondary,GrayText);--advice-hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 5%,transparent));--advice-active:var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,currentColor 10%,transparent))}
-.dct-advice[data-placement=dock]{max-height:min(36vh,340px);overflow:auto;overscroll-behavior:contain}
+/* The dock spans the pane. Turn tails already sit inside the transcript column. */
+.dct-advice[data-placement=dock]{
+  box-sizing:border-box;
+  width:calc(100% - 2 * (var(--dsh-composer-side-clearance,16px) + 16px));
+  max-width:var(--dsh-chat-content-width,748px);
+  margin-inline:auto;
+  max-height:min(36vh,340px);overflow:auto;overscroll-behavior:contain
+}
 .dct-advice-row{display:flex;align-items:flex-start;min-width:0;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 14%,transparent));border-radius:var(--dsw-radius-md,8px)}
 .dct-advice-row details{min-width:0;flex:1}
 .dct-advice-row summary,.dct-advice-row button{box-sizing:border-box;display:flex;align-items:center;gap:7px;min-height:34px;cursor:pointer;border-radius:var(--dsw-radius-md,8px);background:transparent;color:inherit;font:inherit}
@@ -24,6 +32,12 @@ const styles = `
 .dct-advice-content{margin:0 12px 12px;display:grid;gap:4px;overflow-wrap:anywhere;min-width:0}
 .dct-advice-content dt{font-size:12px;color:var(--advice-muted);margin-top:6px}
 .dct-advice-content dd{white-space:pre-wrap;user-select:text;margin:0;line-height:1.6;unicode-bidi:plaintext}
+/* Each summary stays outside its own scrollport, even when several cards are open. */
+.dct-advice-body{max-height:min(45vh,420px);overflow-y:auto;overscroll-behavior-y:contain;border-top:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 14%,transparent))}
+.dct-advice[data-placement=dock] .dct-advice-body{max-height:min(24vh,220px)}
+/* Opening a neighboring card must not resize an already open body. */
+.dct-advice[data-placement=dock] .dct-advice-row:not(:only-child) .dct-advice-body{max-height:max(72px,min(18vh - 42px,128px))}
+.dct-advice-body:focus-visible{outline:2px solid var(--dsw-focus-ring-color,Highlight);outline-offset:-2px}
 `
 
 export function decisionState(row) {
@@ -39,13 +53,23 @@ function closeWithEscape(event) {
   event.currentTarget.querySelector('summary')?.focus()
 }
 
-export function AdvisorRecord({ row, t, dismiss }) {
+function SummaryContent({ row, t }) {
   const state = decisionState(row)
   const route = [row.provider, row.model].filter(Boolean).join('/')
   const time = row.elapsedMs
   const duration = !Number.isFinite(time) ? '' : time < 1000
     ? t('advisor.ms', { n: time }) : t('advisor.seconds', { n: (time / 1000).toFixed(1) })
   const trigger = t(`advisor.trigger.${row.trigger}`)
+  return h(React.Fragment, null,
+    h('span', { className: 'dct-advice-kind' }, t('advisor.title'), ' · ', trigger),
+    h('span', { className: 'dct-advice-model', title: route }, row.model),
+    h('span', { className: 'dct-advice-state', 'data-state': state, role: row.turn && !row.live ? undefined : 'status' }, t(`advisor.state.${state}`)),
+    duration && h('span', { className: 'dct-advice-time' }, duration))
+}
+
+function AdviceFields({ row, t }) {
+  const state = decisionState(row)
+  const route = [row.provider, row.model].filter(Boolean).join('/')
   const description = t(`advisor.reason.${row.trigger}`)
   const reason = row.reason ? (row.trigger === 'manual' ? row.reason : `${description}\n${row.reason}`) : description
   const failed = state === 'failed' || state === 'timeout'
@@ -54,48 +78,60 @@ export function AdvisorRecord({ row, t, dismiss }) {
     [failed ? 'error' : 'advice', failed ? t(row.errorKey ?? `advisor.${state}`) : row.text],
     ['assessment', row.assessment],
   ]
-  const action = row.cancel ?? dismiss
-  const label = t(row.cancel ? 'advisor.cancel' : 'advisor.dismiss')
-  return h('div', { className: 'dct-advice-row', 'data-advisor-trigger': row.trigger },
-    h('details', { onKeyDown: closeWithEscape },
-      h('summary', null,
-        h('span', { className: 'dct-advice-kind' }, t('advisor.title'), ' · ', trigger),
-        h('span', { className: 'dct-advice-model', title: route }, row.model),
-        h('span', { className: 'dct-advice-state', 'data-state': state, role: row.turn && !row.live ? undefined : 'status' }, t(`advisor.state.${state}`)),
-        duration && h('span', { className: 'dct-advice-time' }, duration)),
-      h('dl', { className: 'dct-advice-content' }, fields.filter(([, text]) => text).map(([name, text]) =>
-        h(React.Fragment, { key: name }, h('dt', null, t(`advisor.field.${name}`)), h('dd', null, text))))),
-    action && h('button', { type: 'button', onClick: action, title: label, 'aria-label': label }, label))
+  return h('dl', { className: 'dct-advice-content' }, fields.filter(([, text]) => text).map(([name, text]) =>
+    h(React.Fragment, { key: name }, h('dt', null, t(`advisor.field.${name}`)), h('dd', null, text))))
 }
 
-function group(rows, t, placement, dismiss) {
+function RecordAction({ row, t, dismiss }) {
+  const action = row.cancel ?? dismiss
+  if (!action) return null
+  const label = t(row.cancel ? 'advisor.cancel' : 'advisor.dismiss')
+  return h('button', { type: 'button', onClick: action, title: label, 'aria-label': label }, label)
+}
+
+export function AdvisorRecord({ row, t, dismiss, pinned = false }) {
+  const headingId = React.useId()
+  return h('div', { className: 'dct-advice-row', 'data-advisor-trigger': row.trigger },
+    h('details', { onKeyDown: closeWithEscape },
+      h('summary', { id: headingId }, h(SummaryContent, { row, t })),
+      pinned ? h('div', { className: 'dct-advice-body', tabIndex: 0, role: 'group',
+        'aria-labelledby': headingId }, h(AdviceFields, { row, t })) : h(AdviceFields, { row, t })),
+    h(RecordAction, { row, t, dismiss }))
+}
+
+function group(rows, t, placement, dismiss, pinned = false) {
   if (!rows.length) return null
   return h('section', { className: 'dct-advice', 'data-placement': placement, 'aria-label': t('advisor.records') },
-    rows.map(row => h(AdvisorRecord, { key: row.id, row, t,
+    rows.map(row => h(AdvisorRecord, { key: row.id, row, t, pinned,
       dismiss: !row.turn && dismiss ? () => dismiss(row.id) : undefined })))
 }
 
-/** Completed opinions follow their own answer, including after a session reload. */
-export function AdvisorTurnTail({ turn, useProjection, t }) {
-  const rows = useProjection('toolboxAdvisor') ?? EMPTY
-  return group(rows.filter(row => !row.live && row.turn === turn?.turn), t, 'turn')
-}
-
-/** Show running requests and private opinions above this session's composer. */
-export function AdvisorDock({ sessionId, journal, useProjection, t }) {
+export function AdvisorFlowRecord({ node, sessionId, journal, useProjection, t, pinned }) {
   const rows = useProjection('toolboxAdvisor') ?? EMPTY
   const local = useSyncExternalStore(journal.subscribe, () => journal.read(sessionId))
-  // A delivery acknowledgement can reach the browser before its session event.
-  // Hand ownership to that event exactly once, regardless of arrival order.
-  const projected = id => rows.some(row => row.id === id)
+  const { anchor, id, callId } = node.data
+  const records = anchor ? local.filter(row => row.anchor === anchor && !rows.some(item => item.id === row.id))
+    : rows.filter(row => id ? row.id === id : row.callId === callId && row.turn === node.location.turn?.turn)
+  return group(records, t, 'turn', key => journal.remove(sessionId, key), pinned)
+}
+
+const noopSubscribe = () => () => {}
+
+// Only a blank conversation lacks a node to anchor a private question to.
+export function AdvisorDock({ sessionId, journal, useProjection, t, pinned = false, source }) {
+  const rows = useProjection('toolboxAdvisor') ?? EMPTY
+  const local = useSyncExternalStore(journal.subscribe, () => journal.read(sessionId))
+  const opening = local.some(row => row.anchor === 'opening') ? source : undefined
+  const started = useSyncExternalStore(opening?.subscribe ?? noopSubscribe,
+    () => !!opening?.getSnapshot().entries.some(entry => entry.event.type === 'turn/start'))
   useEffect(() => {
     for (const item of local) if (rows.some(row => row.id === item.id)) journal.remove(sessionId, item.id)
   }, [local, rows, sessionId, journal])
-  return group([...rows.filter(row => row.live), ...local.filter(row => !projected(row.id))],
-    t, 'dock', id => journal.remove(sessionId, id))
+  return group(local.filter(row => (!row.anchor || (row.anchor === 'opening' && !started))
+    && !rows.some(item => item.id === row.id)), t, 'dock', id => journal.remove(sessionId, id), pinned)
 }
 
-export function mountAdvisorRecords(ctx, journal) {
+export function mountAdvisorRecords(ctx, journal, { pinned = false } = {}) {
   ctx.effect(() => {
     if (typeof document === 'undefined' || !document.head) return
     const style = document.createElement('style')
@@ -104,12 +140,14 @@ export function mountAdvisorRecords(ctx, journal) {
     document.head.appendChild(style)
     return () => style.remove()
   }, 'chat-toolbox: advisor record styles')
-  for (const [name, id, Component] of [
-    ['conversation.input.dock', 'chat-toolbox-advisor-dock', AdvisorDock],
-    ['conversation.chat.turnTail', 'chat-toolbox-advisor-turn', AdvisorTurnTail],
-  ]) {
-    ctx.slots.inject(name, () => ctx.slots.register({
-      name, id, order: 17, locale: 'chat-toolbox', inject: () => ({ journal }),
-    }, Component))
-  }
+  ctx.uiConversation.events.register(advisorEvents)
+  ctx.effect(() => mountPrivateEvents(ctx.uiConversation.events, journal), 'chat-toolbox: private advisor anchors')
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node', key: ADVISOR_NODE, locale: 'chat-toolbox',
+    inject: () => ({ journal, pinned }),
+  }, AdvisorFlowRecord))
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+    name: 'conversation.input.dock', id: 'chat-toolbox-advisor-dock', order: 17, locale: 'chat-toolbox',
+    inject: sessionId => ({ journal, pinned, source: ctx.sessions.binding?.(sessionId)?.eventSource }),
+  }, AdvisorDock))
 }

@@ -1,5 +1,9 @@
 # Third-party notices
 
+## dsh-mo-anything
+
+`src/anything` adapts the MIT-licensed [dsh-mo-anything 0.5.1](https://github.com/CM-Silence/dsh-mo-anything/tree/eba09f1eec310b778d658a2bac2d80e500201f08) npm distribution. See `src/anything/LICENSE` and `src/anything/THIRD-PARTY-NOTICES.md`. Changes integrate the Host lifecycle, feature controls and model settings into the toolbox and omit the separate updater.
+
 ## Chat toolbox
 
 This local distribution is adapted from `dsh-chat-toolbox` 4.1.0. Its supplied package manifest declares MIT. The supplied reference tree did not include a separate license file. Retain any existing attribution in the sources. No new upstream copyright holder is asserted here. Confirm the original notice before public redistribution.

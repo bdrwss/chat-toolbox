@@ -5,11 +5,16 @@ export const DOMAIN_KEYS = Object.freeze({
   tools: Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'panelPins',
     'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
     'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-    'modelLabelEnabled', 'agentTeamEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+    'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
     'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
+    'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
     'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled',
-    'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorRecordsEnabled', 'advisorManualFeedbackEnabled',
-    'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewModel']),
+    'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled',
+    'advisorManualFeedbackEnabled',
+    'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewModel',
+    'imageEnabled', 'videoEnabled', 'imageProvider', 'imageModel', 'imageBaseUrl',
+    'imageSize', 'imageCount', 'videoProvider', 'videoModel', 'videoBaseUrl',
+    'videoResolution', 'videoRatio', 'videoDuration', 'mediaOutputDir']),
   zh: Object.freeze(['zhEnabled', 'slashMenuZh', 'chatZh', 'chatZhMode', 'chatZhTarget', 'translatorMode']),
   retention: Object.freeze(Object.keys(RETENTION_DEFAULTS)),
   enhancer: Object.freeze(['activeProfile', 'profiles', 'referenceContext', 'referenceImages', 'referenceFiles',
@@ -21,11 +26,15 @@ const owners = new Map(Object.entries(DOMAIN_KEYS).flatMap(([domain, keys]) => k
 export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar',
   'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
   'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-  'modelLabelEnabled', 'agentTeamEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
-  'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled', 'advisorEnabled', 'advisorModelMenuEnabled',
+  'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+  'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
+  'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
+  'advisorEnabled', 'advisorModelMenuEnabled',
   'advisorManualEnabled', 'advisorContextEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled',
-  'advisorRecordsEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled'])
-const optIn = new Set(['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled'])
+  'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled',
+  'imageEnabled', 'videoEnabled'])
+const optIn = new Set(['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled',
+  'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'])
 export function enabled(config, key) {
   const value = readLive(config?.[key], key.startsWith('advisor') ? false : undefined)
   return optIn.has(key) ? value === true : value !== false

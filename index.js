@@ -21,9 +21,11 @@ import { join } from 'node:path'
 import { readReviewTools } from './src/host/review-tools.js'
 import { mountAstraEfforts } from './src/host/astra-efforts.js'
 import { mountAstraPersistent } from './src/host/astra-persistent.js'
+import { mountAnything } from './src/anything/lib/index.js'
 import { createAdvisorRuntime } from './src/host/advisor-loop.js'
 import { runCodeReview } from './src/host/code-review.js'
 import { collectEnhancedText } from './src/enhancer/host/stream.js'
+import { createMediaHost } from './src/media/host.js'
 export { ConfigSchema }
 export { loadRecalledAttachments } from './src/host/recall.js'
 export { translationFailureCode } from './src/zh/host.js'
@@ -206,6 +208,25 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     this.enhancer?.init()
     this.ctx.effect(() => this.advisor.dispose, 'chat-toolbox: advisor lifetime')
     this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => this.advisor.mount(ctx))
+    this.ctx.inject(['webServer', 'tools'], ctx => mountAnything(ctx, this.config))
+    this.ctx.inject(['agents', 'systemPrompt', 'tools'], ctx => {
+      try {
+        const media = createMediaHost(ctx, this.config)
+        this.media = media
+        void media.ready.catch(error => ctx.logger?.warn?.('chat-toolbox: media task recovery failed: %s', error?.message ?? error))
+        ctx.systemPrompt.section({
+          name: 'chat-toolbox:media', order: 10130, interpolate: false,
+          text: ({ toolStep }) => {
+            const names = new Set(toolStep?.declarations?.map(tool => tool.name) ?? [])
+            if (!names.has('media_generate_image') && !names.has('media_generate_video')) return ''
+            return 'When the user asks to generate/edit images or video, call the media tool directly instead of printing prompts or shell commands. Current uploaded images are used automatically. Do not reuse an earlier generated image for an unrelated new scene; set use_previous=true only for an explicit follow-up edit. After a timeout or restart, call media_task with the existing task id before generating again. Do not embed local video paths as Markdown video tags; the media tool card provides playback.'
+          },
+        })
+        ctx.effect(() => () => media.dispose(), 'chat-toolbox: media runtime')
+      } catch (error) {
+        ctx.logger?.warn?.('chat-toolbox: media generation unavailable: %s', error?.message ?? error)
+      }
+    })
     // Astra features stay mounted in stable child fibers. Their switches are
     // consulted on every relevant call so a toggle takes effect without a plugin
     // reload (volatile config references update in place).

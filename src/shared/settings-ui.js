@@ -303,9 +303,9 @@ export const SETTINGS_STYLES = `
 /* ---------- Switch ---------- */
 .dsh-mr-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;cursor:pointer}
 .dsh-mr-switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
-.dsh-mr-switch-track{position:absolute;inset:0;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-primary,CanvasText) 18%,transparent);transition:background-color .16s ease}
-.dsh-mr-switch-track::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .16s ease}
-.dsh-mr-switch input:checked+.dsh-mr-switch-track{background:var(--dsw-alias-link,#2563eb)}
+.dsh-mr-switch-track{position:absolute;inset:0;border-radius:999px;corner-shape:round;background:#000;transition:background-color .16s ease}
+.dsh-mr-switch-track::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:none;transition:transform .16s ease}
+.dsh-mr-switch input:checked+.dsh-mr-switch-track{background:#000}
 .dsh-mr-switch input:checked+.dsh-mr-switch-track::after{transform:translateX(16px)}
 .dsh-mr-switch input:focus-visible+.dsh-mr-switch-track{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:2px}
 .dsh-mr-switch input:disabled{cursor:default}

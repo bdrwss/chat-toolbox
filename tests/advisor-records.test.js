@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import React from 'react'
 import renderer from 'react-test-renderer'
-import { AdvisorDock, AdvisorRecord, AdvisorTurnTail, decisionState } from '../src/advisor/records.js'
+import { AdvisorDock, AdvisorRecord, AdvisorFlowRecord, decisionState } from '../src/advisor/records.js'
 import { createAdvisorController, createAdvisorJournal } from '../src/advisor/client.js'
 import { commonEn, commonZh } from '../src/locale/toolbox.js'
 import { TRIGGERS } from '../src/host/advisor-state.js'
@@ -68,17 +68,43 @@ test('Escape returns focus to the summary and records follow the right turn or l
   assert.ok(focused && stopped)
   rows = [opinion]
   act(() => tree.update(dock()))
-  assert.equal(tree.root.findAllByType('details').length, 1)
+  assert.equal(tree.toJSON(), null)
   assert.deepEqual(journal.read('here'), [])
   rows = [{ ...opinion, live: false }]
   act(() => tree.update(dock()))
   assert.equal(tree.toJSON(), null)
-  const tail = turn => h(AdvisorTurnTail, { turn: { turn }, useProjection, t })
+  const tail = id => h(AdvisorFlowRecord, { node: { data: { id } }, sessionId: 'here', journal, useProjection, t })
   act(() => tree.update(tail(1)))
   assert.equal(tree.toJSON(), null)
-  act(() => tree.update(tail(2)))
+  act(() => tree.update(tail(opinion.id)))
   assert.equal(tree.root.findAllByType('details').length, 1)
   assert.equal(tree.root.findByProps({ 'data-state': 'unassessed' }).children[0], '未评估')
+  act(() => tree.unmount())
+})
+
+test('two records with the same trigger each own their summary and scrollable body', () => {
+  const rows = ['First advice', 'Second advice'].map((text, id) => ({
+    ...opinion, id: String(id), live: false, turn: 2, trigger: 'complex', text,
+  }))
+  const journal = createAdvisorJournal()
+  const tail = pinned => h(React.Fragment, null, rows.map(row => h(AdvisorFlowRecord, {
+    node: { data: { id: row.id } }, key: row.id, journal, sessionId: 'here', useProjection: () => [...rows].reverse(), t, pinned,
+  })))
+  const tree = render(tail(true))
+  const cards = tree.root.findAllByProps({ className: 'dct-advice-row' })
+  assert.equal(cards.length, 2)
+  cards.forEach((card, index) => {
+    const details = card.findByType('details')
+    const body = details.findByProps({ className: 'dct-advice-body' })
+    assert.deepEqual(details.children.map(child => child.type), ['summary', 'div'])
+    assert.equal(body.props.tabIndex, 0)
+    assert.ok(body.props['aria-labelledby'])
+    assert.equal(body.props['aria-labelledby'], details.findByType('summary').props.id)
+    assert.ok(body.findAllByType('dd').some(field => field.children.includes(rows[index].text)))
+  })
+  act(() => tree.update(tail(false)))
+  assert.equal(tree.root.findAllByProps({ className: 'dct-advice-body' }).length, 0)
+  assert.equal(tree.root.findAllByType('details').length, 2)
   act(() => tree.unmount())
 })
 

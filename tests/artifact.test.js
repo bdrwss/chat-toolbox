@@ -11,11 +11,11 @@ const read = rel => readFile(new URL(rel, root), 'utf8')
 test('browser artifact is a self-contained loader with only baseline externals', async () => {
   const artifact = await read('client.js')
   assert.match(artifact, /^window\.__ModuleLoader__\.load\(\{id:'dsh-chat-toolbox',factory:require=>\{/)
-  for (const name of ['react', 'react-dom', 'zod']) {
+  for (const name of ['react', 'react-dom', 'zod', '@deepseek-ai/dsh-client-ui-primitives']) {
     assert.ok(artifact.includes(`require("${name}")`), `expected external require("${name}")`)
   }
   for (const forbidden of [
-    '@deepseek-ai/dsh-client-ui-primitives',
+    '/api/mo-image/update',
     '@deepseek-ai/dsh-client-ui-chat',
     '@deepseek-ai/dsh-client-ui-conversation',
     '@deepseek-ai/dsh-client-ui-workspace',
@@ -46,6 +46,7 @@ test('browser artifact is a self-contained loader with only baseline externals',
     'conversation.session.header.utilities',
     'shell.overlay',
     'settings.general.item',
+    'settings.models.footer',
     'settings.section',
   ]) {
     assert.ok(artifact.includes(slot), `expected slot reference: ${slot}`)
@@ -75,7 +76,7 @@ test('browser artifact exactly matches an in-memory build of the current sources
     target: 'es2022',
     minify: true,
     write: false,
-    external: ['react', 'react-dom', 'zod'],
+    external: ['react', 'react-dom', 'zod', '@deepseek-ai/dsh-client-ui-primitives'],
     logLevel: 'silent',
   })
   const expected = `window.__ModuleLoader__.load({id:'dsh-chat-toolbox',factory:require=>{var module={exports:{}};var exports=module.exports;${UPSTREAM_RULES_BANNER}\n${result.outputFiles[0].text}\nreturn module.exports;}});\n`
@@ -97,6 +98,8 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
     '@deepseek-ai/dsh-client-ui-sidebar',
     '@deepseek-ai/dsh-client-ui-workspace',
     '@deepseek-ai/dsh-client-ui-settings',
+    '@deepseek-ai/dsh-client-ui-settings-general',
+    '@deepseek-ai/dsh-client-ui-settings-models',
   ]) {
     assert.ok(manifest.dsh.client.inject.includes(dep), `missing client inject: ${dep}`)
   }

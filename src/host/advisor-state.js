@@ -15,6 +15,7 @@ const recordSchema = z.object({
 const resultSchema = z.object({ id: line, decision: z.enum(DECISIONS), reason: line })
 const viewSchema = z.array(recordSchema.extend({
   turn: number, live: z.boolean(), decision: z.enum(DECISIONS).nullable(), assessment: line,
+  callId: z.string().optional(),
 })).max(24)
 const stateSchema = z.object({
   child: z.boolean(), records: viewSchema,
@@ -39,11 +40,11 @@ function openTurn(turn) {
     count: 0, lastStep: 0, reviewedPlan: false, delivery: false, lastTrigger: '' }
 }
 
-function admit(state, raw) {
+function admit(state, raw, callId) {
   const parsed = recordSchema.safeParse(raw)
   if (!parsed.success || state.records.some(record => record.id === parsed.data.id)) return state
   const { open } = state
-  const row = { ...parsed.data, turn: open.turn, live: true, decision: null, assessment: '' }
+  const row = { ...parsed.data, ...(callId ? { callId } : {}), turn: open.turn, live: true, decision: null, assessment: '' }
   const records = [...state.records.slice(-23), row]
   if (row.trigger === 'manual') return { ...state, records }
   return { ...state, records, open: { ...open, count: open.count + 1, failures: 0, changes: 0,
@@ -68,14 +69,14 @@ function assess(state, raw) {
 const edits = new Set(['edit', 'write', 'apply_patch', 'edit_file', 'write_file', 'multi_edit'])
 function toolResult(state, data) {
   const { open } = state
-  const call = open.calls.find(entry => entry.id === data.message?.toolCallId)
+  const call = open.calls.find(entry => entry.id === (data.message?.toolCallId ?? data.message?.source?.callId))
   if (!call) return state
   const cleared = { ...open, calls: open.calls.filter(entry => entry !== call) }
   const failed = data.message.isError === true
   if (isAdvisorTool(call.name)) {
     const next = { ...state, open: cleared }
     if (failed) return next
-    return call.name === 'consult_advisor' ? admit(next, data.meta?.advisor) : assess(next, data.meta?.advisorFeedback)
+    return call.name === 'consult_advisor' ? admit(next, data.meta?.advisor, call.id) : assess(next, data.meta?.advisorFeedback)
   }
   return { ...state, open: { ...cleared, failures: failed ? open.failures + 1 : 0,
     plan: open.plan || (!failed && call.name === 'timeline_tasks'),
@@ -112,6 +113,6 @@ function apply(state, { type, data, surfaceOp }) {
 }
 
 export const advisorProjection = {
-  key: ADVISOR_PROJECTION, stateVersion: 1, stateSchema, init: initial, apply,
+  key: ADVISOR_PROJECTION, stateVersion: 2, stateSchema, init: initial, apply,
   wire: { summary: false, viewSchema, view: state => state.records },
 }

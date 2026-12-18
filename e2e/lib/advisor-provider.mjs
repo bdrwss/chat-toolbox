@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 
 export async function createAdvisorProvider() {
-  const stats = { manual: 0, delivery: 0, answered: 0, assessed: 0, final: 0, unexpected: 0 }
+  const stats = { manual: 0, plan: 0, delivery: 0, answered: 0, assessed: 0, final: 0, unexpected: 0 }
   const server = createServer(async (req, res) => {
     try {
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
@@ -18,12 +18,20 @@ export async function createAdvisorProvider() {
       if (model === 'advisor-reader') {
         if (input.includes('Fixture private question')) stats.manual++
         else if (hasTask && input.includes('Fixture answer before review')) stats.delivery++
+        else if (input.includes('Fixture plan question')) stats.plan++
         else stats.unexpected++
         if (tools?.length) stats.unexpected++
-        content = 'Fixture advice from the second model.'
+        content = 'Fixture advice from the second model.\n\n'
+          + Array.from({ length: 40 }, (_, index) => `Long scroll fixture ${index + 1}. ` + '验证摘要固定与正文滚动。').join('\n\n')
       } else if (model === 'advisor-writer' && hasTask && tools?.some(tool => tool.function?.name === 'advisor_feedback')) {
-        const id = /advisor_feedback using id ([a-f0-9-]+)/u.exec(input)?.[1]
-        if (!id) {
+        const ids = [...input.matchAll(/advisor_feedback using id ([a-f0-9-]+)/gu)]
+        const id = ids.at(-1)?.[1]
+        if (input.includes('Fixture follow-up task')) {
+          content = stats.delivery === 1 ? 'Follow-up draft' : 'Follow-up complete'
+        } else if (!stats.plan && tools.some(tool => tool.function?.name === 'consult_advisor')) {
+          call = { index: 0, id: 'call_plan', type: 'function', function: { name: 'consult_advisor',
+            arguments: JSON.stringify({ reason: 'Fixture plan question' }) } }
+        } else if (!stats.delivery) {
           stats.answered++
           content = 'Fixture answer before review'
         } else if (input.includes('Assessment recorded.')) {
@@ -52,7 +60,7 @@ export async function createAdvisorProvider() {
     '        displayName: Advisor Fixture', '        api: openai-completions',
     '        apiKeyEnv: TOOLBOX_FIXTURE_CREDENTIAL', `        baseURL: http://127.0.0.1:${server.address().port}/v1`,
     '        models:', '          - id: advisor-writer', '          - id: advisor-reader',
-    '- id: chat-toolbox', '  config:', '    tools:', '      advisorRequiredEnabled: true', '      advisorMaxCalls: 1', '',
+    '- id: chat-toolbox', '  config:', '    tools:', '      advisorRequiredEnabled: true', '      advisorMaxCalls: 2', '',
   ].join('\n')
   return { patch, stats, dispose() { server.close(); server.closeAllConnections() } }
 }

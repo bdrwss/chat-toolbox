@@ -1,0 +1,13809 @@
+import React from 'react';
+import ReactDOM from 'react-dom';
+
+    const h = React.createElement;
+    const createPortal = ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal.bind(ReactDOM) : (node) => node;
+    let DshSegmentedControl = null;
+    let DshMenuSurface = null;
+    let DshMenuGroup = null;
+    let DshInput = null;
+    let observeStickyMenuGroups = null;
+    let IconChevronDown = null;
+    let IconChevronRight = null;
+    let IconCheck = null;
+    let IconTrash = null;
+    let IconPlus = null;
+    let IconCloseFill = null;
+    let IconDragHandle = null;
+    let DshModal = null;
+    let DshButton = null;
+    let DshTooltip = null;
+    let IconInfo = null;
+    let useRowDragPreviewPrimitive = null;
+    try {
+      const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
+      DshSegmentedControl = primitives.SegmentedControl || null;
+      DshMenuSurface = primitives.MenuSurface || null;
+      DshMenuGroup = primitives.MenuGroup || null;
+      DshInput = primitives.Input || null;
+      observeStickyMenuGroups = primitives.observeStickyMenuGroups || null;
+      IconChevronDown = primitives.IconChevronDownOutlineRegular || null;
+      IconChevronRight = primitives.IconChevronRightOutlineRegular || null;
+      IconCheck = primitives.IconCheckOutlineRegular || null;
+      IconTrash = primitives.IconTrashOutlineRegular || null;
+      IconPlus = primitives.IconPlusOutlineRegular || null;
+      IconCloseFill = primitives.IconCloseFillRegular || null;
+      IconDragHandle = primitives.IconDragHandleOutlineRegular || null;
+      DshModal = primitives.Modal || null;
+      DshButton = primitives.Button || null;
+      DshTooltip = primitives.Tooltip || null;
+      IconInfo = primitives.IconInfoOutlineRegular || null;
+      useRowDragPreviewPrimitive = typeof primitives.useRowDragPreview === 'function' ? primitives.useRowDragPreview : null;
+    } catch { /* optional */ }
+
+    /** 行拖动预览是 DSH 原语；拿不到时拖动照旧，只是少了跟随指针的浮层。*/
+    function useNoopRowDragPreview() {
+      return React.useMemo(() => ({ start() {}, clear() { return false; } }), []);
+    }
+    const useModelRowDragPreview = useRowDragPreviewPrimitive || useNoopRowDragPreview;
+
+    // 适配器、云端 provider preset 和本地部署器都由宿主下发，客户端不再维护
+    // 第二份 preset/能力表；这里只保留加载后的只读快照。
+    // paramDefaults 是「这个协议零配置时该有哪些参数行」（目前只有 A1111）。
+    // authModes 是鉴权方式的取值表（宿主 `AUTH_MODES`）：鉴权是提供商字段，与协议无关。
+    let imageCatalog = { adapters: [], providerPresets: [], localPresets: [], capabilities: [], paramDefaults: {}, authModes: [], outputPresets: [] };
+
+    /**
+     * 鉴权方式的取值（没有任何协议级声明，不随协议变）。
+     * 宿主清单没到（首屏 / 老清单）时用这份兜底，顺序与宿主一致。
+     */
+    const AUTH_MODES_FALLBACK = ['bearer', 'api-key', 'x-key', 'fal-key', 'custom', 'none', 'basic', 'query'];
+    function authModesForUi() {
+      const declared = imageCatalog.authModes;
+      return Array.isArray(declared) && declared.length ? declared : AUTH_MODES_FALLBACK;
+    }
+    /** `provider.auth` 归一（面板显示用）：认不出的 mode 回落到 bearer，免得下拉没有选中项。 */
+    function authDraftOf(provider) {
+      const source = provider && provider.auth && typeof provider.auth === 'object' ? provider.auth : {};
+      return { ...source };
+    }
+
+    // 文案统一走 DSH 的 locale 服务；MESSAGES 由 locale/messages.csv 生成。
+    const NS = 'chat-toolbox-anything';
+    export const OPEN_MEDIA_MODEL_EVENT = 'chat-toolbox:open-media-model';
+    const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+    /** 没有 locale 服务时的兜底翻译（DSH Web 运行时不会走到这里）。 */
+    function fallbackTranslate(key, params) {
+      const table = MESSAGES.zh || {};
+      const template = hasOwn(table, key) ? table[key] : key;
+      if (!params) return template;
+      return template.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match);
+    }
+
+    /** 取翻译；key 不存在时返回回退值，用于宿主下发的数据（如 local preset 提示）。 */
+    function translatedOr(translate, key, fallback) {
+      const value = translate(key);
+      return value === key ? fallback : value;
+    }
+
+    /** 把宿主返回的 code/params 展开成当前语言的完整报错；没有 code 时保留原文。 */
+    function serverErrorText(translate, error) {
+      const code = error && error.code ? String(error.code) : '';
+      const params = error && error.params && typeof error.params === 'object' ? error.params : {};
+      if (code === 'network.failed') {
+        const via = params.via === 'proxy'
+          ? translate('serverError.network.viaIndirect')
+          : translate('serverError.network.viaDirect');
+        const hint = params.hint
+          ? translatedOr(translate, 'serverError.network.hint.' + params.hint, '')
+          : '';
+        return translate('serverError.network.format', {
+          host: params.host || '', cause: params.cause || '', via: via, hint: hint
+        }).trim();
+      }
+      if (code === 'provider.missingKey' || code === 'provider.missingKeyWithRef') {
+        return params.ref
+          ? translate('serverError.provider.missingKeyWithRef', { provider: params.provider || '', ref: params.ref })
+          : translate('serverError.provider.missingKey', { provider: params.provider || '' });
+      }
+      if (code === 'upstream.http' || code === 'upstream.httpNoDetail') {
+        return params.detail
+          ? translate('serverError.upstream.http', { status: params.status || '', detail: params.detail })
+          : translate('serverError.upstream.httpNoDetail', { status: params.status || '' });
+      }
+      if (code) {
+        const key = 'serverError.' + code;
+        const value = translate(key, params);
+        if (value !== key) return value;
+      }
+      if (!code && error && error.name === 'AbortError') return translate('errors.localTimeout');
+      if (!code && error && /Failed to fetch|NetworkError|Load failed|fetch failed/i.test(String(error.message || ''))) {
+        return translate('errors.localUnreachable');
+      }
+      return error && error.message ? String(error.message) : String(error);
+    }
+
+    /** 把设置接口的 JSON 错误转成 Error（保留 code/params 供 serverErrorText 使用）。 */
+    function responseError(data, status, fallbackKey, translate) {
+      const payload = data && typeof data === 'object' ? data : {};
+      const error = new Error(payload.error ? String(payload.error) : translate(fallbackKey, { status: status }));
+      if (payload.code) {
+        error.code = String(payload.code);
+        error.params = payload.params && typeof payload.params === 'object' ? payload.params : {};
+      }
+      return error;
+    }
+
+    /**
+     * 一次没命中的探针属于哪一类失败。`status` 是宿主带回来的 HTTP 状态（0 = 没拿到响应），
+     * `reason` 只补状态说不出来的那两种（timeout / network）。返回 null = 没有具体指针。
+     *
+     * rank 就是「该怪谁」的优先级：401/403 怪 Key，404 怪地址，5xx 怪服务端，超时 / 连不上
+     * 怪网络。多条探针都失败时取 rank 最高的那条而不是最后一条——公网 `/models` 打头，
+     * 它回 401 时后面几条本地端点天然是 404，不能让 404 把「Key 不对」盖掉。
+     */
+    function probeIssueOf(step) {
+      const probe = String((step && step.probe) || '');
+      const status = Number(step && step.status) || 0;
+      const reason = String((step && step.reason) || '');
+      if (status === 401 || status === 403) return { kind: 'auth', status: status, probe: probe, rank: 5 };
+      if (status === 404) return { kind: 'endpoint', status: status, probe: probe, rank: 4 };
+      if (status >= 400) return { kind: 'http', status: status, probe: probe, rank: 3 };
+      if (reason === 'timeout') return { kind: 'timeout', status: status, probe: probe, rank: 2 };
+      if (reason === 'network') return { kind: 'network', status: status, probe: probe, rank: 1 };
+      if (reason === 'unreadable' || reason === 'invalid') {
+        return { kind: 'invalid', status: status, probe: probe, rank: 0 };
+      }
+      return null;
+    }
+
+    /** 两条失败取更该报警的那条；同 rank 保留先出现的（探针顺序本身就是优先级）。 */
+    function dominantProbeIssue(current, next) {
+      if (!next) return current;
+      if (!current) return next;
+      return next.rank > current.rank ? next : current;
+    }
+
+    /**
+     * 失败指针 → 提示文案。401/404 这类是「与协议有关」的结论；连不上 / 超时只说连不上，
+     * 不评价「像不像」（连都没连上，无从判断），地址给拼好的完整 URL。
+     */
+    function probeIssueText(translate, issue, credentialMissing) {
+      if (!issue) return '';
+      const probe = issue.probe || '';
+      if (issue.kind === 'auth') {
+        return credentialMissing
+          ? translate('form.detectProtocolNoKey', { probe: probe })
+          : translate('form.detectProtocolAuthFailed', { probe: probe, status: issue.status });
+      }
+      if (issue.kind === 'endpoint') {
+        return translate('form.detectProtocolNoEndpoint', { probe: probe, status: issue.status });
+      }
+      if (issue.kind === 'timeout') {
+        return translate('form.detectProtocolTimeout', { url: issue.url || probe });
+      }
+      if (issue.kind === 'network') {
+        return translate('form.detectProtocolUnreachable', { url: issue.url || probe });
+      }
+      if (issue.kind === 'http') {
+        return translate('form.detectProtocolHttpError', { probe: probe, status: issue.status });
+      }
+      return '';
+    }
+
+    function providerPresetsForUi() {
+      return imageCatalog.providerPresets.filter((item) => item && item.id && item.baseUrl);
+    }
+
+    function localPresetsForUi() {
+      return imageCatalog.localPresets.filter((item) => item && item.id && item.baseUrl);
+    }
+
+    /** 端点归一化：忽略大小写和末尾斜杠；只用于比对，不参与请求。 */
+    function normalizeEndpoint(value) {
+      return String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+    }
+
+    /**
+     * 是否内置的云端提供商：端点与宿主下发的 provider preset 一致。
+     * 这类提供商有名字、有官网，不是「自定义」端点；只有用户自己填地址的才打这个标。
+     */
+    function isBuiltinProvider(provider) {
+      const endpoint = normalizeEndpoint(provider && provider.baseUrl);
+      if (!endpoint) return false;
+      return providerPresetsForUi().some((preset) => normalizeEndpoint(preset.baseUrl) === endpoint);
+    }
+
+    /**
+     * 本地部署器：地址由预设自动填好，身份就是部署器本身（换端口 / 换机器还是它）。
+     * 列表里的「本地」标签按这条判。
+     */
+    function isLocalDeployment(provider) {
+      if (provider?.presetId) {
+        if (imageCatalog.localPresets.some((preset) => preset?.id === provider.presetId)) return true;
+        if (imageCatalog.providerPresets.some((preset) => preset?.id === provider.presetId)) return false;
+      }
+      return Boolean(provider && provider.optionalKey)
+        || ['a1111', 'comfyui', 'swarmui'].includes(String((provider && provider.adapter) || ''));
+    }
+
+    /**
+     * 「自定义」提供商：列表里的「自定义」标签与编辑页顶部的「未识别出来源」红字共用
+     * 这一份判据，两处不能各说各话。
+     *
+     * 用户自己填的端点（地址不在任何预设里、也不是本地部署器）算；自定义协议也算——
+     * 请求形状是用户自己写的，不因为地址像哪家预设就变成预设来源。
+     */
+    function isCustomProvider(provider) {
+      if (provider?.presetId) return false;
+      if (provider?.presetId === '') return true;
+      if (String((provider && provider.adapter) || '') === 'custom') return true;
+      if (isLocalDeployment(provider)) return false;
+      return !isBuiltinProvider(provider);
+    }
+
+    function presetDraftOf(preset = {}) {
+      return {
+        name: preset.name || '',
+        baseUrl: preset.baseUrl || '',
+        adapter: preset.adapter || '',
+        protocol: preset.protocol || 'openai-images',
+        protocolOptions: { ...preset.protocolOptions },
+        auth: authDraftOf(preset),
+        optionalKey: !!preset.optionalKey,
+        presetId: preset.id || '',
+        hostModel: preset.hostModel || '',
+        operations: preset.operations,
+        customEndpoints: { ...preset.customEndpoints },
+        modelOptions: { ...preset.modelOptions },
+        models: (preset.models || []).slice(),
+        names: { ...preset.names },
+        key: '',
+        apiKeyEnv: '',
+        keySource: ''
+      };
+    }
+
+    // DSH 的组件样式是 CSS Modules：类名形如「构建前缀_语义名」。前缀会随
+    // DSH 版本/构建变化，所以这里不写死完整类名，只保留语义名；运行时从当前
+    // 已加载的样式表里解析出前缀，再拼成真实类名。这样 DSH 升级换了 hash，
+    // 或者美化插件重写了同一批类名的样式，插件都能继续复用当前样式。
+    const SETTINGS_CLASS_LOCALS = {
+      section: 'section', title: 'title', intro: 'intro',
+      rows: 'rows', rowCard: 'rowCard', rowHead: 'rowHead',
+      rowIdentity: 'rowIdentity', rowName: 'rowName', rowTag: 'rowTag',
+      credentialDot: 'credentialDot', credentialDotConfigured: 'credentialDotConfigured', credentialDotMissing: 'credentialDotMissing',
+      rowActions: 'rowActions', secondaryButton: 'secondaryButton', primaryButton: 'primaryButton', dangerButton: 'dangerButton', linkButton: 'linkButton',
+      addBlock: 'addBlock', addActions: 'addActions', addButton: 'addButton', addCard: 'addCard',
+      addModes: 'addModes', addPanel: 'addPanel', advancedHint: 'advancedHint',
+      editor: 'editor', editorHeader: 'editorHeader', editorTitle: 'editorTitle', editorRoute: 'editorRoute', editorActions: 'editorActions',
+      field: 'field', fieldLabel: 'fieldLabel', input: 'input', selectInput: 'selectInput',
+      customized: 'customized', customizedSummary: 'customizedSummary', customizedBody: 'customizedBody',
+      // 协议 label 右侧的问号：沿用设置页的 helpButton（16×16 圆形边框、cursor:help）。
+      helpButton: 'helpButton',
+      modelCatalog: 'modelCatalog', modelCatalogHeading: 'modelCatalogHeading', modelCatalogTitle: 'modelCatalogTitle', modelCatalogMeta: 'modelCatalogMeta',
+      modelList: 'modelList', modelListHead: 'modelListHead', modelEntry: 'modelEntry', modelRow: 'modelRow', modelEmpty: 'modelEmpty',
+      addModelButton: 'addModelButton', iconButton: 'iconButton', iconButtonDanger: 'iconButtonDanger',
+      // 模型行沿用 DSH 设置页的列定义：拖动把手、ID、显示名称、尾部控件。
+      modelField: 'modelField', modelFieldLabel: 'modelFieldLabel', modelName: 'modelName', modelNameLabel: 'modelNameLabel',
+      modelDragHandle: 'modelDragHandle', modelDragPreview: 'modelDragPreview',
+      // 展开后的「模型选项」两块折叠区（输入设置 / 输出设置）不再套 modelAdvanced 容器：
+      // 它们直接是 .modelRow 的网格子项（见 MODEL_ROW_SECTION_STYLE）。
+      candidate: 'candidate', candidateEmpty: 'candidateEmpty', candidateId: 'candidateId', candidateLabel: 'candidateLabel',
+      candidateList: 'candidateList', candidateSearch: 'candidateSearch', candidateToolbar: 'candidateToolbar',
+      fetchDialog: 'fetchDialog', error: 'error',
+      // 两列数字 + 尾部控件：沿用设置页里「推理深度的最 最大」那一。
+    modelReasoningRow: 'modelReasoningRow',
+      modelReasoningValueInput: 'modelReasoningValueInput'
+    };
+    const MODEL_CLASS_LOCALS = {
+      root: 'root',
+      trigger: 'trigger',
+      chevron: 'chevron',
+      chevronOpen: 'chevronOpen',
+      menu: 'menu',
+      searchRow: 'searchRow',
+      search: 'search',
+      searchWithQuery: 'searchWithQuery',
+      searchClear: 'searchClear',
+      groups: 'groups',
+      option: 'option',
+      modelOption: 'modelOption',
+      optionActive: 'optionActive',
+      optionCopy: 'optionCopy',
+      modelName: 'modelName',
+      check: 'check',
+      selected: 'selected',
+      empty: 'empty',
+      cell: 'cell',
+      cellLabel: 'cellLabel',
+      cellValue: 'cellValue',
+      cellChevron: 'cellChevron'
+    };
+    // 只有运行时解析不到前缀时才用它们兜底；正常路径都以当前样式表为准。
+    const CLASS_FALLBACK_PREFIX = { settings: '_3nPmjq_', model: 'wq12jW_' };
+    // Keep controls intact when a translated row outgrows the available panel width.
+    const SETTINGS_LAYOUT_CSS = `
+[data-mo-media-codex-popover] .cmes-model[data-highlighted] { background:var(--dsw-alias-interactive-bg-hover, #80808022); }
+[data-mo-media-codex-popover] .cmes-fast { left:7px; }
+[data-mo-media-codex-popover] .cmes-fast.active { color:var(--cmes-accent,#3988f6); }
+[data-mo-media-codex-popover].peak .cmes-fast.active { color:var(--cmes-accentPeak,#9b48eb); }
+[data-mo-media-codex-popover] .cmes-rowValue { margin-inline-start:auto; min-width:0; text-align:right; }
+[data-mo-media-codex-popover] .cmes-rowValue:not([data-mo-media-choice-value]) { display:flex; align-items:center; justify-content:flex-end; gap:4px; flex:0 1 45%; color:var(--dsw-alias-label-secondary, GrayText); font-size:12px; }
+[data-mo-media-codex-popover] .cmes-rowCaption { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+[data-mo-media-codex-popover] [data-mo-media-choice-value] {
+  max-width:48%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+[data-mo-media-choice]:disabled:hover { background:transparent; }
+[data-mo-media-codex-popover] .cmes-rows[data-mo-media-codex-categories-scroll] { padding-bottom:0; }
+[data-mo-media-codex-popover] .cmes-rows:is([data-mo-media-codex-categories-scroll], [data-mo-media-codex-options-scroll]) {
+  flex:none; box-sizing:border-box;
+  max-height:max(0px, calc(100vh - var(--cmes-bottom,40px) - 32px));
+}
+[data-mo-media-codex-options-content] { display:flow-root; }
+[data-mo-media-codex-options-content] > .scrollable,
+[data-mo-media-codex-options-content] > [data-mo-media-setting] { max-height:none; overflow:visible; }
+[data-mo-media-codex-popover] .cmes-failure { position:absolute; left:10px; right:10px; bottom:8px; z-index:3; }
+[data-mo-media-codex-popover] {
+  --cmes-fill:var(--mo-codex-fill); --cmes-ink:var(--mo-codex-ink);
+  --cmes-track:color-mix(in srgb, #e8e7e8 78%, var(--cmes-fill));
+  --cmes-mote:color-mix(in srgb, var(--cmes-fill) 42%, white);
+}
+body[data-ds-dark-theme] [data-mo-media-codex-popover] {
+  --cmes-fill:var(--mo-codex-dark-fill); --cmes-ink:var(--mo-codex-dark-ink);
+  --cmes-track:color-mix(in srgb, #232324 78%, var(--cmes-fill));
+  --cmes-mote:color-mix(in srgb, var(--cmes-fill) 70%, white);
+}
+      [data-mo-image-wrap-row], [data-mo-image-protocol-row] {
+        flex-wrap: wrap;
+        row-gap: 6px;
+      }
+      [data-mo-image-wrap-row] > * { max-width: 100%; }
+      [data-mo-image-wrap-row] > button,
+      [data-mo-image-catalog-actions] > button { white-space: nowrap; }
+      [data-mo-image-protocol-row] > select { width: min(12rem, 100%); }
+      [data-mo-image-detect-protocol] { margin-inline-start: auto; }
+      [data-mo-image-catalog-actions] {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        margin-inline-start: auto;
+      }
+      [data-mo-image-catalog-heading],
+      [data-mo-image-settings] [data-mo-image-provider-name],
+      [data-mo-image-prose],
+      [data-mo-image-settings] [role="alert"] { min-width: 0; overflow-wrap: anywhere; }
+      [data-mo-image-mode-group] { min-width: 0; overflow-x: auto; }
+      [data-mo-image-mode-fallback] { box-sizing: border-box; max-width: 100%; flex-wrap: wrap; }
+      [data-mo-image-mode-group] button { white-space: nowrap; }
+      [data-mo-image-settings] [data-param-table] { grid-auto-columns: minmax(0, 1fr); overflow-x: auto !important; }
+      [data-mo-image-settings] [data-param-table] > [data-param-grid] { min-width: 20rem !important; }
+      [data-mo-image-settings] [data-param-table="common"] > [data-param-grid] { min-width: 26rem !important; }
+      [data-mo-image-settings] [data-param-grid$=":head"] > span { white-space: normal !important; overflow-wrap: anywhere; }
+      [data-mo-image-dialog] { box-sizing: border-box; max-height: calc(100vh - 32px); overflow-y: auto !important; }
+      [data-mo-media-seat] > button {
+        display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 4px;
+      }
+      @media (pointer: coarse) {
+        html[data-dsh-app-layout] [data-mo-media-seat] > button {
+          min-width: 44px; min-height: 44px; justify-content: center;
+        }
+      }
+      html[data-dsh-go-island-form="panel"] [data-mo-media-seat] { display: block; width: 100%; min-width: 0; }
+      html[data-dsh-go-island-form="panel"] [data-mo-media-seat] > button { min-height: 44px; padding-inline: 8px; }
+      [data-mo-media-seat] [data-mo-media-inline-menu] {
+        position: static; z-index: auto; width: 100%; min-width: 0; max-width: 100%;
+        max-height: none; margin: 4px 0 0; box-sizing: border-box;
+      }
+      [data-mo-media-trigger][aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover, #80808022); }
+      [data-mo-media-icon] { display: block; }
+      [data-mo-media-setting] {
+        display: grid; gap: 8px; padding: 8px; min-width: 0; min-height: 0;
+        box-sizing: border-box; max-height: min(65vh, 32rem); overflow: auto;
+      }
+      [data-mo-media-setting] input:not([type="checkbox"]),
+      [data-mo-media-setting] select { box-sizing: border-box; width: 100%; min-width: 0; }
+      [data-mo-audio-model-label] { display: flex; flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
+      [data-mo-audio-model-type] { flex: none; white-space: nowrap; }
+    `;
+    const CLASS_STYLE_SOURCES = {
+      settings: {
+        packageIds: ['@deepseek-ai/dsh-client-ui-settings-models'],
+        styleIds: ['ModelsSection.module.css'],
+        anchors: ['modelCatalog', 'addModelButton', 'modelRow']
+      },
+      model: {
+        packageIds: ['@deepseek-ai/dsh-client-ui-model-selection'],
+        styleIds: ['ModelSelect.module.css'],
+        anchors: ['triggerEffort', 'modelOption', 'triggerLabel']
+      }
+    };
+    const resolvedClassPrefix = { ...CLASS_FALLBACK_PREFIX };
+    let themeClassRevision = 0;
+
+    function buildClassMap(locals, prefix) {
+      const map = {};
+      for (const key of Object.keys(locals)) map[key] = prefix + locals[key];
+      return map;
+    }
+
+    /** 从 CSS 里找出「.前缀语义名」中的前缀；找不到返回空串。 */
+    function classPrefixInCss(css, anchors) {
+      if (!css) return '';
+      for (const anchor of anchors) {
+        const match = new RegExp('\\.([A-Za-z0-9_-]+?)' + anchor + '\\b').exec(css);
+        if (match) return match[1];
+      }
+      return '';
+    }
+
+    /** 收集当前已注入的样式文本；一次刷新只遍历 DOM 一遍。 */
+    function collectStyleTags() {
+      const tags = [];
+      if (typeof document === 'undefined') return tags;
+      for (const tag of document.head?.getElementsByTagName?.('style') || []) {
+        const text = tag.textContent || '';
+        if (!text) continue;
+        tags.push({
+          text: text,
+          cssId: tag.getAttribute('data-plugin-css') || '',
+          owner: tag.getAttribute('data-plugin') || ''
+        });
+      }
+      return tags;
+    }
+
+    /** 从已收集的样式里按优先级取文本；all 惰性拼接，命中 preferred 时不复制全量 CSS。 */
+    function loadedStyleText(tags, packageIds, styleIds) {
+      const preferred = [];
+      const scoped = [];
+      for (const tag of tags) {
+        if (styleIds.some((id) => tag.cssId.endsWith(id))) preferred.push(tag.text);
+        if (packageIds.indexOf(tag.owner) !== -1) scoped.push(tag.text);
+      }
+      return {
+        preferred: preferred.join('\n'),
+        scoped: scoped.join('\n'),
+        all: () => tags.map((tag) => tag.text).join('\n')
+      };
+    }
+
+    /** 最后兜底：直接从 CSSOM 读规则文本，兼容不用 <style> 注入的实现。 */
+    function cssomText() {
+      if (typeof document === 'undefined') return '';
+      let text = '';
+      const collect = (sheet) => {
+        try {
+          for (const rule of sheet.cssRules) text += rule.cssText + '\n';
+        } catch { /* 跨域或已失效的样式表 */ }
+      };
+      for (const sheet of document.styleSheets || []) collect(sheet);
+      for (const sheet of document.adoptedStyleSheets || []) collect(sheet);
+      return text;
+    }
+
+    function resolveClassPrefix(kind, tags) {
+      const source = CLASS_STYLE_SOURCES[kind];
+      const styles = loadedStyleText(tags, source.packageIds, source.styleIds);
+      const cssPrefix = classPrefixInCss(styles.preferred, source.anchors)
+        || classPrefixInCss(styles.scoped, source.anchors)
+        || classPrefixInCss(styles.all(), source.anchors)
+        || classPrefixInCss(cssomText(), source.anchors);
+      return cssPrefix;
+    }
+
+    let MC = buildClassMap(SETTINGS_CLASS_LOCALS, resolvedClassPrefix.settings);
+    let MS = buildClassMap(MODEL_CLASS_LOCALS, resolvedClassPrefix.model);
+    const CODEX_SELECTOR_PLUGIN = 'dsh-codex-selector';
+    let seatPluginLoader;
+    let codexSelectorActive = false;
+
+    function isCodexSelectorEnabled() {
+      if (seatPluginLoader) {
+        for (const entry of seatPluginLoader.entries()) {
+          if (entry.options?.name === CODEX_SELECTOR_PLUGIN && !entry.disabled && entry.fiber?.state === 2) return true;
+        }
+        return false;
+      }
+      const entries = window.__DSH_BOOT__?.entries;
+      return Array.isArray(entries) && entries.some((entry) => entry?.id === CODEX_SELECTOR_PLUGIN);
+    }
+
+    // ── 生图席的皮肤 ──────────────────────────────────────────────────
+    function refreshClassPrefixes() {
+      let changed = false;
+      const tags = collectStyleTags();
+      for (const kind of Object.keys(CLASS_STYLE_SOURCES)) {
+        const prefix = resolveClassPrefix(kind, tags);
+        if (prefix && prefix !== resolvedClassPrefix[kind]) {
+          resolvedClassPrefix[kind] = prefix;
+          changed = true;
+        }
+      }
+      if (!changed) return false;
+      MC = buildClassMap(SETTINGS_CLASS_LOCALS, resolvedClassPrefix.settings);
+      MS = buildClassMap(MODEL_CLASS_LOCALS, resolvedClassPrefix.model);
+      return true;
+    }
+    function refreshThemeClasses() {
+      const classesChanged = refreshClassPrefixes();
+      const codex = isCodexSelectorEnabled();
+      if (!classesChanged && codex === codexSelectorActive) return false;
+      codexSelectorActive = codex;
+      themeClassRevision += 1;
+      try { window.dispatchEvent(new Event('mo-image-theme')); } catch { /* ignore */ }
+      return true;
+    }
+
+    function useThemeClassRevision() {
+      const [, setRevision] = React.useState(0);
+      React.useEffect(() => {
+        const sync = () => setRevision(themeClassRevision);
+        window.addEventListener('mo-image-theme', sync);
+        sync();
+        return () => window.removeEventListener('mo-image-theme', sync);
+      }, []);
+    }
+
+    // 质量档位由宿主按「当前模型」下发；不同适配器的挡位名称、数量都不同，
+    // 不支持的模型直接隐藏这一栏。
+    const IMAGE_DEFAULT_QUALITY = 'high';
+    const IMAGE_MIN_SIDE = 64;
+    const IMAGE_MAX_SIDE = 4096;
+
+    function normalizeQuality(value) {
+      const raw = String(value || '').trim().toLowerCase();
+      // 档位可以自定义（模型选项里能加），这里只做结构兜底，和服务端保持同一套口径。
+      return /^[a-z0-9][a-z0-9._-]{0,31}$/.test(raw) ? raw : IMAGE_DEFAULT_QUALITY;
+    }
+
+    function qualitySpecFor(providerId, model) {
+      const provider = imageCatalog.capabilities.find((item) => item && item.providerId === providerId);
+      const entry = provider && Array.isArray(provider.models)
+        ? provider.models.find((item) => item && item.model === model)
+        : undefined;
+      const spec = entry && entry.quality;
+      return spec && Array.isArray(spec.options) && spec.options.length ? spec : null;
+    }
+
+    function selectorQualitySpec(providerId, model, override) {
+      let spec = override === undefined ? qualitySpecFor(providerId, model) : override;
+      if (override === undefined && model === 'auto') {
+        const provider = imageCatalog.capabilities.find((entry) => entry?.providerId === providerId);
+        const options = new Map();
+        for (const entry of provider?.models || []) {
+          if (!Array.isArray(entry?.quality?.options) || !entry.quality.options.length) continue;
+          spec ||= entry.quality;
+          for (const option of entry.quality.options) {
+            if (!options.has(option.value)) options.set(option.value, option);
+          }
+        }
+        if (spec) spec = { ...spec, options: [...options.values()] };
+      }
+      if (!spec || !spec.options?.length) return null;
+      if (spec.options.some((item) => item.value === 'auto')) return spec;
+      return { ...spec, options: [...spec.options, { value: 'auto', label: 'Auto' }] };
+    }
+
+    /**
+     * 尺寸能力：由宿主按「提供商 + 模型」下发，查不到就按宽高输入框渲染。
+     * control: 'wh' | 'aspect' | 'preset' | 'prompt'
+     */
+    function sizeSpecFor(providerId, model) {
+      const provider = imageCatalog.capabilities.find((item) => item && item.providerId === providerId);
+      const entry = provider && Array.isArray(provider.models)
+        ? provider.models.find((item) => item && item.model === model)
+        : undefined;
+      const spec = entry && entry.size;
+      return spec && typeof spec === 'object' ? spec : null;
+    }
+
+    function sizeControlOf(spec) {
+      const control = spec && spec.control ? String(spec.control) : 'wh';
+      return ['wh', 'aspect', 'preset', 'prompt'].includes(control) ? control : 'wh';
+    }
+
+    /**
+     * 参考图能力：宿主按「提供商 + 模型」下发的**声明层**模板（预设 + 模型规则算出来的
+     * 那条，不含用户覆盖）。面板拿它当「支持参考图」的默认勾选值——用户没勾过也能看出
+     * 这家网关收不收参考图；取消勾选写的是 `fields.image = null`，所以它不能跟着覆盖走。
+     */
+    function imageSpecFor(providerId, model) {
+      const provider = imageCatalog.capabilities.find((item) => item && item.providerId === providerId);
+      const entry = provider && Array.isArray(provider.models)
+        ? provider.models.find((item) => item && item.model === model)
+        : undefined;
+      const spec = entry && entry.image;
+      return spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+    }
+
+    /**
+     * 面板上的「有效编码方式」：用户没选（空串）时按适配器下发的形态推导。
+     * 只用来决定参数名 label 与要摆几个输入，不参与线上取值（写入的仍是 `mode`）。
+     * prompt 单独留一档：那种模型不发字段名，面板就不该摆一个改不了任何东西的输入。
+     */
+    function effectiveSizeMode(mode, spec) {
+      const picked = String(mode || '');
+      if (picked) return picked;
+      const style = String((spec && spec.style) || 'string');
+      const control = sizeControlOf(spec);
+      if (style === 'width-height') return 'wh-fields';
+      if (style === 'aspect' || control === 'aspect') return 'aspect';
+      if (control === 'prompt') return 'prompt';
+      return 'wh-string';
+    }
+
+    /* ── 参数键与键锁 ────────────────────────────────────────────────
+     *
+     * 模型选项里可以单独上锁的键：七个输入键（尺寸 / 质量 / 参数表 / 参考图 …）加一个
+     * `operations`（「输出设置」整块，返回格式是协议定的，锁它和锁输入参数同义）。
+     * 锁的语义是「该值不可被修改」：框内控件禁用，一键配置与单点自动检测都跳过它。
+     * 锁状态只存与默认不同的键。
+     *
+     * 默认锁状态只看「这个提供商是不是从预设带来的」（provider.presetId）：
+     *   有 presetId → 全锁（按预设配置运行，用户可以逐模型解锁）；
+     *   没有 → 不锁（自配的网关与老配置都要能直接改）。
+     * 早先按 adapter !== 'custom' 判，会把 adapter 为空的中转站一起锁死——那是最常见的一档，
+     * 也是这次改回「看来源」的原因。老配置没有 presetId，按不锁处理（宁可放宽）。
+     */
+    const PARAM_KEYS = ['size', 'quality', 'prompt', 'negative', 'model', 'n', 'image', 'operations'];
+    /**
+     * 「输入设置」那一块管的七个键（PARAM_KEYS 去掉 `operations`）。
+     *
+     * `operations` 是「输出设置」的锁，两块的整块锁各管各的：一键配置配好一个模型之后锁的是
+     * 输入（见 configureModels），返回格式不跟着动——它由协议 / 预设决定。
+     */
+    const INPUT_LOCK_KEYS = PARAM_KEYS.filter((key) => key !== 'operations');
+    const WORKFLOW_INPUT_LOCK_KEYS = ['prompt', 'negative', 'model', 'n'];
+    const COMMON_BOX_ROLE_KEYS = ['negative', 'n'];
+    const PARAM_LABELS = {
+      size: 'form.paramSize', quality: 'form.paramQuality', prompt: 'form.paramPrompt',
+      negative: 'form.paramNegative', model: 'form.paramModel', n: 'form.paramN', image: 'form.paramImage',
+      operations: 'form.outputSettings'
+    };
+    /** 六个逻辑字段里由「字段模板」管的五个（尺寸与质量各自单独一块）。 */
+    const FIELD_KEYS = ['prompt', 'negative', 'model', 'n', 'image'];
+
+    /**
+     * 参数由部署端决定的协议：ComfyUI / A1111 / SwarmUI。
+     *
+     * 它们的尺寸、质量、采样器都写在 workflow 或 sdapi 参数里，规则表（/detect-model-rule）
+     * 里根本没有这些键——「一键配置」对这三种协议没有可写的东西。同一件事也决定锁的默认值：
+     * 装没装某个 sampler、模型目录里有哪几个 checkpoint，都是那台部署说了算，预设给不了映射，
+     * 锁住输入键等于让这个模型配不下去（见 lockDefaultsFor）。
+     * localai / sd-server / openai-gateway 走 OpenAI 兼容字段，不在这里。
+     * 也别按 baseUrl 判本地：跑在本机的兼容网关照样该有「一键配置」、照样该有锁。
+     */
+    const WORKFLOW_PARAM_ADAPTERS = ['a1111', 'comfyui', 'swarmui'];
+
+    /**
+     * 协议下拉默认只列这几条常用协议。
+     *
+     * 绝大多数提供商的协议由预设决定（presetId 在的时候根本不用手选），手选协议主要是给
+     * 中转站用的——这几条就够。厂商原生 / 本地部署 / 异步任务属于长尾，收进「更多协议…」
+     * 里展开；展开后的顺序与分组由宿主的 adapterManifest（adapter.group）给。
+     */
+    const COMMON_PROTOCOLS = ['openai-images', 'openai-chat', 'openai-responses', 'google-gemini'];
+
+    /** 「更多协议…」的哨兵值：选中它只展开列表，绝不写进配置——它也不是一条协议。 */
+    const PROTOCOL_MORE = '__more__';
+    // Matches the OpenAI Images response preset, including URL-based responses.
+    const OPENAI_OUTPUT_EXAMPLE = [
+      '{',
+      '  "kind": "json",',
+      '  "pick": [',
+      '    {"path": "data.0.b64_json", "as": "base64"},',
+      '    {"path": "data.0.url", "as": "url"}',
+      '  ]',
+      '}'
+    ].join('\n');
+
+    /**
+     * 「自定义」协议的 id。
+     *
+     * 它不在宿主的 adapterManifest 里（清单只有真实协议，自定义是按需拼出来的适配器），
+     * 标签走 i18n，下拉里由客户端固定补一条。所以凡是「把 draft.adapter 原样回显成选项」的
+     * 地方都要先把它排掉：否则一个 adapter 为 custom 的提供商会让下拉里出现两条同值选项，
+     * 一条是裸 id、一条是正经标签。
+     */
+    const CUSTOM_PROTOCOL = 'custom';
+    const isCustomProtocol = (id) => String(id || '') === CUSTOM_PROTOCOL;
+
+    /**
+     * 模型行（`.modelRow`）里我们自己塞的选项面板：整行铺开，不参与那一行的列宽计算。
+     *
+     * `.modelRow` 的列模板（拖动把手 / ID / 显示名称 / 展开 / 删除）和窄宽度重排都写在
+     * 宿主样式表里，插件不内联抄一份——抄了会盖住宿主的 `@container`，还不会跟着 DSH 升级。
+     * 但面板得自己声明跨行：漏了这条，它会被当成下一个网格项排进第 1 列，把 `auto` 轨道
+     * 撑大、压塌同一列里的两个输入框。
+     */
+    const MODEL_ROW_PANEL_STYLE = { gridColumn: '1 / -1', minWidth: 0 };
+
+    /**
+     * 模型行里「输入设置」与「输出设置」这两块折叠区的样式：同一份，两块都直接挂在 `.modelRow`
+     * 上（同一层兄弟节点、中间没有容器）。
+     *
+     * 除了跨行，还显式写 `width: 100%`：宽度只由这一层决定，不靠外层容器的内边距凑——两块的
+     * 父节点相同、内联样式相同，左右边缘才会完全重合，右端的锁才在同一条竖线上。
+     */
+    const MODEL_ROW_SECTION_STYLE = { gridColumn: '1 / -1', width: '100%', minWidth: 0 };
+
+    /**
+     * 表单里重复出现过好几次的那几组行内样式：抽成常量只为去重，值与原字面量**逐字段相同**。
+     *
+     * 这是等价替换，视觉一像素都不许动：test/client-protocol-panel.test.mjs 里有一份
+     * 渲染基线（test/fixtures/provider-form-styles.baseline.json）盯着每个节点的内联样式，
+     * 改了这里任何一个值都会被逐行比对抓出来。
+     *
+     * 命名按用途，不按长相；每条上面写清楚谁在用，加新用法前先看看能不能复用。
+     */
+    // label 与问号 / 锁 / 识别按钮同一行：两端都可收缩，长文案不会把问号挤出去。
+    const FIELD_LABEL_ROW_STYLE = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 };
+    const PAIRED_FIELDS_STYLE = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 };
+    // 参数行：横跨「输入设置」的两列网格，label + 控件 + 尾部提示同一行。
+    const PARAM_ROW_STYLE = { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 };
+    // 说明文字与 label：容器已经给了间距，自身不再带默认外边距（p / span / label 都用）。
+    const FLUSH_TEXT_STYLE = { margin: 0 };
+    // 尺寸这类「长得像行、点了却没动作」的行：别显示手型光标。
+    const STATIC_ROW_STYLE = { cursor: 'default' };
+    // 勾选框 / 单选：不参与伸缩，也不带默认外边距把同一行的字推偏。
+    const CHOICE_INPUT_STYLE = { flex: 'none', margin: 0 };
+    // 尾部定宽控件（尺寸下拉、解锁按钮）：宽度跟内容走，不参与拉伸。
+    const FIXED_CONTROL_STYLE = { flex: 'none' };
+    // 「添加一项」按钮所在的行：靠右收在表格末尾。
+    const ADD_ROW_STYLE = { display: 'flex', justifyContent: 'flex-end' };
+
+    /**
+     * 参数归部署端：ComfyUI / A1111 / SwarmUI。
+     *
+     * 这三条协议的输入由那台机器上装了什么决定（sampler 清单、checkpoint、工作流节点），
+     * 需要按部署情况编辑；这些协议不用模型目录的通用规则批量配置。
+     */
+    function paramsOwnedByDeployment(provider) {
+      return WORKFLOW_PARAM_ADAPTERS
+        .includes(String((provider && provider.adapter) || '').trim().toLowerCase());
+    }
+
+    function lockDefaultsFor(provider) {
+      const preset = Boolean(provider && String(provider.presetId || '').trim());
+      return Object.fromEntries(PARAM_KEYS.map((key) => [key, preset]));
+    }
+
+    /** 某个模型当前的锁状态（缺省项按提供商的默认值补）。 */
+    function lockedMapOf(entry, provider) {
+      const defaults = lockDefaultsFor(provider);
+      const raw = entry && entry.locked && typeof entry.locked === 'object' && !Array.isArray(entry.locked)
+        ? entry.locked
+        : {};
+      const out = {};
+      for (const key of PARAM_KEYS) out[key] = typeof raw[key] === 'boolean' ? raw[key] : defaults[key];
+      if (raw.input === true) for (const key of INPUT_LOCK_KEYS) out[key] = true;
+      return out;
+    }
+
+    /** 写一个键的锁；与默认值相同的就不写，配置里只留被改过的那几个。 */
+    function writeLock(entry, key, locked, provider) {
+      const defaults = lockDefaultsFor(provider);
+      const raw = entry && entry.locked && typeof entry.locked === 'object' && !Array.isArray(entry.locked)
+        ? entry.locked
+        : {};
+      const next = raw.input === true ? { input: true } : {};
+      for (const name of PARAM_KEYS) {
+        const value = name === key ? !!locked : (typeof raw[name] === 'boolean' ? raw[name] : defaults[name]);
+        if (value !== defaults[name]) next[name] = value;
+      }
+      if (Object.keys(next).length) entry.locked = next;
+      else delete entry.locked;
+    }
+
+    /**
+     * 把一组键设成同一个锁态，其余键保持现状。
+     *
+     * 只写「与默认不同」的那几个：`locked` 里永远只存偏差，默认值改了也不会留下陈旧的布尔。
+     */
+    function writeLocks(entry, keys, locked, provider) {
+      const defaults = lockDefaultsFor(provider);
+      const raw = entry && entry.locked && typeof entry.locked === 'object' && !Array.isArray(entry.locked)
+        ? entry.locked
+        : {};
+      const current = {};
+      for (const name of PARAM_KEYS) {
+        current[name] = typeof raw[name] === 'boolean' ? raw[name] : defaults[name];
+      }
+      for (const name of keys) current[name] = !!locked;
+      const next = raw.input === true ? { input: true } : {};
+      for (const name of PARAM_KEYS) if (current[name] !== defaults[name]) next[name] = current[name];
+      if (Object.keys(next).length) entry.locked = next;
+      else delete entry.locked;
+    }
+
+
+    /** 字段模板的「写在哪」：路径 / 按序号展开的名字 / multipart 字段名都算。 */
+    function fieldPathOf(template) {
+      if (!template || typeof template !== 'object' || Array.isArray(template)) return '';
+      if (typeof template.path === 'string' && template.path.trim()) return template.path.trim();
+      if (typeof template.numbered === 'string' && template.numbered.trim()) return template.numbered.trim();
+      if (typeof template.multipart === 'string' && template.multipart.trim()) return template.multipart.trim();
+      return '';
+    }
+
+    /** 编辑字段名时保留模板原来的形状：multipart / numbered 不会被手填改成扁平路径。 */
+    function fieldKindOf(template) {
+      if (!template || typeof template !== 'object' || Array.isArray(template)) return 'path';
+      if ('multipart' in template) return 'multipart';
+      if ('numbered' in template) return 'numbered';
+      return 'path';
+    }
+
+    /**
+     * 造一条字段模板。字段名为空就返回 null：`{ path: '' }` 这类模板过不了
+     * field-templates 的编译（path 必须非空），写进配置会让请求直接失败。
+     * 传法（as）只挂在认它的形状上——multipart 的白名单里没有 as，硬塞会变成坏模板。
+     */
+    function fieldTemplateOf(kind, name, as) {
+      const target = String(name === undefined || name === null ? '' : name).trim();
+      if (!target) return null;
+      const template = kind === 'multipart' ? { multipart: target } : kind === 'numbered' ? { numbered: target } : { path: target };
+      if (as && kind !== 'multipart') template.as = as;
+      return template;
+    }
+
+    /**
+     * 还没配上字段名的传法（`fieldsAs`）：参考图的「传法」可以先选、字段名后填，
+     * 那时模板造不出来（空 path 是坏配置），就先把它记在这里，等字段名填上时并进模板。
+     *
+     * 它只是草稿里的暂存：config-store 的模型选项只认 workflow / mapping / params /
+     * expose / size / fields / quality / locked，保存时这个键自然被丢掉——所以配置里
+     * 永远不会出现「只有 as、没有 path」的模板。
+     */
+    function pendingFieldAsOf(entry, key) {
+      const map = entry && entry.fieldsAs && typeof entry.fieldsAs === 'object' && !Array.isArray(entry.fieldsAs)
+        ? entry.fieldsAs
+        : null;
+      const value = map && typeof map[key] === 'string' ? map[key] : '';
+      return value === 'dataUrl' || value === 'base64' || value === 'url' ? value : '';
+    }
+
+    /* ── 参考图的「多图策略」 ──────────────────────────────────────────
+     *
+     * 三种策略不是三个字段，而是同一份 `fields.image` 的三种形状——读回来从形状反推，
+     * 写回去按形状落盘（field-templates 只认这六种形状，加一个 strategy 键会让模板整个坏掉）：
+     *
+     *   single   { path: 'image' } / { multipart: 'image' }    同一个字段；一张是标量
+     *   array    { path: 'image[]' } / { multipart: 'image[]' } 全部追加到同一个字段的数组
+     *   numbered { numbered: 'image' }                         image / image_2 / image_3 …
+     *
+     * `[]` 是「位置」的一部分（追加到数组），不是字段名的一部分，所以输入框里只放底座，
+     * 后缀归策略管：切策略时字段名和传法都不会被改掉。
+     */
+
+    /** 模板 → 策略。认不出的形状按单张摆（面板总得显示一个值）。 */
+    function imageStrategyOf(template) {
+      if (!template || typeof template !== 'object' || Array.isArray(template)) return 'single';
+      if (typeof template.numbered === 'string' && template.numbered.trim()) return 'numbered';
+      return fieldPathOf(template).endsWith('[]') ? 'array' : 'single';
+    }
+
+    /** 字段名的底座：去掉策略负责的 [] 后缀（image[] → image）。 */
+    function imageNameOf(template) {
+      return fieldPathOf(template).replace(/\[\]$/, '');
+    }
+
+    /**
+     * 模板的「挂法」：multipart 的字段名只能留在 multipart 形状上（换成 path 的话，
+     * 表单端点里的参考图会被静默丢掉——multipartFields 只认 multipart），所以策略只在
+     * 同一个挂法里换字段名。numbered 没有挂法可言，退回 JSON 路径。
+     */
+    function imageKindOf(template) {
+      const kind = fieldKindOf(template);
+      return kind === 'numbered' ? 'path' : kind;
+    }
+
+    /**
+     * 按策略造一条参考图模板。字段名为空返回 null（空 path 是坏配置，见 fieldTemplateOf）。
+     * 字段名自带 [] 也可以：后缀由策略统一给，叠不出 [][]。
+     */
+    function imageTemplateOf(kind, strategy, name, as) {
+      const base = String(name === undefined || name === null ? '' : name).trim().replace(/\[\]$/, '');
+      if (!base) return null;
+      if (strategy === 'numbered') return fieldTemplateOf('numbered', base, as);
+      return fieldTemplateOf(kind === 'multipart' ? 'multipart' : 'path', strategy === 'array' ? base + '[]' : base, as);
+    }
+
+    /**
+     * 检测路由的返回 → `{ [model]: { rule, fields, matched } }`。
+     * 批量与单点共用这一份形状，面板与合并逻辑都不再关心接口长什么样。
+     */
+    function ruleEntriesOf(data) {
+      const out = Object.create(null);
+      const rules = (data && data.rules) || {};
+      const matchedMap = data && data.matched && typeof data.matched === 'object' ? data.matched : null;
+      for (const model of Object.keys(rules)) {
+        out[model] = {
+          rule: rules[model] && typeof rules[model] === 'object' ? rules[model] : {},
+          fields: data && data.fields && typeof data.fields === 'object' ? (data.fields[model] || null) : null,
+          // 老宿主没有 matched 表：宁可当成命中，也不要让面板突然什么都不填。
+          matched: matchedMap ? matchedMap[model] === true : true
+        };
+      }
+      return out;
+    }
+
+    function ruleModelIds(ids) {
+      return [...new Set(ids.map((id) => String(id || '').trim()).filter(Boolean))];
+    }
+
+    function connectionBaseOf(provider, operations) {
+      const baseUrl = provider.baseUrl.trim();
+      if (baseUrl || provider.adapter !== 'custom') return baseUrl;
+      for (const kind of ['generate', 'edit', 'models']) {
+        const path = operations?.[kind]?.path ?? provider.customEndpoints?.[kind];
+        try {
+          const url = new URL(path);
+          if (['http:', 'https:'].includes(url.protocol)) return url.origin;
+        } catch { /* Relative paths need a base URL. */ }
+      }
+      return '';
+    }
+
+    function ruleProviderOf(provider, operations = provider.operations) {
+      return {
+        baseUrl: connectionBaseOf(provider, operations),
+        adapter: provider.adapter,
+        protocol: provider.protocol,
+        presetId: provider.presetId,
+        protocolOptions: provider.protocolOptions,
+        customEndpoints: provider.adapter === 'custom' ? provider.customEndpoints : undefined,
+        operations: provider.adapter === 'custom' ? operations : undefined
+      };
+    }
+
+    // 服务端每批最多接受 200 个模型。
+    const RULE_MODEL_BATCH_SIZE = 200;
+
+    /** 尺寸规则 → modelOptions 里能存的覆盖对象（domain 只属于规则，不落盘）。 */
+    function sizeOverrideFromRule(size) {
+      if (!size || typeof size !== 'object') return null;
+      const mode = typeof size.mode === 'string' ? size.mode.trim() : '';
+      // mode none 表示不发这个字段，没有值可写；写进去也只会变成一条空覆盖。
+      if (!mode || mode === 'none') return null;
+      const next = { mode: mode };
+      if (typeof size.field === 'string' && size.field.trim()) next.field = size.field.trim();
+      if (typeof size.separator === 'string' && size.separator.trim()) next.separator = size.separator.trim();
+      // 规则点名的面板控件（向量模型是「面板给比例、线上发像素」）：不抄过去的话，
+      // 覆盖层会把 control 推回宽高，面板控件就变了。
+      if (typeof size.control === 'string' && size.control.trim()) next.control = size.control.trim();
+      if (size.second && typeof size.second === 'object' && size.second.field) {
+        next.second = {
+          from: size.second.from === 'tier' ? 'tier' : 'aspect',
+          field: String(size.second.field)
+        };
+      }
+      return next;
+    }
+
+    /**
+     * 质量覆盖的形状兜底：面板只认这一份，两种写法都读得动。
+     *
+     *   { supported, field, options: [{ label, value, default }] }   ← 「质量」方框（新）
+     *   { field, options: [string], default: string }                ← 老配置
+     *
+     * 老形状按「收质量」（supported 缺省即 true）+ 空显示名处理，顶层 default 折成某一条上的
+     * 标记——面板只有「单选」这一种表达。这里不做小写化、去重、去 `off`：那是 config-store
+     * 落盘时的活，编辑过程中就地把行改掉会让用户打不出字。
+     */
+    function qualityStateOf(raw) {
+      const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      const options = (Array.isArray(source.options) ? source.options : []).map((item) => {
+        const object = Boolean(item) && typeof item === 'object' && !Array.isArray(item);
+        return {
+          label: object && typeof item.label === 'string' ? item.label : '',
+          value: String(object
+            ? (item.value === undefined || item.value === null ? '' : item.value)
+            : (item === undefined || item === null ? '' : item)).trim(),
+          default: object && item.default === true
+        };
+      });
+      const declared = String(source.default || '').trim().toLowerCase();
+      if (declared && !options.some((item) => item.default)) {
+        const hit = options.find((item) => item.value.toLowerCase() === declared);
+        if (hit) hit.default = true;
+      }
+      return {
+        supported: source.supported !== false,
+        field: typeof source.field === 'string' ? source.field.trim() : '',
+        options: options
+      };
+    }
+
+    /** 质量规则 → modelOptions 里能存的覆盖对象（新形状：勾选 + 挡位表 + 那一条的默认标记）。 */
+    function qualityOverrideFromRule(quality) {
+      if (!quality || typeof quality !== 'object') return null;
+      const next = { supported: true };
+      if (typeof quality.field === 'string' && quality.field.trim()) next.field = quality.field.trim();
+      const wanted = String(quality.default || '').trim().toLowerCase();
+      if (Array.isArray(quality.options) && quality.options.length) {
+        next.options = quality.options.map((item) => String(item)).map((value) => ({
+          label: '',
+          value: value,
+          default: Boolean(wanted) && value.trim().toLowerCase() === wanted
+        }));
+      }
+      if (quality.map && typeof quality.map === 'object' && !Array.isArray(quality.map)) next.map = { ...quality.map };
+      if (wanted) next.default = wanted;
+      // 只有 supported 一条不算「规则给了质量说明」：没有字段名、档位表、值映射就没什么可写的。
+      return next.field || next.options || next.map ? next : null;
+    }
+
+    /**
+     * 把本次规则检测并入 modelOptions。
+     *
+     * 合并顺序（逐模型、逐键）：
+     *   1. `matched === false` 的模型一个键都不写（规则没认出它，写了也只是把兜底冻住）；
+     *   2. 上锁的键直接跳过——这正是锁的意义；
+     *   3. 尺寸只在规则给了 mode 且不是 `none` 时写；质量只在规则命中时写
+     *      （并在字段模板里没有 quality 时补一条 `{ path }`，否则质量参数永远发不出去）；
+     *   4. 五个字段模板只在规则给出非 null 模板时写（null = 显式不发，不落盘）；
+     *   5. `lock: true` 时，配置成功的模型锁住整块输入。
+     *
+     * @returns {{ modelOptions: object, configured: number, unmatched: number, skipped: number }}
+     */
+    function mergeRuleResult(provider, modelOptions, entries, options) {
+      const source = modelOptions && typeof modelOptions === 'object' ? modelOptions : {};
+      const out = { ...source };
+      const lockConfigured = !!(options && options.lock === true);
+      const only = options && Array.isArray(options.models) ? options.models : null;
+      const models = only || Object.keys(entries || {});
+      const stats = { configured: 0, unmatched: 0, skipped: 0 };
+      for (const model of models) {
+        const hit = entries && hasOwn(entries, model) ? entries[model] : null;
+        if (!hit || hit.matched === false) { stats.unmatched += 1; continue; }
+        const entry = { ...(out[model] || {}) };
+        const locks = lockedMapOf(entry, provider);
+        const parameterRows = Array.isArray(entry.params) ? entry.params : [];
+        let wrote = 0;
+        let held = 0;
+        const apply = (key, put) => {
+          const row = parameterRows.find((item) => item?.role === key);
+          if (locks[key] || row?.locked || (locks.prompt && COMMON_BOX_ROLE_KEYS.includes(key) && row?.type !== 'enum')) {
+            held += 1;
+            return;
+          }
+          put();
+          wrote += 1;
+        };
+        const size = sizeOverrideFromRule(hit.rule && hit.rule.size);
+        if (size) apply('size', () => { entry.size = size; });
+        const quality = qualityOverrideFromRule(hit.rule && hit.rule.quality);
+        if (quality) {
+          // 用户明确关掉过这个模型的质量（「质量」方框里取消勾选）就跟上锁一样别再打开，
+          // 否则一键配置会把「这个模型不发质量参数」这个决定悄悄撤销。
+          const declined = Boolean(entry.quality) && typeof entry.quality === 'object'
+            && entry.quality.supported === false;
+          if (declined) held += 1;
+          else {
+            apply('quality', () => {
+              entry.quality = quality;
+              // 质量参数的闸门是字段模板：模板里没有 quality 的话，写多少档位也发不出去。
+              const fields = { ...(entry.fields || {}) };
+              const hasQuality = fields.quality !== undefined && fields.quality !== null && fields.quality !== false;
+              if (!hasQuality && typeof quality.field === 'string' && quality.field) {
+                fields.quality = { path: quality.field };
+                entry.fields = fields;
+              }
+            });
+          }
+        }
+        const resolved = hit.fields && typeof hit.fields === 'object' ? hit.fields : null;
+        if (resolved) {
+          // 用户在「参考图」方框里取消过勾选（`image: null` / `false` = 显式不发）就像上锁
+          // 一样挡住规则：那是「这个模型不发参考图」的决定，别被一键配置悄悄撤销。
+          const declined = Boolean(entry.fields && typeof entry.fields === 'object')
+            && (entry.fields.image === null || entry.fields.image === false);
+          for (const key of FIELD_KEYS) {
+            const spec = resolved[key];
+            // 没给（undefined）与显式不发（null）都不写：规则已经决定了不发，落盘只会挡住后续重试。
+            if (spec === undefined || spec === null || spec === false) continue;
+            if (key === 'image' && declined) { held += 1; continue; }
+            apply(key, () => {
+              const fields = { ...(entry.fields || {}) };
+              fields[key] = spec;
+              entry.fields = fields;
+              // 已经存过离散参数表（「常规」）的模型：内置行的名字就是字段路径，
+              // 一起更新，免得配置里 fields 与 params 各说一个名字。用户删掉的行不复活，
+              // 行级上锁的行也不动——那正是行锁的意义。
+              const fieldName = fieldPathOf(spec);
+              if (fieldName && Array.isArray(entry.params)) {
+                entry.params = entry.params.map((row) => (
+                  row && row.role === key && row.locked !== true ? { ...row, name: fieldName } : row
+                ));
+              }
+            });
+          }
+        }
+        if (wrote) {
+          if (lockConfigured) writeLocks(entry, INPUT_LOCK_KEYS, true, provider);
+          stats.configured += 1;
+          out[model] = entry;
+        }
+        else if (held) stats.skipped += 1;
+        else stats.unmatched += 1;
+      }
+      return { modelOptions: out, configured: stats.configured, unmatched: stats.unmatched, skipped: stats.skipped };
+    }
+
+    /** 尺寸的一级显示值：和面板里实际的控件保持一致。 */
+    function sizeValueLabel(spec, defaults, translate) {
+      const t = translate || fallbackTranslate;
+      if (!defaults || defaults.auto) return t('seat.sizeAutoValue');
+      const control = sizeControlOf(spec);
+      if (control === 'aspect') {
+        const aspects = spec && Array.isArray(spec.aspects) ? spec.aspects : [];
+        const aspect = String(defaults.aspect || '') || String(aspects[0] || '');
+        const tier = String(defaults.tier || '');
+        return [aspect, tier].filter(Boolean).join(' · ') || t('seat.sizeAutoValue');
+      }
+      if (control === 'preset') {
+        const preset = String(defaults.preset || '');
+        return /^\d+x\d+$/.test(preset) ? preset.split('x').join(' × ') : preset;
+      }
+      return defaults.width + ' × ' + defaults.height;
+    }
+
+    function qualityValueFor(value, spec) {
+      const raw = normalizeQuality(value);
+      if (spec) {
+        if (spec.options.some((item) => item.value === raw)) return raw;
+        const alias = spec.aliases && spec.aliases[raw];
+        if (alias && spec.options.some((item) => item.value === alias)) return alias;
+        if (spec.default && spec.options.some((item) => item.value === spec.default)) return spec.default;
+        return spec.options[0].value;
+      }
+      return raw;
+    }
+
+    function qualityLabelFor(value, spec, translate) {
+      if (!spec) return '';
+      const wanted = qualityValueFor(value, spec);
+      const hit = spec.options.find((item) => item.value === wanted);
+      // 用户在「质量」方框里写了显示名就用他的（哪怕值是内置档位，比如 low 写成「省钱档」）；
+      // 没写才回落到本地化词表。spec.labels 只有覆盖层会带。
+      const custom = spec.labels && spec.labels[wanted] ? String(spec.labels[wanted]) : '';
+      if (custom) return custom;
+      return translatedOr(translate || fallbackTranslate, 'quality.' + wanted, hit ? hit.label : wanted);
+    }
+
+    // Keep Auto next to Off in the image quality menu.
+    function orderedQualityLevels(options) {
+      const list = Array.isArray(options) ? options.slice() : [];
+      const autoAt = list.findIndex((item) => item && item.value === 'auto');
+      if (autoAt < 0) return list;
+      const auto = list.splice(autoAt, 1)[0];
+      const offAt = list.findIndex((item) => item && item.value === 'off');
+      list.splice(offAt >= 0 ? offAt + 1 : 0, 0, auto);
+      return list;
+    }
+    function qualityRailLevels(spec) {
+      if (!spec || !Array.isArray(spec.options)) return [];
+      return orderedQualityLevels(spec.options)
+        .map((item) => ({
+          value: String(item && item.value || '').trim().toLowerCase(),
+          label: String(item && item.label || '')
+        }))
+        .filter((item) => item.value);
+    }
+    function clampSide(value, fallback) {
+      const number = Number(value);
+      if (!Number.isFinite(number) || number <= 0) return fallback;
+      return Math.min(IMAGE_MAX_SIDE, Math.max(IMAGE_MIN_SIDE, Math.round(number)));
+    }
+
+    function normalizeDefaults(raw) {
+      const source = raw && typeof raw === 'object' ? raw : {};
+      let width = Number(source.width) || 0;
+      let height = Number(source.height) || 0;
+      if (!width || !height) {
+        // 兼容上一版的 { size: "1024x1024" }
+        const legacy = /^(\d{2,5})x(\d{2,5})$/.exec(String(source.size || '').trim().toLowerCase());
+        if (legacy) { width = Number(legacy[1]); height = Number(legacy[2]); }
+      }
+      const side = { width: clampSide(width, 1024), height: clampSide(height, 1024) };
+      return {
+        quality: normalizeQuality(source.quality),
+        auto: source.auto === undefined ? true : !!source.auto,
+        width: side.width,
+        height: side.height,
+        // 尺寸的另外三个形态（比例 / 档位 / 白名单值）与 strict 必须原样带过，
+        // 少一个就会在写回时被这个归一化吃掉——勾了没反应就是这么来的。
+        aspect: String(source.aspect || '').trim(),
+        tier: String(source.tier || '').trim(),
+        preset: String(source.preset || '').trim() || (side.width + 'x' + side.height),
+        strict: !!source.strict,
+        ...(source.promptPresets && { promptPresets: source.promptPresets }),
+        ...(source.promptPresetId && typeof source.promptPresetId === 'string' && { promptPresetId: source.promptPresetId }),
+        promptOptimization: source.promptOptimization === undefined ? true : !!source.promptOptimization,
+        outputLimit: source.outputLimit !== false,
+        proactiveRead: source.proactiveRead === true
+      };
+    }
+
+
+    function makeId() {
+      return 'p-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    }
+
+    function listedModelName(names, id) {
+      const name = hasOwn(names || {}, id) && typeof names[id] === 'string' ? names[id].trim() : '';
+      return name === id ? '' : name;
+    }
+
+    function modelDisplayName(provider, id, t, presetNames, useRawId = false) {
+      if (!id) return '';
+      const name = listedModelName(provider?.names, id) || listedModelName(presetNames, id);
+      if (name) return name;
+      const short = id.split(/[\\/]/).pop().replace(/\.(?:safetensors|ckpt|gguf|bin)$/i, '');
+      if (!short || /^(?:\d+|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\da-f]{16,}|[\da-z]{20,})$/i.test(short)) {
+        if (useRawId) return id;
+        return t('form.unnamedModel', { index: Math.max(0, provider?.models?.indexOf(id) ?? -1) + 1 });
+      }
+      const acronyms = { gpt: 'GPT', tts: 'TTS', glm: 'GLM', flux: 'FLUX', qwen: 'Qwen', minimax: 'MiniMax' };
+      return short.split(/[-_ ]+/).filter(Boolean)
+        .map((word) => (hasOwn(acronyms, word.toLowerCase()) ? acronyms[word.toLowerCase()] : word[0].toUpperCase() + word.slice(1)))
+        .join(' ');
+    }
+
+    function deriveSeatView(store, translate, qualitySpecOverride) {
+      const safe = store || { providers: [], active: { providerId: '', model: '' }, defaults: normalizeDefaults(null) };
+      const providers = Array.isArray(safe.providers) ? safe.providers : [];
+      const defaults = safe.defaults || normalizeDefaults(null);
+      const active = activeImageConfig(safe);
+      const activeProvider = providers.find((provider) => provider.id === active.providerId) || providers[0] || null;
+      const hasAnyModel = providers.some((provider) => Array.isArray(provider.models) && provider.models.length > 0);
+      const activeModelName = hasAnyModel && active.model === 'auto'
+        ? translate('seat.auto')
+        : (hasAnyModel && active.model ? modelDisplayName(activeProvider, active.model, translate) : '');
+      const qualitySpec = selectorQualitySpec(active.providerId, active.model, qualitySpecOverride);
+      return {
+        defaults: defaults,
+        active: active,
+        activeProvider: activeProvider,
+        hasAnyModel: hasAnyModel,
+        activeModelName: activeModelName,
+        triggerLabel: activeModelName || translate('seat.fallback'),
+        qualitySpec: qualitySpec,
+        qualityValue: qualityValueFor(defaults.quality, qualitySpec),
+        qualityLabel: qualityLabelFor(defaults.quality, qualitySpec, translate)
+      };
+    }
+    function commitSeatDefaults(store, defaults, setStore, patch, translate) {
+      const next = writeImageStore({ ...store, defaults: { ...defaults, ...patch } }, translate);
+      setStore(next);
+      return next;
+    }
+    function commitSeatModel(store, defaults, setStore, providerId, model, translate) {
+      const targetSpec = selectorQualitySpec(providerId, model);
+      const next = writeImageStore({
+        ...store,
+        active: { providerId: providerId, model: model },
+        defaults: { ...defaults, quality: targetSpec ? qualityValueFor(defaults.quality, targetSpec) : defaults.quality }
+      }, translate);
+      setStore(next);
+      return next;
+    }
+
+    const normalizeCache = new WeakMap();
+    const normalizedStores = new WeakSet();
+
+    function normalizeImageStore(raw) {
+      if (raw && typeof raw === 'object') {
+        if (normalizedStores.has(raw)) return raw;
+        const cached = normalizeCache.get(raw);
+        if (cached) return cached;
+      }
+      const out = normalizeImageStoreUncached(raw);
+      if (raw && typeof raw === 'object') normalizeCache.set(raw, out);
+      normalizedStores.add(out);
+      return out;
+    }
+
+    function normalizeImageStoreUncached(raw) {
+      const out = { providers: [], active: { providerId: '', model: '' }, defaults: normalizeDefaults(raw && raw.defaults) };
+      if (!raw || typeof raw !== 'object') return out;
+      if (Array.isArray(raw.providers)) {
+        out.providers = raw.providers.map((item) => {
+          const p = item && typeof item === 'object' ? item : {};
+          const id = String(p.id || makeId());
+          const models = Array.from(new Set((Array.isArray(p.models) ? p.models : []).map((m) => String(m || '').trim()).filter(Boolean)));
+          const names = {};
+          if (p.names && typeof p.names === 'object') {
+            for (const model of models) {
+              if (typeof p.names[model] === 'string') names[model] = p.names[model];
+            }
+          }
+          // 服务端才 provider 字段的权威；这里保留未知字段，避免客户端白名。
+          //  normalizeConfig 漂移（adapter/protocol 就曾因此丢失）。
+  return {
+            ...p,
+            id: id,
+            name: String(p.name || ''),
+            baseUrl: String(p.baseUrl || ''),
+            key: String(p.key || ''),
+            apiKeyEnv: String(p.apiKeyEnv || ''),
+            keySource: String(p.keySource || ''),
+            adapter: String(p.adapter || ''),
+            customEndpoints: { ...(p.customEndpoints || {}) },
+            protocol: String(p.protocol || 'openai-images'),
+            hasKey: !!(p.hasKey || p.key),
+            optionalKey: !!p.optionalKey,
+            models: models,
+            names: names
+          };
+        });
+        const active = raw.active || {};
+        const provider = out.providers.find((p) => p.id === active.providerId) || out.providers.find((p) => p.models.length);
+        if (provider) {
+          const model = (active.model === 'auto' || provider.models.includes(active.model)) ? active.model : (provider.models[0] || '');
+          out.active = { providerId: provider.id, model: model };
+        }
+        return out;
+      }
+      if (raw.baseUrl || raw.model) {
+        const models = raw.model ? [String(raw.model)] : [];
+        const provider = {
+          id: makeId(), name: '', baseUrl: String(raw.baseUrl || ''),
+          key: String(raw.key || ''), apiKeyEnv: '', keySource: '', adapter: '', protocol: 'openai-images', hasKey: !!raw.key, optionalKey: false, models: models, names: {}
+        };
+        out.providers = [provider];
+        out.active = { providerId: provider.id, model: models[0] || '' };
+      }
+      return out;
+    }
+
+    let imageStoreCache = { providers: [], active: { providerId: '', model: '' } };
+    let imageStoreLoaded = false;
+    let imageStoreLoadPromise = null;
+
+    function applyCatalog(data) {
+      if (!data) return;
+      if (Array.isArray(data.dshProviders)) imageCatalog.dshProviders = data.dshProviders;
+      if (Array.isArray(data.adapters)) imageCatalog.adapters = data.adapters;
+      if (Array.isArray(data.providerPresets)) imageCatalog.providerPresets = data.providerPresets;
+      if (Array.isArray(data.localPresets)) imageCatalog.localPresets = data.localPresets;
+      if (Array.isArray(data.capabilities)) imageCatalog.capabilities = data.capabilities;
+      if (Array.isArray(data.authModes) && data.authModes.length) imageCatalog.authModes = data.authModes;
+      if (Array.isArray(data.outputPresets)) imageCatalog.outputPresets = data.outputPresets;
+      if (data.paramDefaults && typeof data.paramDefaults === 'object') imageCatalog.paramDefaults = data.paramDefaults;
+    }
+
+    async function fetchTimedJson(url, options, timeoutMs) {
+      const nativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+      const controller = nativeTimeout ? null : new AbortController();
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      try {
+        const signal = controller ? controller.signal : AbortSignal.timeout(timeoutMs);
+        const response = await fetch(url, { ...options, signal });
+        const data = response ? await response.json().catch(() => ({})) : {};
+        return { response, data };
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    }
+
+    function loadImageStore(translate) {
+      const t = translate || fallbackTranslate;
+      if (imageStoreLoadPromise) return imageStoreLoadPromise;
+      imageStoreLoadPromise = (async () => {
+        try {
+          const { response, data } = await fetchTimedJson('/api/mo-image/config', { cache: 'no-store' }, 15000);
+          if (!response.ok) throw responseError(data, response.status, 'errors.loadConfig', t);
+          applyCatalog(data);
+          imageStoreCache = normalizeImageStore(data.config);
+          imageStoreLoaded = true;
+          window.dispatchEvent(new Event('mo-image-config'));
+        } catch (error) {
+          try { window.dispatchEvent(new CustomEvent('mo-image-config-error', { detail: { message: serverErrorText(t, error) } })); } catch { /* ignore */ }
+        } finally {
+          imageStoreLoadPromise = null;
+        }
+      })();
+      return imageStoreLoadPromise;
+    }
+
+    function readImageStore() {
+      return normalizeImageStore(imageStoreCache);
+    }
+
+    function activeImageConfig(store) {
+      const s = store || readImageStore();
+      const p = s.providers.find((x) => x.id === s.active.providerId) || s.providers[0];
+      return {
+        baseUrl: p ? p.baseUrl : '',
+        key: p ? p.key : '',
+        model: s.active.model || (p && p.models[0]) || '',
+        providerId: p ? p.id : ''
+      };
+    }
+
+    let configWriteChain = Promise.resolve();
+    let configWriteSeq = 0;
+    function writeImageStore(store, translate, waitForSave = false) {
+      const t = translate || fallbackTranslate;
+      const next = normalizeImageStore(store);
+      const seq = ++configWriteSeq;
+      if (!waitForSave) {
+        imageStoreCache = next;
+        try { window.dispatchEvent(new Event('mo-image-config')); } catch { /* ignore */ }
+      }
+      const saving = configWriteChain.then(async () => {
+        try {
+          const { response, data } = await fetchTimedJson('/api/mo-image/config', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ config: { ...next, providers: next.providers.map(provider => {
+              const { id, dshProvider, name, adapter, protocol, models, names } = provider;
+              return dshProvider ? { id, dshProvider, name, adapter, protocol, models, names } : provider;
+            }) } })
+          }, 15000);
+          if (!response.ok) throw responseError(data, response.status, 'errors.saveConfig', t);
+          if (seq === configWriteSeq && data.config) {
+            applyCatalog(data);
+            imageStoreCache = normalizeImageStore(data.config);
+            window.dispatchEvent(new Event('mo-image-config'));
+          }
+          if (seq === configWriteSeq) window.dispatchEvent(new CustomEvent('mo-image-config-saved'));
+          return data.config ? normalizeImageStore(data.config) : next;
+        } catch (error) {
+          if (seq === configWriteSeq) try {
+            window.dispatchEvent(new CustomEvent('mo-image-config-error', {
+              detail: { message: serverErrorText(t, error) }
+            }));
+          } catch { /* ignore */ }
+          throw error;
+        }
+      });
+      configWriteChain = saving.catch(() => {});
+      return waitForSave ? saving : next;
+    }
+
+    function useImageStore(options) {
+      const t = (options && options.t) || fallbackTranslate;
+      const [store, setStore] = React.useState(readImageStore);
+      const [error, setError] = React.useState('');
+      const [loaded, setLoaded] = React.useState(imageStoreLoaded);
+      React.useEffect(() => {
+        const sync = () => {
+          setStore(readImageStore());
+          setLoaded(imageStoreLoaded);
+        };
+        const onError = (event) => setError((event && event.detail && event.detail.message) || t('errors.saveFailed'));
+        const onSaved = () => setError('');
+        window.addEventListener('mo-image-config', sync);
+        window.addEventListener('storage', sync);
+        window.addEventListener('mo-image-config-error', onError);
+        if (options && options.saved) window.addEventListener('mo-image-config-saved', onSaved);
+        if (!imageStoreLoaded) loadImageStore(t);
+        sync();
+        return () => {
+          window.removeEventListener('mo-image-config', sync);
+          window.removeEventListener('storage', sync);
+          window.removeEventListener('mo-image-config-error', onError);
+          if (options && options.saved) window.removeEventListener('mo-image-config-saved', onSaved);
+        };
+      }, []);
+      return { store, setStore, error, setError, loaded };
+    }
+
+    const MEDIA_CONFIG_URL = '/api/mo-anything/config';
+    // Category definitions describe content; the page, protocol picker, parameter
+    // tables and provider editor own rendering and navigation.
+    const mediaModeHints = { catalog: 'media.catalogHint', local: 'media.localHint', custom: 'media.customHint' };
+    const mediaRoutes = [
+      { key: 'generate', labelKey: 'media.requestPath', placeholder: '/generate' },
+      { key: 'models', labelKey: 'form.route.models', placeholder: '/models' }
+    ];
+    const MODEL_SETTINGS = {
+      image: {
+        kind: 'image', title: 'nav', menu: 'media.category.image', settings: ImageModelSettings,
+        picker: { allowAutoModel: true },
+        intro: 'section.intro', hints: { catalog: 'form.modeCatalogHint', local: 'form.modeLocalHint', custom: 'form.modeCustomHint' },
+        protocol: { customId: CUSTOM_PROTOCOL, commonIds: COMMON_PROTOCOLS, endpoints: [
+          { key: 'generate', labelKey: 'form.route.generate', placeholder: '/images/generations' },
+          { key: 'edit', labelKey: 'form.route.edit', placeholder: '/images/edits' },
+          { key: 'models', labelKey: 'form.route.models', placeholder: '/models' }
+        ] }
+      },
+      audio: {
+        kind: 'audio', title: 'media.audio', menu: 'media.category.audio', settings: MediaModelSettings,
+        picker: { allowAutoModel: true, optionsTitle: 'media.audioSettings' },
+        intro: 'media.sectionIntro', hints: mediaModeHints,
+        protocol: { customId: 'custom-audio', commonIds: ['openai-compatible-speech', 'elevenlabs', 'minimax-speech', 'google-speech'],
+          endpoints: mediaRoutes }
+      },
+      video: {
+        kind: 'video', title: 'media.video', menu: 'media.category.video', settings: MediaModelSettings,
+        picker: { allowAutoModel: true, optionsTitle: 'media.videoSettings', fieldGroups: [
+          { key: 'size', label: 'seat.menuSize', keys: ['ratio', 'resolution', 'size'],
+            auto: { label: 'seat.sizeAutoValue', aria: 'seat.sizeAutoAria', description: 'seat.sizeAutoHint', help: 'seat.sizeAutoHelp' } }
+        ] },
+        intro: 'media.sectionIntro', hints: mediaModeHints,
+        protocol: { customId: 'custom-video', commonIds: ['runway', 'kling', 'dashscope-video', 'google-video'],
+          endpoints: mediaRoutes }
+      }
+    };
+    const MEDIA_SECTIONS = Object.values(MODEL_SETTINGS);
+    const EMPTY_MEDIA_MODELS = { providers: [], active: { providerId: '', model: '' } };
+    let mediaSnapshot = { config: {}, presets: {}, loaded: false, error: '' };
+    let mediaLoad;
+    let mediaWrites = Promise.resolve();
+    const mediaListeners = new Set();
+
+    function mediaSectionName(kind, t) {
+      const section = MEDIA_SECTIONS.find((item) => item.kind === kind);
+      return t(section?.title || 'media.models');
+    }
+
+    function publishMedia(patch) {
+      mediaSnapshot = { ...mediaSnapshot, ...patch };
+      for (const listener of mediaListeners) listener(mediaSnapshot);
+    }
+
+    function loadMediaConfig(t) {
+      if (mediaLoad) return mediaLoad;
+      mediaLoad = fetchTimedJson(MEDIA_CONFIG_URL, { cache: 'no-store' }, 15000)
+        .then(({ response, data }) => {
+          if (!response.ok) throw responseError(data, response.status, 'media.configHttp', t);
+          publishMedia({ dshProviders: data.dshProviders || mediaSnapshot.dshProviders, config: data.config || {}, presets: data.presets || {}, loaded: true, error: '' });
+        })
+        .catch((error) => publishMedia({ error: serverErrorText(t, error) }))
+        .finally(() => { mediaLoad = undefined; });
+      return mediaLoad;
+    }
+
+    function updateMediaConfig(kind, update, t) {
+      const result = mediaWrites.then(async () => {
+        if (!mediaSnapshot.loaded) await loadMediaConfig(t);
+        if (!mediaSnapshot.loaded) throw new Error(mediaSnapshot.error);
+        const current = mediaSnapshot.config[kind] || EMPTY_MEDIA_MODELS;
+        const config = update(current);
+        const providers = config.providers.map(({ keyConfigured: _keyConfigured, credentials, ...provider }) => {
+          // Configuration reads carry presence flags. Only submitted strings are credential updates.
+          const changes = Object.entries(credentials || {}).filter(([, value]) => typeof value === 'string');
+          return changes.length ? { ...provider, credentials: Object.fromEntries(changes) } : provider;
+        });
+        const { response, data } = await fetchTimedJson(MEDIA_CONFIG_URL, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, config: { ...config, providers } })
+        }, 15000);
+        if (!response.ok) throw responseError(data, response.status, 'media.configHttp', t);
+        publishMedia({ dshProviders: data.dshProviders || mediaSnapshot.dshProviders, config: data.config, presets: data.presets || mediaSnapshot.presets, error: '' });
+        try { window.dispatchEvent(new Event('mo-anything-media-saved')); } catch { /* no browser event target */ }
+      });
+      mediaWrites = result.catch(() => {});
+      return result;
+    }
+
+    function useMediaConfig(t) {
+      const [snapshot, setSnapshot] = React.useState(() => mediaSnapshot);
+      React.useEffect(() => {
+        mediaListeners.add(setSnapshot);
+        if (!mediaSnapshot.loaded) loadMediaConfig(t);
+        setSnapshot(mediaSnapshot);
+        const onSaved = () => {
+          mediaLoad = undefined;
+          void loadMediaConfig(t);
+        };
+        window?.addEventListener?.('mo-anything-media-saved', onSaved);
+        return () => {
+          mediaListeners.delete(setSnapshot);
+          window?.removeEventListener?.('mo-anything-media-saved', onSaved);
+        };
+      }, [t]);
+      return snapshot;
+    }
+
+    export function useMediaModels(t) {
+      return useMediaConfig(t);
+    }
+
+    export function useImageModels(t) {
+      return useImageStore({ t, saved: true });
+    }
+
+    export function imageModelValue(store, t) {
+      const view = deriveSeatView(store, t);
+      if (!view.hasAnyModel) return t('media.notConfigured');
+      if (!view.active.providerId || !view.active.model) return t('seat.notSelected');
+      return view.activeModelName || t('seat.notSelected');
+    }
+
+    export function mediaModelValue(kind, media, t) {
+      const selection = media?.config?.[kind] || EMPTY_MEDIA_MODELS;
+      const providers = selection.providers || [];
+      const active = selection.active || {};
+      if (!providers.length && !active.providerId && !active.model) return t('media.notConfigured');
+      if (!active.providerId || !active.model) return t('seat.notSelected');
+      if (active.model === 'auto') return t('seat.auto');
+      const provider = providers.find((entry) => entry.id === active.providerId
+        && (entry.models || []).includes(active.model));
+      return provider ? mediaDisplayName(provider, active.model, t, media?.presets?.[mediaProtocolOf(provider)]) : t('seat.notSelected');
+    }
+
+    function mediaActiveAfterEdit(providers, active) {
+      if (providers.some((provider) => provider.id === active.providerId && (active.model === 'auto'
+        ? provider.models.some((model) => model !== 'auto') : provider.models.includes(active.model)))) return active;
+      const hasModel = (provider) => provider.models.some((model) => model !== 'auto');
+      const next = providers.find((provider) => provider.id === active.providerId && hasModel(provider)) || providers.find(hasModel);
+      return next ? { providerId: next.id, model: next.models.find((model) => model !== 'auto') } : EMPTY_MEDIA_MODELS.active;
+    }
+
+    /**
+     * 获取可用模型弹窗。版式照抄对话模型设置的选择模型弹窗：DSH 的 Modal
+     * （标题 + 说明 + 关闭钮 + 底栏）+ 搜索行 + 勾选列表 + 两个描边按钮。
+     * 只有拿不到这些原语时才退回插件自己的浮层，结构保持同一套类名。
+     */
+    function modelCandidateSelection(t, candidates, discoveredNames, configured, names, query, flipped, setFlipped, presetNames, useRawId) {
+      const displayNames = { ...discoveredNames,
+        ...Object.fromEntries(Object.entries(names || {}).filter(([, name]) => name?.trim())) };
+      const configuredIds = new Set(configured.filter(Boolean));
+      const pickedByDefault = (id) => configuredIds.size === 0 || configuredIds.has(id);
+      const isPicked = (id) => pickedByDefault(id) !== flipped.has(id);
+      const needle = query.trim().toLowerCase();
+      const catalog = { names: displayNames, models: candidates };
+      const visible = needle ? candidates.filter((id) => id.toLowerCase().includes(needle)
+        || modelDisplayName(catalog, id, t, presetNames, useRawId).toLowerCase().includes(needle)) : candidates;
+      const allPicked = visible.length > 0 && visible.every(isPicked);
+      const listed = new Set(candidates);
+      const kept = configured.filter((id) => !listed.has(id) || isPicked(id));
+      const added = candidates.filter((id) => !configuredIds.has(id) && isPicked(id));
+      return {
+        names: displayNames, visible, allPicked, isPicked, kept, added,
+        emptiesList: configuredIds.size > 0 && !kept.some(Boolean) && !added.length,
+        onToggle: (id) => setFlipped((previous) => {
+          const next = new Set(previous);
+          if (!next.delete(id)) next.add(id);
+          return next;
+        }),
+        onToggleAll: () => setFlipped((previous) => {
+          const next = new Set(previous);
+          for (const id of visible) {
+            if (pickedByDefault(id) === !allPicked) next.delete(id);
+            else next.add(id);
+          }
+          return next;
+        })
+      };
+    }
+
+    function ModelFetchDialog(props) {
+      const t = props.t || fallbackTranslate;
+      const visible = props.visible || [];
+      const names = props.names || {};
+      const catalog = { names, models: props.models || visible };
+      const list = visible.length
+        ? h('ul', { className: MC.candidateList },
+          visible.map((id) => {
+            const display = modelDisplayName(catalog, id, t, props.presetNames, props.useRawId);
+            return h('li', { className: MC.candidate, key: id },
+              h('label', { className: MC.candidateLabel },
+                h('input', {
+                  type: 'checkbox', checked: props.isPicked(id),
+                  onChange: () => props.onToggle(id)
+                }),
+                h(TipSpan, {
+                  className: MC.candidateId,
+                  tip: display,
+                  tipOptions: { width: 260, onlyWhenClipped: true },
+                  children: display
+                })
+              )
+            );
+          })
+        )
+        : h('p', { className: MC.candidateEmpty, role: 'status' }, t('picker.noMatches'));
+      const toolbar = h('div', { className: MC.candidateToolbar, 'data-mo-image-wrap-row': '' },
+        h('input', {
+          ref: props.searchRef, className: MC.input + ' ' + MC.candidateSearch, type: 'search',
+          value: props.query, placeholder: t('picker.search'), 'aria-label': t('picker.search'),
+          onChange: (event) => props.onQuery(event.target.value)
+        }),
+        DshButton
+          ? h(DshButton, {
+            variant: 'ghost', size: 'sm', disabled: !visible.length, onClick: props.onToggleAll
+          }, props.allPicked ? t('picker.deselectAll') : t('picker.selectAll'))
+          : h('button', {
+            type: 'button', className: MC.linkButton, disabled: !visible.length, onClick: props.onToggleAll
+          }, props.allPicked ? t('picker.deselectAll') : t('picker.selectAll'))
+      );
+      const filtered = props.filteredCount > 0
+        ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+          h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary, GrayText)' } },
+            h('input', {
+              type: 'checkbox', checked: !!props.showAll,
+              onChange: (event) => props.onShowAll(event.target.checked)
+            }),
+            t('picker.showAll')
+          ),
+          h('span', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
+            t(props.filteredMessage || 'picker.filtered', { count: props.filteredCount })
+          )
+        )
+        : null;
+      const cancelButton = DshButton
+        ? h(DshButton, { variant: 'outline', onClick: props.onClose }, t('form.cancel'))
+        : h('button', { type: 'button', className: MC.secondaryButton, onClick: props.onClose }, t('form.cancel'));
+      const adoptBase = DshButton
+        ? h(DshButton, {
+          variant: 'outline', disabled: !!props.emptiesList,
+          onClick: props.onAdopt
+        }, t('picker.adopt'))
+        : h('button', {
+          type: 'button', className: MC.primaryButton, disabled: !!props.emptiesList,
+          onClick: props.onAdopt
+        }, t('picker.adopt'));
+      // 按钮被禁用时说明原因：气泡挂在外面那层，禁用按钮自己收不到指针事件。
+      const adoptButton = props.emptiesList
+        ? h(TipSpan, {
+          style: { display: 'inline-flex', minWidth: 0 },
+          tip: t('picker.keepOne'),
+          children: adoptBase
+        })
+        : adoptBase;
+      if (DshModal) {
+        return h(DshModal, {
+          open: !!props.open, onClose: props.onClose,
+          title: t('picker.title'), closeLabel: t('picker.close'),
+          description: t('picker.description'), className: MC.fetchDialog,
+          footer: h(React.Fragment, null, cancelButton, adoptButton)
+        }, h(React.Fragment, null, toolbar, filtered, list));
+      }
+      if (!props.open) return null;
+      return createPortal(h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 10000, padding: 16,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: 'rgba(0, 0, 0, 0.45)'
+        },
+        onMouseDown: (event) => { if (event.target === event.currentTarget) props.onClose(); }
+      }, h('div', {
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': t('picker.title'), tabIndex: -1,
+        'data-mo-image-dialog': '',
+        onKeyDown: (event) => {
+          if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); }
+        },
+        style: {
+          width: 'min(520px, 100%)', maxHeight: 'min(82vh, 760px)', overflow: 'hidden',
+          display: 'flex', flexDirection: 'column', gap: 12, padding: '16px 18px',
+          border: '0.5px solid var(--dsw-alias-border-l3, #80808044)', borderRadius: 'var(--dsw-radius-xl)',
+          background: 'var(--dsw-alias-bg-module-platform, Canvas)', color: 'var(--dsw-alias-label-primary, CanvasText)',
+          boxShadow: '0 18px 48px rgba(0, 0, 0, 0.28)'
+        }
+      },
+        h('div', { 'data-mo-image-wrap-row': '', style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('strong', { style: { fontSize: 15 } }, t('picker.title')),
+          h('button', { type: 'button', className: MC.linkButton, style: { marginLeft: 'auto' }, onClick: props.onClose }, t('picker.close'))
+        ),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('picker.description')),
+        toolbar,
+        filtered,
+        list,
+        h('div', { 'data-mo-image-wrap-row': '', style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } }, cancelButton, adoptButton)
+      )), document.body);
+    }
+
+    // Provider forms supply fields and actions. All entry modes use this layout.
+    function providerAdvancedSection(t, marker, open, onToggle, content) {
+      return h('details', {
+        className: MC.customized, ...(marker && { [marker]: '' }), open: !!open, onToggle
+      },
+        h('summary', { className: MC.customizedSummary }, t('form.advanced')),
+        h('div', { className: MC.customizedBody }, ...content)
+      );
+    }
+
+    function ProviderFormLayout({
+      t = fallbackTranslate, entry, compact, fields, presetSourced, notice, advancedOpen, onAdvancedToggle,
+      protocolFields, advancedFields, convert, actions, modelPicker, preset, onSubmit
+    }) {
+      const visibleProtocol = presetSourced ? [] : protocolFields;
+      const fold = (marker, ...content) =>
+        providerAdvancedSection(t, marker, advancedOpen, onAdvancedToggle, content.flat(1).filter(Boolean));
+      const credentials = [fields.key, fields.credentials];
+      let body;
+      if (compact) {
+        body = [notice, ...credentials, fold('data-mo-image-advanced', fields.name, fields.url, visibleProtocol, advancedFields, convert)];
+      } else if (entry.mode !== 'custom') {
+        const local = entry.mode === 'local';
+        const label = t(local ? 'form.localDeployer' : 'form.provider');
+        body = preset.choices.length ? [
+          providerPresetField({ ...preset, t, label, local }),
+          local ? fields.name : null,
+          ...credentials,
+          fold(local ? 'data-mo-image-local-advanced' : null, fields.url, preset.advanced)
+        ] : [
+          h('p', { className: MC.advancedHint }, t(preset.emptyKey)),
+          ...(preset.keepFieldsWhenEmpty ? [local ? fields.name : null, ...credentials,
+            fold(local ? 'data-mo-image-local-advanced' : null, fields.url, preset.advanced)] : [])
+        ];
+      } else {
+        body = [notice, fields.name, fields.url, ...credentials, ...visibleProtocol, ...advancedFields];
+      }
+      return h(onSubmit ? 'form' : 'div', { className: MC.editor, onSubmit },
+        entry ? providerModeHeader(t, entry) : null, ...body, actions, modelPicker);
+    }
+
+    function providerField(label, control, key) {
+      return h('div', { className: MC.field, key },
+        h('label', { className: MC.fieldLabel }, label), control);
+    }
+
+    function providerFormActions(t, { busy, error, disabled, onClose, onSave }) {
+      return h(React.Fragment, null,
+        error ? h('p', { className: MC.error, role: 'alert' }, error) : null,
+        h('div', { className: MC.editorActions, 'data-mo-image-wrap-row': '' },
+          h('button', { type: 'button', className: MC.secondaryButton, disabled: busy, onClick: onClose }, t('form.cancel')),
+          h('button', { type: onSave ? 'button' : 'submit', className: MC.primaryButton,
+            disabled: busy || disabled, onClick: onSave }, t(busy ? 'form.saving' : 'form.save'))));
+    }
+
+    function providerModeHeader(t, { kind, mode, switchMode }) {
+      return h('div', { className: MC.addModes, 'data-mo-image-mode-group': '' },
+        providerModeControl('mo-' + kind + '-add-mode', mode, switchMode, t),
+        h('p', { className: MC.advancedHint }, t(MODEL_SETTINGS[kind].hints[mode])));
+    }
+
+    function providerModeControl(id, mode, switchMode, t) {
+      const options = [
+        { value: 'catalog', label: t('form.modeCatalog') },
+        { value: 'local', label: t('form.modeLocal') },
+        { value: 'custom', label: t('form.modeCustom') }
+      ];
+      return DshSegmentedControl
+        ? h(DshSegmentedControl, { id, label: t('form.addMode'), value: mode, options, onChange: switchMode })
+        : h('div', { 'data-mo-image-mode-fallback': '', style: { display: 'inline-flex', alignItems: 'center', gap: 4, padding: 4, borderRadius: 'var(--dsw-radius-lg)', background: 'var(--dsw-alias-bg-layer-1, #80808014)' } },
+            options.map(({ value, label }) => h('button', {
+              key: value, type: 'button', onClick: () => switchMode(value), 'aria-pressed': mode === value,
+              style: { height: 28, padding: '0 12px', border: value === mode ? '.5px solid var(--dsw-alias-border-l3, #80808044)' : 0, borderRadius: 'var(--dsw-radius-md)', background: value === mode ? 'var(--dsw-alias-bg-layer-2, Canvas)' : 'transparent', color: value === mode ? 'var(--dsw-alias-label-primary, CanvasText)' : 'var(--dsw-alias-label-tertiary, GrayText)', fontFamily: 'inherit', fontSize: 12, cursor: 'pointer' }
+            }, label)));
+    }
+
+    function providerWebsiteLink(website, label) {
+      return website ? h('a', {
+        key: website,
+        href: website, target: '_blank', rel: 'noopener noreferrer',
+        style: {
+          fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-business-primary, LinkText)',
+          textDecoration: 'underline', whiteSpace: 'nowrap'
+        }
+      }, label) : null;
+    }
+
+    function providerSetupLinks(docs, t) {
+      const label = t('form.providerDocs');
+      if (docs.length === 1) return providerWebsiteLink(docs[0].url, label);
+      return h(React.Fragment, null, h('span', { style: { fontSize: 12 } }, label),
+        ...docs.map(({ name, url }) => providerWebsiteLink(url, name)));
+    }
+
+    const SETTINGS_ROW_STYLE = {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      gap: 8, width: '100%', minWidth: 0
+    };
+    /** 标题格：长文案（德语 / 俄语）在格子里截断，不许把操作区挤出面板。 */
+    const SETTINGS_ROW_TITLE_STYLE = {
+      minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    };
+    /** 操作区：不参与伸缩，内部也居中；里面的控件自己决定宽度。 */
+    const SETTINGS_ROW_ACTIONS_STYLE = { display: 'flex', alignItems: 'center', gap: 6, flex: 'none' };
+
+    function settingsSummary(label, ...actions) {
+      return h('summary', {
+        className: MC.customizedSummary, 'data-mo-image-settings-row': '', style: SETTINGS_ROW_STYLE
+      },
+        h('span', { style: SETTINGS_ROW_TITLE_STYLE, title: label }, label),
+        h('span', { className: MC.rowActions, style: SETTINGS_ROW_ACTIONS_STYLE }, ...actions)
+      );
+    }
+
+    function modelConfigureButton(t, action, { loading = false, disabled = false, reveal = false, bulk = false } = {}) {
+      return h(TipButton, {
+        className: MC.linkButton, disabled: loading || disabled,
+        onClick: (event) => {
+          event?.preventDefault?.();
+          event?.stopPropagation?.();
+          if (reveal) {
+            const section = event?.currentTarget?.closest?.('details');
+            if (section) section.open = true;
+          }
+          return action();
+        }
+      }, t(loading ? 'form.bulkConfiguring' : bulk ? 'form.bulkConfigureAll' : 'form.configureOne'));
+    }
+
+    function modelSectionLock(t, { kind, label, locked, disabled, onClick, marker }) {
+      const tip = kind === 'input' ? t(locked ? 'form.unlockAll' : 'form.lockAll') : t(locked ? 'form.lockOn' : 'form.lockOff');
+      return h(BoxLockButton, {
+        className: MC.iconButton, locked, disabled, tip,
+        onClick: (event) => {
+          event?.preventDefault?.();
+          event?.stopPropagation?.();
+          onClick();
+        },
+        attributes: { ...marker, 'data-locked': String(locked), 'aria-pressed': String(locked),
+          'aria-label': label + ': ' + tip }
+      });
+    }
+
+    function modelOptionSection({ kind, label, model = '', actions = [] }, ...content) {
+      const marker = {
+        input: 'data-mo-image-input-settings', output: 'data-mo-image-output-settings', canvas: 'data-mo-canvas-settings'
+      }[kind];
+      const style = kind !== 'output' ? { display: 'grid', gap: 8, gridTemplateColumns: 'minmax(0, 1fr)' } : undefined;
+      return h('details', { className: MC.customized, [marker]: kind === 'input' ? '' : model, style: MODEL_ROW_SECTION_STYLE },
+        settingsSummary(label, ...actions),
+        h('div', { className: MC.customizedBody, style }, ...content)
+      );
+    }
+
+    /** 表格列宽：参数名 / 类型 / 默认值 / 描述 / 操作。表头与表体共用这一份。 */
+    const COMMON_PARAM_COLUMNS = 'minmax(0, 1.35fr) 92px minmax(0, .9fr) minmax(0, 1.6fr) 88px';
+    /** 行最小高度：参数行与子表的一行（挡位 / 选项）都按这个高度走，一行一行等高。 */
+    const COMMON_PARAM_ROW_HEIGHT = 48;
+    /** 表头与表体共用的网格：同一套列宽 + 同一个列间距。 */
+    const COMMON_PARAM_GRID = {
+      display: 'grid', gridTemplateColumns: COMMON_PARAM_COLUMNS, columnGap: 8,
+      alignItems: 'center', minWidth: 0
+    };
+    const COMMON_PARAM_HEAD = Object.assign({}, COMMON_PARAM_GRID, {
+      padding: '4px 8px',
+      borderBottom: '.5px solid var(--dsw-alias-border-l3, #80808044)'
+    });
+    /** 单元格：超宽一律截断（悬停气泡给全文）。 */
+    const COMMON_PARAM_CELL = {
+      minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    };
+    const COMMON_PARAM_CONTROL = {
+      width: '100%', minWidth: 0, boxSizing: 'border-box',
+      height: 28, padding: '2px 6px', fontSize: 12,
+      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    };
+    const COMMON_PARAM_ACTION = {
+      flex: 'none', width: 24, height: 24, padding: 0,
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      fontSize: 13, lineHeight: 1
+    };
+    const commonHeadCell = (text, key) => h('span', {
+      key,
+      className: MC.modelFieldLabel,
+      style: {
+        fontSize: 11, lineHeight: '16px', opacity: 0.72, minWidth: 0,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        // 只有表头居中；表体保持左对齐（操作列是图标按钮，不算文字对齐）。
+        textAlign: 'center'
+      }
+    }, text);
+    const PARAM_BOX_TITLE_STYLE = {
+      margin: 0, flex: '0 1 auto', minWidth: 0,
+      fontSize: 14, fontWeight: 600,
+      color: 'var(--dsw-alias-label-primary, CanvasText)',
+      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    };
+    const SUBTABLE_FRAME = {
+      display: 'grid', gap: 0, minWidth: 0,
+      border: '.5px solid var(--dsw-alias-border-l3, #80808044)',
+      borderRadius: 'var(--dsw-radius-md, 8px)',
+      overflow: 'hidden'
+    };
+
+    const SUBTABLE_COLUMNS = 'minmax(0, 1.4fr) minmax(0, 1.1fr) 84px 88px';
+    const SUBTABLE_GRID = {
+      display: 'grid', gridTemplateColumns: SUBTABLE_COLUMNS, columnGap: 8,
+      alignItems: 'center', minWidth: 0
+    };
+    const SUBTABLE_HEAD = Object.assign({}, SUBTABLE_GRID, {
+      padding: '4px 8px',
+      borderBottom: '.5px solid var(--dsw-alias-border-l3, #80808044)'
+    });
+    /** 表体行：与参数行同高，行间一条细线（首行不画，靠表头的下边线分隔）。 */
+    const subtableRow = (first) => Object.assign({}, SUBTABLE_GRID, {
+      minHeight: COMMON_PARAM_ROW_HEIGHT,
+      padding: '0 8px',
+      borderTop: first ? undefined : '.5px solid var(--dsw-alias-border-l3, #80808044)'
+    });
+    /** 子表外框：与「常规」参数表同一个边框 + 圆角 + 裁切。 */
+    /** 只读的值格（enum 的「值」= 真正发出去的字符串）：与表体其它格子同一套截断。 */
+    const SUBTABLE_VALUE = Object.assign({}, COMMON_PARAM_CELL, {
+      fontSize: 12, lineHeight: '16px', color: 'var(--dsw-alias-label-secondary, GrayText)',
+      fontFamily: 'var(--ds-font-family-code, ui-monospace, monospace)'
+    });
+
+    function parameterMappingTable(t, key, title, rows) {
+      return h('div', { 'data-param-table': 'enum', role: 'region', 'aria-label': title, tabIndex: 0, style: SUBTABLE_FRAME },
+        h('div', { 'data-param-grid': key + ':head', style: SUBTABLE_HEAD },
+          commonHeadCell(t('form.paramOptionLabel'), 'label'),
+          commonHeadCell(t('form.paramOptionValue'), 'value'),
+          commonHeadCell(t('form.paramOptionDefault'), 'default'),
+          commonHeadCell(t('form.paramActions'), 'actions')),
+        ...rows);
+    }
+
+    function parameterMappingDefault(props) {
+      return h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 0 } },
+        h('input', { type: 'radio', style: CHOICE_INPUT_STYLE, ...props }));
+    }
+
+    function addMappingButton(t, key, disabled, onClick) {
+      return h('div', { style: ADD_ROW_STYLE },
+        h('button', { type: 'button', className: MC.linkButton, 'data-param-key': key + '.option.add', disabled, onClick },
+          IconPlus ? h(IconPlus, { size: 14 }) : null, t('form.paramAddOption')));
+    }
+
+    function parameterBoxLayout({ name, title, invalid, actions }, ...children) {
+      return h('div', {
+        'data-param-box': name,
+        'data-param-invalid': invalid ? 'true' : undefined,
+        style: {
+          gridColumn: '1 / -1', justifySelf: 'stretch',
+          width: '100%', boxSizing: 'border-box',
+          display: 'grid', gap: 6, minWidth: 0,
+          padding: '8px 10px',
+          border: '.5px solid ' + (invalid
+            ? 'var(--dsw-alias-state-error-primary, #dc4646)'
+            : 'var(--dsw-alias-border-l3, #80808044)'),
+          borderRadius: 'var(--dsw-radius-md, 8px)'
+        }
+      },
+        h('div', { style: FIELD_LABEL_ROW_STYLE },
+          h(ParamLabel, { className: MC.modelFieldLabel, style: PARAM_BOX_TITLE_STYLE, text: title }), ...[].concat(actions ?? [])),
+        ...children
+      );
+    }
+
+    const PARAM_LABEL_STYLE = {
+      margin: 0, flex: 'none', width: 88, minWidth: 88,
+      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+    };
+    const PARAM_INPUT_STYLE = { flex: '1 1 auto', minWidth: 0 };
+
+    function paramLine(label, control, trailing, key) {
+      return h('div', { 'data-param-row': key || undefined, style: PARAM_ROW_STYLE },
+        h(ParamLabel, { className: MC.modelFieldLabel, style: PARAM_LABEL_STYLE, text: label }), control, trailing || null);
+    }
+
+    const PARAM_TABLE_COLUMNS = [
+      ['name', 'form.paramName'], ['type', 'form.paramType'], ['default', 'form.paramDefault'],
+      ['description', 'form.paramDescription'], ['actions', 'form.paramActions']
+    ];
+    const JSON_PARAM_TYPES = ['text', 'number', 'boolean', 'json'];
+
+    function parameterTable(t, { rows, empty, group = 'common', label = 'form.paramsCommon' }) {
+      return h('div', {
+        'data-param-table': group, role: 'region', 'aria-label': t(label), tabIndex: 0,
+        style: SUBTABLE_FRAME
+      },
+        h('div', { 'data-param-grid': 'params:head',
+          style: COMMON_PARAM_HEAD },
+          ...PARAM_TABLE_COLUMNS.map(([key, label]) => commonHeadCell(t(label), key))),
+        empty, ...rows);
+    }
+
+    function parameterTableRow(index, attributes, { name, type, value, valueControl, description, actions = [] }) {
+      return h('div', {
+        key: 'param-' + index, 'data-param-grid': 'params:row', 'data-param-index': String(index), ...attributes,
+        style: { ...COMMON_PARAM_GRID,
+          minHeight: COMMON_PARAM_ROW_HEIGHT, padding: '0 8px',
+          borderTop: index === 0 ? undefined : '.5px solid var(--dsw-alias-border-l3, #80808044)' }
+      },
+        parameterTextCell('name', name),
+        parameterTypeCell(type),
+        valueControl ? h('div', { 'data-param-cell': 'default', style: COMMON_PARAM_CELL }, valueControl) : parameterTextCell('default', value),
+        parameterTextCell('description', description),
+        parameterActions(...actions));
+    }
+
+    function parameterTextCell(field, props) {
+      return h('div', { 'data-param-cell': field, style: COMMON_PARAM_CELL },
+        h(ParamCellInput, { ...props, className: MC.input, style: COMMON_PARAM_CONTROL }));
+    }
+
+    function parameterTypeCell({ types, ...props }) {
+      return h('div', { 'data-param-cell': 'type', style: COMMON_PARAM_CELL },
+        h(ParamCellSelect, { ...props, children: types.map((type) => h('option', { key: type, value: type }, type)),
+          className: MC.input + ' ' + MC.selectInput,
+          style: { ...COMMON_PARAM_CONTROL, paddingRight: 18 } }));
+    }
+
+    function parameterActions(...actions) {
+      return h('div', { 'data-param-cell': 'actions',
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 2,
+          minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' }
+      }, ...actions);
+    }
+
+    function parameterExposureButton(t, { exposed, disabled, index, key, onClick }) {
+      return h(ParamActionButton, {
+        className: MC.iconButton, style: { ...COMMON_PARAM_ACTION, opacity: exposed ? 1 : 0.35 },
+        disabled, tip: t('form.paramExposeHint'), onClick,
+        attributes: { 'data-param-key': key && key + '.expose', 'data-param-field': 'expose',
+          'aria-pressed': String(exposed), 'aria-label': t('form.paramExpose') + ' ' + (index + 1) }
+      }, h(ParamActionGlyph, { name: exposed ? 'eye' : 'eye-off' }));
+    }
+
+    function parameterMappingActions(...actions) {
+      return h('div', { 'data-param-cell': 'actions', style: { display: 'flex', alignItems: 'center',
+        justifyContent: 'center', minWidth: 0 } }, ...actions);
+    }
+
+    function parameterRowLock(t, { key, disabled, locked, onLock, label }) {
+      return h(ParamActionButton, {
+        className: MC.iconButton, style: COMMON_PARAM_ACTION, disabled: disabled || !onLock,
+        tip: t(locked ? 'form.lockOn' : 'form.paramRowLockHint'), onClick: onLock,
+        attributes: { 'data-param-key': key && key + '.lock', 'data-param-field': 'lock',
+          'data-locked': String(Boolean(locked)), 'aria-pressed': String(Boolean(locked)), 'aria-label': label }
+      }, h(ParamActionGlyph, { name: locked ? 'lock' : 'unlock' }));
+    }
+
+    function parameterRowActions(t, { index, key, disabled, exposed, exposureDisabled, onExpose, locked, onLock, confirming, onRemove }) {
+      const suffix = ' ' + (index + 1);
+      const slot = () => h('span', { style: { flex: 'none', width: 24, height: 24 }, 'aria-hidden': true });
+      const removeLabel = t(confirming ? 'form.paramConfirmRemove' : 'form.paramRemove');
+      return [
+        exposed === undefined ? slot() : parameterExposureButton(t, {
+          index, key, exposed, disabled: disabled || exposureDisabled, onClick: onExpose
+        }),
+        parameterRowLock(t, { key, disabled, locked, onLock, label: t('form.paramLock') + suffix }),
+        !onRemove ? slot() : h(RowDeleteButton, { style: COMMON_PARAM_ACTION, disabled, confirming,
+          tip: removeLabel, onClick: onRemove,
+          attributes: { 'data-param-key': key && key + '.remove', 'data-param-field': 'remove',
+            'aria-label': removeLabel + suffix } })
+      ];
+    }
+
+    function addParameterButton(t, onClick, disabled) {
+      return h('div', { style: ADD_ROW_STYLE },
+        h('button', { type: 'button', className: MC.linkButton, 'data-param-key': 'params:add', disabled, onClick },
+          IconPlus ? h(IconPlus, { size: 14 }) : null, t('form.paramAdd')));
+    }
+
+    function useParameterRemoval() {
+      const [pending, setPending] = React.useState('');
+      const timer = React.useRef(0);
+      React.useEffect(() => () => clearTimeout(timer.current), []);
+      const confirm = (key, remove) => {
+        clearTimeout(timer.current);
+        if (pending === key) {
+          setPending('');
+          remove();
+          return;
+        }
+        setPending(key);
+        timer.current = setTimeout(() => setPending(''), 3000);
+      };
+      return { pending, confirm };
+    }
+
+    function providerPresetField({ t, label, choices, selected, value, onChange, nameOf, local }) {
+      return h('div', { className: MC.field },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('label', { className: MC.fieldLabel }, label),
+          local && selected?.setupDocs?.length ? providerSetupLinks(selected.setupDocs, t)
+            : providerWebsiteLink(selected?.website, t(local ? 'form.providerDocs' : 'form.providerWebsite'))),
+        h('select', {
+          className: MC.input + ' ' + MC.selectInput, value, 'aria-label': label,
+          onChange: (event) => onChange(event.target.value)
+        }, choices.map((item) => h('option', { key: item.id, value: item.id }, nameOf(item))))
+      );
+    }
+
+    function useProviderModelCatalog({
+      t, models, names, optionsFor, setOptionsFor, expandOnNameFocus, optionsAvailable, busy,
+      moveModel, updateModelId, updateModelName, removeModel, addModel, renderOptions,
+      canFetchModels, connectionBase, modelFetch, fetchModels, fetchModelsLabel, configureAllAction, catalogAction, feedback
+    }) {
+      const [dragFrom, setDragFrom] = React.useState(-1);
+      const [dropAt, setDropAt] = React.useState(null);
+      const rowDragPreview = useModelRowDragPreview(MC.modelDragPreview);
+      const endRowDrag = () => { setDragFrom(-1); setDropAt(null); };
+      const rowHalf = (event) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      };
+      // 每格都是 DSH 设置页的 modelField：输入框样式和列位（`.modelName` 钉第 3 列）
+      // 都由宿主的类规则决定，插件不再内联抄一份，展开选项面板也不会让它们挪位。
+      const modelField = (field, index, id) => {
+        const savedName = hasOwn(names, id) && typeof names[id] === 'string' ? names[id] : '';
+        const isId = field === 'id';
+        return h('label', {
+          className: MC.modelField + (isId ? '' : ' ' + MC.modelName)
+        },
+          isId ? null : h('span', { className: MC.modelFieldLabel + ' ' + MC.modelNameLabel }, t('form.displayName')),
+          h('input', {
+            className: MC.input, type: 'text', disabled: busy || undefined,
+            value: isId ? id : savedName,
+            placeholder: t(isId ? 'form.modelId' : 'form.displayName'),
+            style: { minWidth: 0 },
+            'aria-label': t(isId ? 'form.modelId' : 'form.displayName') + ' ' + (index + 1),
+            // 聚焦显示名称时，沿用 ComfyUI 自动展开模型选项的行为。
+            onFocus: !isId && expandOnNameFocus && optionsFor !== id ? () => setOptionsFor(id) : undefined,
+            onChange: (event) => (isId ? updateModelId : updateModelName)(index, event.target.value)
+          })
+        );
+      };
+      const modelDragHandle = (index) => {
+        const button = h(TipButton, {
+          className: MC.iconButton + ' ' + MC.modelDragHandle,
+          disabled: busy || undefined,
+          tip: DshTooltip ? '' : t('form.reorderModelHelp'),
+          attributes: {
+            'aria-label': t('form.reorderModel') + ' ' + (index + 1),
+            'aria-keyshortcuts': 'ArrowUp ArrowDown',
+            'aria-description': t('form.reorderModelHelp'),
+            draggable: !busy,
+            onDragStart: (event) => {
+              if (event.dataTransfer) {
+                event.dataTransfer.effectAllowed = 'move';
+                try { event.dataTransfer.setData('application/x-mo-image-model-order', String(index)); } catch { /* ignore */ }
+              }
+              setDragFrom(index);
+              try {
+                const row = event.currentTarget.closest('[data-row-key]');
+                if (row) rowDragPreview.start(event, row);
+              } catch { /* 预览失败不影响拖动本身 */ }
+            },
+            onDragEnd: () => { rowDragPreview.clear(); endRowDrag(); },
+            onKeyDown: (event) => {
+              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+              event.preventDefault();
+              event.stopPropagation();
+              moveModel(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+            }
+          },
+          children: IconDragHandle ? h(IconDragHandle, { size: 14 }) : '\u22ee'
+        });
+        return DshTooltip ? h(DshTooltip, { label: t('form.reorderModelHelp'), portal: true }, button) : button;
+      };
+      return h('div', {
+        className: MC.modelCatalog
+      },
+        h('div', { className: MC.modelListHead, 'data-mo-image-wrap-row': '', style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 } },
+          h('div', { className: MC.modelCatalogHeading, 'data-mo-image-catalog-heading': '' },
+            h('span', { className: MC.modelCatalogTitle }, t('form.modelDirectory')),
+            h('p', { className: MC.modelCatalogMeta }, models.length ? t('form.modelDirectoryCustom') : t('form.modelDirectoryDefault'))
+          ),
+          h('div', { 'data-mo-image-catalog-actions': '', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+            configureAllAction, catalogAction,
+            canFetchModels ? h(TipButton, {
+              className: MC.linkButton,
+              disabled: busy || modelFetch.loading || !connectionBase,
+              tip: !connectionBase ? t('form.fetchNeedsBaseUrl') : '',
+              onClick: fetchModels,
+              children: modelFetch.loading ? t('form.fetching') : fetchModelsLabel || t('form.fetchModels')
+            }) : null
+          )
+        ),
+        modelFetch.error ? h('p', { className: MC.error, role: 'alert' }, modelFetch.error) : null,
+        // 一键配置的结果：配了几条、几条没命中（没命中的才会需要展开「输入设置」手填）。
+        feedback,
+        models.length ? h('div', { className: MC.modelList },
+          models.map((model, index) => {
+            const dragging = dragFrom === index;
+            const target = !dragging && dragFrom >= 0 && dropAt && dropAt.index === index ? dropAt.half : null;
+            const optionsOpen = optionsAvailable && optionsFor === model && model !== '';
+            return h('div', {
+              className: MC.modelEntry,
+              key: index,
+              'data-row-key': String(index),
+              'data-dragging': dragging || undefined,
+              'data-drop-target': target || undefined,
+              onDragOver: (event) => {
+                if (dragFrom < 0) return;
+                event.preventDefault();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+                const half = rowHalf(event);
+                setDropAt((current) => (current && current.index === index && current.half === half ? current : { index: index, half: half }));
+              },
+              onDragLeave: (event) => {
+                if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
+                setDropAt((current) => (current && current.index === index ? null : current));
+              },
+              onDrop: (event) => {
+                if (dragFrom < 0) return;
+                event.preventDefault();
+                const insertion = index + (rowHalf(event) === 'after' ? 1 : 0);
+                moveModel(dragFrom, insertion > dragFrom ? insertion - 1 : insertion);
+                endRowDrag();
+              }
+            },
+              h('div', {
+                className: MC.modelRow,
+                'data-expanded': optionsOpen || undefined
+              },
+                modelDragHandle(index),
+                modelField('id', index, model),
+                // 「模型选项」：和 DSH 设置页一致，是 ID 与删除之间的折叠箭头图标按钮。
+                // 没有办法展开时**不删掉这个按钮，只禁用**：同一份列表里有的行有箭头、有的没有，
+                // 看着像漏渲染；禁用态还顺带说明「这里本来有东西，只是这份配置不由你改」。
+                h(TipButton, {
+                  className: MC.iconButton,
+                  tip: t('form.modelOptions'),
+                  disabled: busy || !optionsAvailable,
+                  onClick: (event) => {
+                    // 禁用态下浏览器不会触发点击，但测试与键盘路径可能直接调到这里：再挡一次。
+                    if (busy || !optionsAvailable) return;
+                    event.currentTarget.focus();
+                    setOptionsFor(optionsOpen ? '' : model);
+                  },
+                  attributes: {
+                    'aria-label': t('form.modelOptions') + ' ' + (index + 1),
+                    'aria-expanded': optionsOpen,
+                    'data-mo-image-model-options': optionsAvailable ? 'available' : 'unavailable'
+                  },
+                  children: optionsOpen
+                    ? (IconChevronDown ? h(IconChevronDown, {}) : '\u25be')
+                    : (IconChevronRight ? h(IconChevronRight, {}) : '\u25b8')
+                }),
+                h(RowDeleteButton, {
+                  tip: t('form.deleteModel'),
+                  disabled: busy || undefined,
+                  onClick: () => removeModel(index),
+                  attributes: { 'aria-label': t('form.deleteModel') + ' ' + (index + 1) }
+                }),
+                modelField('name', index, model),
+                ...(optionsOpen ? renderOptions(model) : [])
+              )
+            );
+          })
+        ) : h('div', { className: MC.modelEmpty }, t('form.modelEmpty')),
+        h('button', { type: 'button', className: MC.addModelButton, onClick: addModel, disabled: busy || undefined },
+          IconPlus ? h(IconPlus, { size: 14 }) : null,
+          t('form.addModel')
+        )
+      );
+    }
+
+    /** 协议声明的是相对路径，面板里要看的是拼好 baseUrl 之后真正会被请求的地址。 */
+    function joinRoute(base, route) {
+      const path = String(route || '').trim();
+      if (!path) return '';
+      if (/^https?:\/\//i.test(path)) return path;
+      const root = String(base || '').trim().replace(/\/+$/, '');
+      if (!root) return path;
+      const [withoutHash] = root.split('#');
+      const queryAt = withoutHash.indexOf('?');
+      const prefix = queryAt < 0 ? withoutHash : withoutHash.slice(0, queryAt);
+      const url = prefix.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '');
+      if (queryAt < 0) return url;
+      try {
+        const target = new URL(url);
+        const overridden = new Set(target.searchParams.keys());
+        for (const [name, value] of new URLSearchParams(withoutHash.slice(queryAt + 1))) {
+          if (!overridden.has(name)) target.searchParams.append(name, value);
+        }
+        return target.href.replace(/%7Bmodel%7D/gi, '{model}');
+      } catch { return url; }
+    }
+
+    // The settings pages supply protocol names, routes and storage callbacks. Picker
+    // expansion, the help text and editable endpoints all come from the same route list.
+    function providerProtocolFields({
+      t, value, adapters, commonIds, customId, labelOf, routes, expansion, setExpansion,
+      onChange, onRouteChange, detect, note, disabled = false
+    }) {
+      const option = (adapter) => h('option', { key: adapter.id, value: adapter.id }, labelOf(adapter));
+      const nodes = [];
+      if (!value) nodes.push(h('option', { key: 'unset', value: '', disabled: true }, t('form.protocolUnset')));
+      const available = adapters.filter((item) => item.id !== customId);
+      const byId = new Map(available.map((item) => [item.id, item]));
+      if (expansion) {
+        const groups = new Map();
+        for (const adapter of available) {
+          const group = adapter.group || '';
+          if (!groups.has(group)) groups.set(group, []);
+          groups.get(group).push(option(adapter));
+        }
+        for (const [group, items] of groups) {
+          const key = 'protocolGroup.' + group;
+          const label = group && t(key);
+          nodes.push(label && label !== key ? h('optgroup', { key: group, label }, items)
+            : h(React.Fragment, { key: group }, items));
+        }
+      } else {
+        for (const id of commonIds) {
+          const item = byId.get(id);
+          if (item) nodes.push(option(item));
+        }
+      }
+      // Keep a selected long-tail or retired protocol visible when the menu is collapsed.
+      const selected = byId.get(value);
+      if (value && value !== customId && (!selected || (!expansion && !commonIds.includes(value)))) {
+        nodes.push(option(selected || { id: value, label: value }));
+      }
+      nodes.push(h('option', { key: customId, value: customId }, t('form.customProtocol')));
+      if (!expansion && available.some((a) => !commonIds.includes(a.id))) {
+        nodes.push(h('option', { key: 'more', value: PROTOCOL_MORE }, t('form.protocolMore')));
+      }
+      const expand = (select) => {
+        if (typeof select?.showPicker === 'function' && typeof ReactDOM?.flushSync === 'function') {
+          ReactDOM.flushSync(() => setExpansion('picker'));
+          try { select.showPicker(); return; } catch { /* Embedded webviews can reject the native picker. */ }
+        }
+        setExpansion('list');
+      };
+      const listOpen = expansion === 'list';
+      const help = routes.length ? h(RouteHelp, { className: MC.helpButton, label: t('form.protocolRoutes'),
+        text: routes.map(({ label, path, displayPath }) => label + '：' + ((displayPath ?? path) || t('form.routeUnsupported'))).join('\n')
+      }) : null;
+      const picker = h('div', { className: MC.field, 'data-mo-protocol-field': '' },
+        h('div', { 'data-mo-image-protocol-label-row': '', style: FIELD_LABEL_ROW_STYLE },
+          h('label', { className: MC.fieldLabel, style: FLUSH_TEXT_STYLE }, t('form.protocol')), help),
+        h('div', { 'data-mo-image-protocol-row': '',
+          style: { display: 'flex', alignItems: listOpen ? 'flex-start' : 'center', gap: 8, minWidth: 0 } },
+          h('select', {
+            className: MC.input + ' ' + MC.selectInput, 'data-mo-image-protocol': '',
+            'aria-label': t('form.protocol'), disabled: disabled || undefined, value: value || '',
+            style: { flex: '1 1 auto', minWidth: 0, ...(listOpen ? { height: 'auto' } : {}) },
+            size: listOpen ? 8 : undefined,
+            onBlur: listOpen ? () => setExpansion('') : undefined,
+            onKeyDown: listOpen ? (event) => { if (event.key === 'Escape') setExpansion(''); } : undefined,
+            onChange: (event) => {
+              const id = event.target.value;
+              if (id === PROTOCOL_MORE) { expand(event.currentTarget); return; }
+              setExpansion('');
+              onChange(id);
+            }
+          }, nodes),
+          protocolDetectButton(t, detect)),
+        !value ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE, 'data-mo-image-protocol-unset': '' },
+          t('form.protocolRequired')) : null,
+        note?.text ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE, role: 'status',
+          'data-mo-image-prose': '', 'data-mo-image-protocol-note': note.tone || 'info' }, note.text) : null);
+      const endpoints = value === customId && onRouteChange ? h('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: 6 }
+      }, ...routes.map(({ key, label, path, placeholder }) => h('label', { key, className: MC.field },
+        h('span', { className: MC.fieldLabel }, label),
+        h('input', { className: MC.input, name: 'route-' + key, value: path || '', placeholder, disabled: disabled || undefined,
+          onChange: (event) => onRouteChange(key, event.target.value) })))) : null;
+      return [picker, endpoints];
+    }
+
+    function protocolDetectButton(t, { loading = false, disabled = false, onClick }) {
+      const detectSpinner = () => h('span', {
+        'data-mo-image-spinner': '',
+        'aria-hidden': 'true',
+        style: { display: 'inline-flex', width: 12, height: 12, marginRight: 6, verticalAlign: '-1px' }
+      }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, focusable: 'false' },
+        h('circle', {
+          cx: 8, cy: 8, r: 6, fill: 'none',
+          stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 2
+        }),
+        h('path', {
+          d: 'M8 2a6 6 0 0 1 6 6', fill: 'none',
+          stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round'
+        }, h('animateTransform', {
+          attributeName: 'transform', type: 'rotate', from: '0 8 8', to: '360 8 8',
+          dur: '0.9s', repeatCount: 'indefinite'
+        }))));
+      return h('button', {
+        type: 'button', className: MC.linkButton,
+        'data-mo-image-detect-protocol': '', title: t('form.detectProtocol'),
+        disabled: disabled || loading, 'aria-busy': loading ? 'true' : undefined,
+        style: { flex: 'none', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center' },
+        onClick
+      }, loading ? h(React.Fragment, null, detectSpinner(), t('form.detectProtocolBusy')) : t('form.detectProtocol'));
+    }
+
+    function providerAuthField(auth, defaultAuth, modes, update, t) {
+      const authText = (suffix) => t('form.auth' + (suffix || ''));
+      const declared = String(auth.mode || '');
+      const protocolDefault = defaultAuth && modes.includes(defaultAuth.mode)
+        ? defaultAuth.mode
+        : (modes.includes('bearer') ? 'bearer' : (modes[0] || ''));
+      const mode = modes.includes(declared) ? declared : protocolDefault;
+      const defaultCustom = defaultAuth?.mode === 'custom' ? defaultAuth : {};
+      // 改一项不动其它项：切回 custom 时上次填的头名/前缀还在，省一次重填。
+      const customFields = mode === 'custom'
+        ? h('div', { 'data-mo-image-auth-custom': '', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { className: MC.field },
+              h('label', { className: MC.fieldLabel }, authText('Header')),
+              h('input', {
+                className: MC.input,
+                name: 'auth-header',
+              value: String(auth.header ?? defaultCustom.header ?? ''),
+                placeholder: 'X-API-Key',
+              onChange: (e) => update({ mode, header: e.target.value })
+              })),
+            h('div', { className: MC.field },
+              h('label', { className: MC.fieldLabel }, authText('Prefix')),
+              h('input', {
+                className: MC.input,
+                name: 'auth-prefix',
+              value: String(auth.prefix ?? defaultCustom.prefix ?? ''),
+                placeholder: 'Bearer ',
+              onChange: (e) => update({ mode, header: auth.header ?? defaultCustom.header, prefix: e.target.value })
+              })))
+        : null;
+      const queryField = mode === 'query' ? h('label', { className: MC.field },
+        h('span', { className: MC.fieldLabel }, authText('QueryName')),
+        h('input', {
+          className: MC.input,
+          name: 'auth-query',
+          value: String(auth.name || ''),
+          placeholder: 'api_key',
+          onChange: (e) => update({ name: e.target.value })
+        })
+      ) : null;
+      return h('div', { className: MC.field, 'data-mo-image-auth': '' },
+        h('div', {
+          'data-mo-image-auth-label-row': '',
+          style: FIELD_LABEL_ROW_STYLE
+        },
+          h('label', { className: MC.fieldLabel, style: FLUSH_TEXT_STYLE }, authText('')),
+          h(HelpTip, {
+            text: authText('Hint'),
+            label: authText(''),
+            attributes: { 'data-mo-image-auth-help': '' }
+          })),
+        h('select', {
+          className: MC.input + ' ' + MC.selectInput,
+          'data-mo-image-auth-mode': '',
+          value: mode,
+          onChange: (e) => update(e.target.value === 'custom'
+            ? { mode: 'custom', header: auth.header ?? defaultCustom.header }
+            : { mode: e.target.value })
+        },
+        modes.map((value) => h('option', { key: value, value: value }, authText('.' + value)))),
+        customFields,
+        queryField
+      );
+    }
+
+    function providerConvertControl(t, convertConfirm, setConvertConfirm, onConfirm) {
+      return convertConfirm
+        ? h('div', {
+            'data-mo-image-convert-custom': '',
+            'data-mo-image-convert-confirm': '',
+            style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }
+          },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button',
+                className: MC.addModelButton,
+                'data-mo-image-convert-step': 'confirm',
+                onClick: onConfirm
+              },
+                IconCheck ? h(IconCheck, { size: 14 }) : null,
+                t('form.convertToCustomConfirm')),
+              h('button', {
+                type: 'button',
+                className: MC.linkButton,
+                'data-mo-image-convert-step': 'cancel',
+                onClick: () => setConvertConfirm(false)
+              }, t('form.cancel'))),
+            h('p', {
+              className: MC.advancedHint,
+              style: { ...FLUSH_TEXT_STYLE, color: 'var(--dsw-alias-state-warn-primary, #ba7918)' },
+              'data-mo-image-convert-warning': ''
+            }, t('form.convertToCustomWarning')))
+        : h('div', {
+            'data-mo-image-convert-custom': '',
+            style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }
+          },
+            h('button', {
+              type: 'button',
+              className: MC.addModelButton,
+              'data-mo-image-convert-step': 'idle',
+              onClick: () => setConvertConfirm(true)
+            },
+              IconChevronRight ? h(IconChevronRight, { size: 14 }) : null,
+              t('form.convertToCustom')),
+            h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.convertToCustomHint'))
+          );
+    }
+
+    function ImageProviderForm(props) {
+      useThemeClassRevision();
+      const t = props.t || fallbackTranslate;
+      const isNew = !!props.isNew;
+      // 尺寸交给模型（自动）时，面板里才需要显示宽高落在哪。
+      const [draft, setDraft] = React.useState(() => ({
+        ...props.provider,
+        id: props.provider.id,
+        name: props.provider.name || '',
+        baseUrl: props.provider.baseUrl || '',
+        key: isNew ? (props.provider.key || '') : '',
+        apiKeyEnv: props.provider.apiKeyEnv || '',
+        keySource: props.provider.keySource || '',
+        adapter: props.provider.adapter || '',
+        customEndpoints: { ...(props.provider.customEndpoints || {}) },
+        hostModel: props.provider.hostModel || '',
+        protocol: props.provider.protocol || 'openai-images',
+        // 协议级选项（edit）：只存用户真的选过的值，缺省 = 协议声明的默认值。
+        protocolOptions: { ...(props.provider.protocolOptions || {}) },
+        // 鉴权方式是提供商字段（provider.auth）：不跟协议走，所以单独一栏。
+        auth: authDraftOf(props.provider),
+        optionalKey: !!props.provider.optionalKey,
+        // 预设来源：决定锁的默认值（有它全锁）与「一键配置」显不显示。
+        presetId: props.provider.presetId,
+        models: (props.provider.models || []).slice(),
+        names: { ...(props.provider.names || {}) },
+        modelOptions: { ...(props.provider.modelOptions || {}) }
+      }));
+      const [optionsFor, setOptionsFor] = React.useState('');
+      // 按作用域存已选的预设和未保存的 JSON 文本。空作用域表示提供商。
+      const [operationOverrides, setOperationOverrides] = React.useState({});
+      const [outputJsonDrafts, setOutputJsonDrafts] = React.useState({});
+      const [submitError, setSubmitError] = React.useState('');
+      const [saving, setSaving] = React.useState(false);
+      const connectionInFlight = React.useRef(new Set());
+      const [advanced, setAdvanced] = React.useState(false);
+      // 「切换为自定义API」的二次确认：第一下只把这面警告翻出来，第二下才真的改 draft。
+      const [convertConfirm, setConvertConfirm] = React.useState(false);
+      // 刚切换过来（还没保存）：表单顶部把那枚「自定义」标签挂出来。
+      // 列表上那一枚要等保存之后才变（那里读的是已落盘的配置）。
+      const [justConverted, setJustConverted] = React.useState(false);
+      // 编辑页「自定义设置」折叠区的展开状态：默认收起（平时只是改某一项，别把整张表铺开）。
+      // 新建的目录 / 本地两条入口也用这个状态，它们的折叠区同样是「自定义设置」。
+      // 协议下拉是否展开了长尾协议：只活在这一次面板里，不进配置（面板重开就是收起的）。
+      const [protocolExpansion, setProtocolExpansion] = React.useState('');
+      // 「自动识别」的结果提示（busy / ok / warn）：同样只是这一屏的话，不落盘。
+      const [protocolNote, setProtocolNote] = React.useState({ busy: false, tone: '', text: '' });
+      const [mode, setMode] = React.useState('catalog');
+      // 表单里选中的预设（与 provider 上的 presetId 是两件事：那个记的是来源）。
+      const [presetId, setPresetId] = React.useState('openai');
+      const [localPresetId, setLocalPresetId] = React.useState('sd-server');
+      const [modelFetchState, setModelFetch] = React.useState({});
+      const [candidateState, setCandidates] = React.useState(null);
+      const modelFetchRequest = React.useRef(null);
+      const [candidateQuery, setCandidateQuery] = React.useState('');
+      // 勾选结果记成「相对默认勾选的翻转集」：已配置的模型默认勾选，取消即翻转。
+      const [flipped, setFlipped] = React.useState(() => new Set());
+      const [showAllCandidates, setShowAllCandidates] = React.useState(false);
+      // 工作流解析结果与用户确认过的映射，按模型 id 分开存。
+      const [workflowAnalysis, setWorkflowAnalysis] = React.useState({});
+      // 参数行删除的二次确认：只活在这一屏（不落盘）。3 秒没点第二次就复原。
+      const { pending: pendingParamRemove, confirm: confirmParamRemove } = useParameterRemoval();
+      const [ruleFeedback, setRuleState] = React.useState({});
+      const ruleRequest = React.useRef(null);
+      const ruleScopeRef = React.useRef(null);
+      const latestDraft = React.useRef(draft);
+      latestDraft.current = draft;
+      const candidateSearchRef = React.useRef(null);
+      const providerPresets = providerPresetsForUi();
+      const localPresets = localPresetsForUi();
+      const selectedPreset = providerPresets.find((item) => item.id === presetId) || providerPresets[0] || null;
+      const presetSourced = isNew ? mode !== 'custom' : Boolean(draft.presetId);
+      const deploymentOwned = paramsOwnedByDeployment(draft);
+      /**
+       * 协议确定 = 认得出是哪一条具体协议（清单里有、不是「自定义」）。
+       *
+       * 协议确定后隐藏返回格式。鉴权默认随协议，A1111 部署可启用 HTTP Basic，
+       * 也可由反向代理接管鉴权，所以保留选择入口。
+       */
+      const protocolLocked = Boolean(draft.adapter) && !isCustomProtocol(draft.adapter);
+      const a1111AuthConfigurable = draft.adapter === 'a1111';
+      const addModel = () => {
+        setDraft({ ...draft, models: draft.models.concat('') });
+      };
+      const localPreset = localPresets.find((item) => item.id === localPresetId) || localPresets[0] || null;
+      const applyPreset = (next) => {
+        setModelFetch({ loading: false, error: '' });
+        setOperationOverrides({});
+        setOutputJsonDrafts({});
+        setCandidates(null);
+        setOptionsFor('');
+        setProtocolNote({ busy: false, tone: '', text: '' });
+        setDraft((previous) => ({ ...previous, ...presetDraftOf(next) }));
+      };
+      const applyLocalPreset = (id) => {
+        const next = localPresets.find((item) => item.id === id) || localPresets[0];
+        if (!next) return;
+        setLocalPresetId(next.id);
+        applyPreset(next);
+      };
+      const switchMode = (next) => {
+        if (next === mode) return;
+        setMode(next);
+        applyPreset((next === 'local' ? localPreset : next === 'catalog' ? selectedPreset : null) || undefined);
+      };
+      const activePreset = mode === 'local' ? localPreset : selectedPreset;
+      // 初次打开或目录延迟加载时初始化，已选中的草稿由用户继续编辑。
+      React.useEffect(() => {
+        if (isNew && presetSourced && !draft.presetId && activePreset) applyPreset(activePreset);
+      }, [isNew, presetSourced, draft.presetId, activePreset]);
+      const operationsOf = (model) => {
+        const scope = model || '';
+        if (hasOwn(operationOverrides, scope)) return operationOverrides[scope];
+        return model ? draft.modelOptions[model]?.operations : draft.operations;
+      };
+      const updateOutputJson = (scope, kind, value) => {
+        setOutputJsonDrafts((prev) => {
+          const entries = { ...(hasOwn(prev, scope) ? prev[scope] : null) };
+          if (value === undefined) delete entries[kind];
+          else entries[kind] = value;
+          if (Object.keys(entries).length) return { ...prev, [scope]: entries };
+          const next = { ...prev };
+          delete next[scope];
+          return next;
+        });
+      };
+      const changeOutputScope = (oldId, newId) => {
+        if (!oldId || oldId === newId) return;
+        const update = (prev) => {
+          if (!hasOwn(prev, oldId)) return prev;
+          const next = { ...prev };
+          delete next[oldId];
+          return newId ? { ...next, [newId]: prev[oldId] } : next;
+        };
+        setOperationOverrides(update);
+        setOutputJsonDrafts(update);
+      };
+      const providerOperations = operationsOf('');
+      const connectionDraft = () => {
+        return {
+          providerId: isNew ? '' : draft.id,
+          baseUrl: draft.baseUrl.trim(),
+          adapter: draft.adapter,
+          protocol: draft.protocol,
+          presetId: draft.presetId,
+          protocolOptions: draft.protocolOptions,
+          auth: draft.auth,
+          optionalKey: draft.optionalKey,
+          customEndpoints: draft.customEndpoints,
+          operations: providerOperations || null,
+          key: draft.key.trim()
+        };
+      };
+      const customRouteValue = (kind) => String(providerOperations?.[kind]?.path ?? draft.customEndpoints?.[kind] ?? '');
+      const customPathOf = (kind) => customRouteValue(kind).trim();
+      const [ruleProvider, ruleSignature] = React.useMemo(() => {
+        const provider = ruleProviderOf(draft, providerOperations);
+        return [provider, JSON.stringify(provider)];
+      }, [
+        draft.baseUrl, draft.adapter, draft.protocol, draft.presetId, draft.protocolOptions, draft.customEndpoints, providerOperations
+      ]);
+      const connectionBase = ruleProvider.baseUrl;
+      const previousScope = ruleScopeRef.current;
+      if (!previousScope || previousScope.signature !== ruleSignature || previousScope.id !== draft.id
+        || previousScope.auth !== draft.auth || previousScope.key !== draft.key) {
+        ruleScopeRef.current = { signature: ruleSignature, id: draft.id, auth: draft.auth, key: draft.key };
+      }
+      const ruleScope = ruleScopeRef.current;
+      const ruleState = ruleFeedback.scope === ruleScope && ruleFeedback.models === draft.models ? ruleFeedback : {};
+      const modelFetch = modelFetchState.scope === ruleScope ? modelFetchState : {};
+      const candidates = candidateState?.scope === ruleScope ? candidateState : null;
+      React.useEffect(() => {
+        if (!candidates) return undefined;
+        const timer = setTimeout(() => {
+          try { if (candidateSearchRef.current) candidateSearchRef.current.focus(); } catch { /* ignore */ }
+        }, 0);
+        return () => clearTimeout(timer);
+      }, [candidates]);
+      // 「未选择协议」时不给拉取入口：没有协议就没有可探测的列表端点（宿主那边同样会拒）。
+      const catalogAdapter = imageCatalog.adapters.find((item) => item?.id === draft.adapter);
+      const canFetchModels = !draft.adapter
+        ? false
+        : draft.adapter === 'custom'
+          ? Boolean(customPathOf('models'))
+          : Boolean(catalogAdapter?.supportsModels && !catalogAdapter.presetModelsOnly);
+      const cloudPreset = presetSourced ? providerPresets.find((item) => item.id === draft.presetId) : null;
+      const presetModels = cloudPreset?.catalogModels || cloudPreset?.models
+        || (!canFetchModels ? catalogAdapter?.presetModels : undefined) || [];
+      const closeCandidates = () => {
+        setCandidates(null);
+        setCandidateQuery('');
+        setFlipped(new Set());
+        setShowAllCandidates(false);
+      };
+      const openPresetModels = () => {
+        closeCandidates();
+        setCandidates({ scope: ruleScope, models: presetModels, allModels: presetModels, names: {} });
+      };
+      const fetchModels = async () => {
+        if (modelFetchRequest.current?.scope === ruleScope) return;
+        const request = { scope: ruleScope };
+        modelFetchRequest.current = request;
+        const isCurrent = () => modelFetchRequest.current === request && ruleScopeRef.current === ruleScope;
+        setModelFetch({ scope: ruleScope, loading: true, error: '' });
+        try {
+          const draftConnection = connectionDraft();
+          const { response, data } = await fetchTimedJson('/api/mo-image/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...draftConnection, known: draft.models.filter(Boolean) })
+          }, 30000);
+          if (!isCurrent()) return;
+          if (!response.ok) throw responseError(data, response.status, 'errors.fetchModels', t);
+          const ids = Array.isArray(data.models) ? data.models : [];
+          const allModels = Array.isArray(data.allModels) ? data.allModels : ids;
+          if (!ids.length && !allModels.length) throw new Error(t('errors.noModels'));
+          setCandidates({
+            scope: ruleScope,
+            models: ids,
+            allModels: allModels,
+            filteredCount: Number(data.filteredCount) || 0,
+            // 上游给了显示名就一起带回来，采纳时顺手填进「显示名称」。
+            names: data.names && typeof data.names === 'object' ? data.names : {},
+            detectedSnapshots: data.detectedSnapshots
+          });
+          setShowAllCandidates(ids.length === 0 && allModels.length > 0);
+          setFlipped(new Set());
+          setCandidateQuery('');
+          setModelFetch({ scope: ruleScope, loading: false, error: '' });
+        } catch (error) {
+          if (isCurrent()) setModelFetch({ scope: ruleScope, loading: false, error: serverErrorText(t, error) });
+        } finally {
+          if (modelFetchRequest.current === request) modelFetchRequest.current = null;
+        }
+      };
+      // 与对话模型设置的选择弹窗同一套语义：已配置的默认勾选，勾选结果就是新列表。
+      const candidateSource = candidates
+        ? (showAllCandidates ? candidates.allModels : candidates.models)
+        : [];
+      const selection = modelCandidateSelection(t, candidateSource, candidates?.names, draft.models, draft.names,
+        candidateQuery, flipped, setFlipped);
+      const { names: candidateNames, visible: visibleCandidates, allPicked: allVisiblePicked, isPicked,
+        onToggle: toggleCandidate, onToggleAll: toggleVisibleCandidates, kept: keptModels, added: addedModels,
+        emptiesList: emptiesModelList } = selection;
+      const adoptCandidates = () => {
+        if (emptiesModelList || !candidates || ruleScopeRef.current !== ruleScope || latestDraft.current !== draft) return;
+        const models = keptModels.concat(addedModels);
+        const names = {};
+        for (const id of models) {
+          const existing = draft.names[id];
+          const fetched = candidateNames[id];
+          names[id] = typeof existing === 'string' && existing
+            ? existing
+            : (typeof fetched === 'string' ? fetched : '');
+        }
+        const adopted = { ...draft, models, names };
+        setDraft((prev) => prev === draft ? adopted : prev);
+        closeCandidates();
+        if (addedModels.length && !presetSourced && !deploymentOwned) {
+          configureModels(addedModels, adopted, candidates.detectedSnapshots);
+        }
+      };
+      const field = providerField;
+      const nameField = field(t('form.displayName'), h('input', { className: MC.input, value: draft.name, onChange: (e) => setDraft({ ...draft, name: e.target.value }), placeholder: t('form.displayName') }));
+      // 本地预设的地址提示（urlHint / hint）不再渲染：表单只留字段本身，
+      // 选哪个部署器由上面的下拉说明，字段下面不重复铺说明文字。
+      const urlPlaceholder = mode === 'local' && localPreset ? localPreset.baseUrl : 'https://gateway.example/v1';
+      const urlField = h('div', { className: MC.field },
+        h('label', { className: MC.fieldLabel }, t('form.baseUrl')),
+        h('input', {
+          className: MC.input,
+          value: draft.baseUrl,
+          // 改地址**不动** presetId：同一家提供商换个地址（反代、换域名、私有化部署）很常见，
+          // 它仍然是那份预设带来的字段模板与锁。真要换一套配置，用户可以另建一个提供商。
+          onChange: (e) => setDraft({ ...draft, baseUrl: e.target.value }),
+          placeholder: urlPlaceholder
+        })
+      );
+      /** 当前协议声明的协议级选项（edit）：没有选项的协议整块不渲染。 */
+      const protocolOptions = (() => {
+        const hit = imageCatalog.adapters.find((item) => item && item.id === (draft.adapter || ''));
+        return hit && Array.isArray(hit.options) ? hit.options.filter((spec) => spec && spec.name) : [];
+      })();
+      /** 某个选项当前生效的取值：没选过（或存坏了）就回落到协议声明的默认值。 */
+      const protocolOptionValueOf = (spec) => {
+        const raw = String((draft.protocolOptions || {})[spec.name] || '');
+        return spec.values.includes(raw) ? raw : spec.default;
+      };
+      /**
+       * 协议声明的三条地址。
+       * 带协议级选项的协议（现在只有 openai-images 的 edit）会给出每个取值下的地址，
+       * 这里按当前选择叠一层——「edit:'same' 就是 /images/generations」这种知识
+       * 只写在宿主（lib/adapters.js 的 PROTOCOL_OPTIONS），客户端不复制一份。
+       */
+      const routesOf = (id) => {
+        const hit = imageCatalog.adapters.find((item) => item && item.id === id);
+        let routes = (hit && hit.routes) || { generate: '', edit: '', models: '' };
+        const withRoutes = (hit && Array.isArray(hit.options) ? hit.options : [])
+          .filter((spec) => spec && spec.routes && typeof spec.routes === 'object');
+        for (const spec of withRoutes) {
+          const picked = protocolOptionValueOf(spec);
+          const overrides = spec.routes[picked];
+          if (overrides) routes = { ...routes, ...overrides };
+        }
+        return routes;
+      };
+      const imageRoutes = routesOf(draft.adapter);
+      const protocolSpec = MODEL_SETTINGS.image.protocol;
+      const routes = protocolSpec.endpoints.map(({ key, labelKey, placeholder }) => {
+        const path = isCustomProtocol(draft.adapter) ? customRouteValue(key) : imageRoutes[key];
+        return { key, label: t(labelKey), path, placeholder, displayPath: joinRoute(connectionBase, path) };
+      });
+      const changeRoute = (kind, value) => {
+        if (providerOperations?.[kind]?.path !== undefined) {
+          setOperationOverrides((prev) => {
+            const config = hasOwn(prev, '') ? prev[''] : providerOperations;
+            return { ...prev, '': { ...config, [kind]: { ...config[kind], path: value } } };
+          });
+        }
+        setDraft((prev) => ({ ...prev, customEndpoints: { ...prev.customEndpoints, [kind]: value } }));
+      };
+      const protocolFields = (() => {
+        /**
+         * 协议名：宿主下发的 label 是 i18n key（protocol.<id>），按当前语言翻；认不出的 key
+         * 退回 id——老清单或测试夹具里是纯文本 label，就原样显示。
+         */
+        const protocolLabelOf = (item) => {
+          const raw = String((item && item.label) || '');
+          const id = String((item && item.id) || '');
+          if (!raw.startsWith('protocol.')) return raw || id;
+          const value = t(raw);
+          return value === raw ? id : value;
+        };
+        const adapterOptions = imageCatalog.adapters.filter((item) => item && item.id);
+        /**
+         * 「识别协议」按钮（原来是下拉里的「自动识别」一项）。
+         *
+         * 一次识别 = 客户端驱动的一小段循环，**每轮只问宿主一条路径**：
+         *   1. 先问一次（不带 probe）：宿主做静态判定——主机 + 模型名认得出具体协议，
+         *      或者地址是已知的 OpenAI 兼容主机，就直接给结论，一个上游请求都不发；
+         *   2. 认不出来时宿主只返回**探测顺序**（公网 `/models` 打头、再试本地那三条，
+         *      内网反过来），客户端按顺序逐条请求，每发一条就把「正在尝试访问 xxx」
+         *      写进提示——用户看到的是真实进度，不是假轮播；
+         *   3. 哪条回来说的形状能证明某个协议就停（宿主只翻译形状，「命中即停」与
+         *      顺序都在这里）；全都不中就切自定义，提示里带上最后试过的路径。
+         *
+         * **手选过协议时改成「只校验」**：下拉里已经是某条具体协议（不是「自动」、
+         * 不是「自定义」），就把它作为 expectedProtocol 一起送去；宿主的顺序会以
+         * 那条协议自己的探针打头，这里**不写回任何字段**（协议、协议级选项一律不动）。
+         * 没通过时把「看起来像谁」写进提示，要不要采纳由用户点下拉决定。
+         */
+        /** 把一次「终局」结论写回界面：切协议 / 写提示 / 校验模式一个字都不改 draft。 */
+        const applyDetectResult = (data) => {
+          const protocol = String((data && data.protocol) || '').trim();
+          if (!protocol) throw new Error(t('errors.detectProtocol'));
+          const label = protocolLabelOf({ id: protocol, label: 'protocol.' + protocol });
+          // 探针细节：命中的路径 + 返回形状（形状是协议清单里那四种之一）。缺文案时
+          // 退回形状 id，至少不会显示成半截 key。openai-images 是通用兜底：`{data:[...]}`
+          // 只证明「兼容」、说不出是谁，所以不带细节（保持原来的提示形状）。
+          const probePath = String((data && data.probe) || '');
+          const shapeId = String((data && data.shape) || '');
+          const shapeKey = shapeId ? 'form.probeShape.' + shapeId : '';
+          const shapeLabel = shapeKey ? t(shapeKey) : '';
+          const details = probePath && protocol !== 'openai-images'
+            ? { probe: probePath, shape: shapeLabel && shapeLabel !== shapeKey ? shapeLabel : shapeId }
+            : null;
+          const withProbe = (key) => (details
+            ? t(key, { protocol: label, probe: details.probe, shape: details.shape })
+            : t(key, { protocol: label }));
+          // 全都不中时把「最后试过哪条」带上：用户得知道这次识别走到哪一步才放弃的。
+          const lastTried = String((data && data.lastProbe) || '');
+          const withLastTried = (text) => (lastTried
+            ? text + t('form.detectProtocolLastTried', { path: lastTried })
+            : text);
+          // 失败指针（401 / 404 / 超时 …）：有它就不再甩一句笼统的「没认出协议」。
+          // `issue` 是调用方已经翻好的文案（宿主回的状态 → probeIssueText），这里只排版。
+          const issue = String((data && data.issue) || '');
+          const issueKind = String((data && data.issueKind) || '');
+          // 连不上 / 超时：连都没连上就无从判断「像不像」，只说连不上，保住那句「没认出」反而自相矛盾。
+          const connectionFailure = issueKind === 'network' || issueKind === 'timeout';
+          // 校验模式：只报告像不像，一个字都不写回 draft。
+          if (data && (data.verified === true || data.verified === false)) {
+            const verified = data.verified === true;
+            const suggestedId = String((data && data.suggested) || '');
+            const suggestedLabel = suggestedId
+              ? protocolLabelOf({ id: suggestedId, label: 'protocol.' + suggestedId })
+              : '';
+            const mismatch = suggestedLabel
+              ? t('form.detectProtocolMismatchSuggested', { protocol: label, suggested: suggestedLabel })
+              : t('form.detectProtocolMismatch', { protocol: label });
+            const text = verified
+              ? withProbe(details ? 'form.detectProtocolVerifiedProbe' : 'form.detectProtocolVerified')
+              : (issue
+                ? (connectionFailure
+                  ? issue
+                  : mismatch + t('form.detectProtocolIssueSuffix', { issue: issue }))
+                : withLastTried(mismatch));
+            setProtocolNote({ busy: false, tone: verified ? 'ok' : 'warn', text: text });
+            return;
+          }
+          // 切协议 = 换一套协议级选项。宿主认出「已知主机」时会连选项一起给
+          // （Azure 的鉴权头形态是 api-key、方舟的编辑端点是同一个 generations），
+          // 那是这次识别的结论，照抄；没给就是全走默认。自定义兜底顺手把三条相对地址
+          // 填好（与 baseUrl 拼）。
+          const detectedOptions = data && data.protocolOptions && typeof data.protocolOptions === 'object'
+            ? data.protocolOptions
+            : {};
+          // 鉴权（provider.auth）是提供商字段：识别出 Azure 这类「只认某个头」的主机时一并带回来；
+          // 没带就保留用户自己填的那一栏——一次识别不该把鉴权清空。
+          const detectedMode = String((data && data.auth && data.auth.mode) || '');
+          const detectedAuth = authModesForUi().includes(detectedMode) ? authDraftOf(data) : null;
+          setDraft((prev) => {
+            const next = { ...prev, adapter: protocol, protocolOptions: { ...detectedOptions } };
+            if (detectedAuth && !prev.auth?.mode) next.auth = detectedAuth;
+            if (protocol === 'custom') {
+              next.customEndpoints = {
+                generate: '/images/generations',
+                edit: '/images/edits',
+                models: '/models',
+                ...prev.customEndpoints
+              };
+            }
+            return next;
+          });
+          setProtocolExpansion('');
+          // 连不上/超时的文案自带句号；接「；已切到自定义…」前把句号收掉，别出现「。；」。
+          const issueWithSuffix = issue
+            ? issue.replace(/[。．.]$/, '') + t('form.detectProtocolSwitchedToCustom')
+            : '';
+          const text = protocol === 'custom'
+            ? (issue ? issueWithSuffix : withLastTried(t('form.detectProtocolCustom')))
+            : (details
+              ? withProbe('form.detectProtocolProbe')
+              : (data && data.matched
+                ? t('form.detectProtocolMatched', { protocol: label })
+                : t('form.detectProtocolCompatible', { protocol: label })));
+          setProtocolNote({ busy: false, tone: protocol === 'custom' ? 'warn' : 'ok', text: text });
+        };
+        const detectProtocol = async () => {
+          if (connectionInFlight.current.has('detect')) return;
+          if (!connectionBase) {
+            setProtocolNote({ busy: false, tone: 'warn', text: t('form.fetchNeedsBaseUrl') });
+            return;
+          }
+          // 具体协议（清单里有的 id）才进校验模式；'' / 'custom' / 「更多协议…」都不算。
+          const picked = String(draft.adapter || '');
+          const expectedProtocol = adapterOptions.some((item) => item.id === picked) ? picked : '';
+          connectionInFlight.current.add('detect');
+          setProtocolNote({ busy: true, tone: '', text: t('form.detectProtocolBusy') });
+          try {
+            const connection = connectionDraft();
+            /** 问宿主：probe 为空 = 静态结论或探测顺序；否则只探这一条路径。 */
+            const ask = async (probe) => {
+              const payload = {
+                ...connection,
+                // 协议匹配也看模型名（百炼 Qwen-Image 这类），没有模型就只按主机判。
+                model: String((draft.models || []).find((id) => typeof id === 'string' && id.trim()) || '').trim(),
+                // 手选了协议 = 只校验；空着 = 让宿主判断这个地址像谁。
+                expectedProtocol: expectedProtocol
+              };
+              if (probe) payload.probe = probe;
+              const { response, data } = await fetchTimedJson('/api/mo-image/detect-protocol', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              }, 20000);
+              if (!response.ok) throw responseError(data, response.status, 'errors.detectProtocol', t);
+              return data && typeof data === 'object' ? data : {};
+            };
+            const start = await ask('');
+            if (start.done === true) {
+              applyDetectResult(start);
+              return;
+            }
+            const probes = Array.isArray(start.probes)
+              ? start.probes.filter((path) => typeof path === 'string' && path)
+              : [];
+            if (!probes.length) throw new Error(t('errors.detectProtocol'));
+            // 宿主在探测前就知道「没有可用的 Key」：这个事实要进最终提示，不能让 401 一律
+            // 说成「Key 无效」（也可能是根本没填 / 凭据库解析不出来）。
+            const credentialMissing = start.credential === 'missing';
+            // 校验模式下宿主的顺序一定以「用户选的那条协议的探针」打头，它就是校验目标。
+            const expectedProbe = expectedProtocol ? probes[0] : '';
+            let suggested = '';
+            let suggestedProbe = '';
+            let lastProbe = '';
+            let issue = null;
+            for (const probe of probes) {
+              lastProbe = probe;
+              // 进度是真的：请求发出去之前就写清现在试的是哪条路径。
+              setProtocolNote({ busy: true, tone: '', text: t('form.detectProtocolTrying', { path: probe }) });
+              const step = await ask(probe);
+              const protocols = Array.isArray(step.protocols)
+                ? step.protocols.filter((id) => typeof id === 'string' && id)
+                : [];
+              if (!protocols.length) {
+                // 没命中就记下失败指针；判断逻辑不变——401 / 404 / 超时都只是失败，
+                // 不是「另一种命中」。
+                issue = dominantProbeIssue(issue, probeIssueOf(step));
+                continue;
+              }
+              if (expectedProtocol) {
+                // 这条形状能证明用户选的协议 → 校验通过；否则记下「更像谁」继续问。
+                if (protocols.includes(expectedProtocol)) {
+                  applyDetectResult({
+                    protocol: expectedProtocol, matched: true, probed: true, verified: true,
+                    probe: probe, shape: step.shape
+                  });
+                  return;
+                }
+                if (!suggested) { suggested = protocols[0]; suggestedProbe = probe; }
+                continue;
+              }
+              applyDetectResult({
+                protocol: protocols[0], matched: false, probed: true, probe: probe, shape: step.shape
+              });
+              return;
+            }
+            // 全都不中：校验模式保留原协议、只报告「不像」；自动模式落自定义。
+            // 两种都把失败指针写进提示：401 指 Key、404 指地址、超时 / 连不上指网络，别合成一句。
+            const connectionFailure = issue && (issue.kind === 'network' || issue.kind === 'timeout');
+            // 连不上 / 超时说不清「像不像」：该报的是用户所选协议自己的探针（就看协议清单里
+            // 它声明的 models 路由，不依赖探测顺序），「自动」则报探测顺序里的第一条；
+            // 地址给 baseUrl + 探针拼好的完整 URL。
+            const expectedAdapter = adapterOptions.find((item) => item.id === expectedProtocol);
+            const expectedRoute = String((expectedAdapter && expectedAdapter.routes && expectedAdapter.routes.models) || '');
+            const connectionProbe = expectedRoute && probes.includes(expectedRoute) ? expectedRoute : probes[0];
+            const issueText = probeIssueText(t, issue && connectionFailure
+              ? { ...issue, probe: connectionProbe, url: joinRoute(connectionBase, connectionProbe) }
+              : issue, credentialMissing);
+            if (expectedProtocol) {
+              applyDetectResult({
+                protocol: expectedProtocol, matched: false, probed: true, verified: false,
+                probe: expectedProbe, suggested: suggested, suggestedProbe: suggestedProbe,
+                lastProbe: lastProbe, issue: issueText, issueKind: issue && issue.kind
+              });
+              return;
+            }
+            applyDetectResult({
+              protocol: 'custom', matched: false, probed: true, lastProbe: lastProbe,
+              issue: issueText, issueKind: issue && issue.kind
+            });
+          } catch (error) {
+            setProtocolNote({ busy: false, tone: 'warn', text: serverErrorText(t, error) });
+          } finally { connectionInFlight.current.delete('detect'); }
+        };
+        return providerProtocolFields({
+          t, value: draft.adapter, adapters: adapterOptions, labelOf: protocolLabelOf,
+          ...protocolSpec, routes, note: protocolNote,
+          expansion: protocolExpansion, setExpansion: setProtocolExpansion, onRouteChange: changeRoute,
+          detect: { loading: protocolNote.busy, onClick: detectProtocol },
+          onChange: (picked) => {
+            // 换协议 = 换一套选项：旧协议的选项对新协议没有意义，一律回到新协议的默认值；
+            // 上一次识别的提示也一并作废，免得「已识别为 X」挂在另一个协议下面。
+            setProtocolNote({ busy: false, tone: '', text: '' });
+            // 清除旧协议的鉴权和两级返回格式覆盖。自定义协议的返回格式需要重新选择。
+            setOperationOverrides({});
+            setOutputJsonDrafts({});
+            setDraft((prev) => {
+              const modelOptions = {};
+              for (const [id, entry] of Object.entries(prev.modelOptions || {})) {
+                const { operations: _operations, ...rest } = entry || {};
+                modelOptions[id] = rest;
+              }
+              return {
+                ...prev, adapter: picked, protocolOptions: {}, auth: {}, operations: undefined, modelOptions
+              };
+            });
+          }
+        });
+      })();
+      /**
+       * 协议级选项（现在只剩图生图端点 edit）。
+       *
+       * 文案键是拼出来的（form.protocolOption <name> / <value> / Hint），所以先把键拼成
+       * 变量再交给 t()，不写字面量参数——半截键会被 test/locales.test.mjs 的
+       * 「every literal t() key」用例当成一个真的键。缺失的键由同一文件的
+       * 「dynamic protocol option keys」用例兜住。
+       */
+      const protocolOptionText = (suffix) => {
+        const key = 'form.protocolOption.' + suffix;
+        return t(key);
+      };
+      /** 单个协议级选项的控件（现在只剩图生图端点）：位置固定在协议下拉下面，跟协议一起常显。 */
+      const protocolOptionField = (spec) => {
+        const hintText = protocolOptionText(spec.name + 'Hint');
+        // 图生图端点只显示路径本身；none 说「不支持」。
+        const valueText = (value) => {
+          if (spec.name !== 'edit') return protocolOptionText(spec.name + '.' + value);
+          if (value === 'edits') return '/images/edits';
+          if (value === 'same') return '/images/generations';
+          return t('form.routeUnsupported');
+        };
+        return h('div', { className: MC.field, key: spec.name },
+          h('div', {
+            'data-protocol-option-label': spec.name,
+            style: FIELD_LABEL_ROW_STYLE
+          },
+            h('label', { className: MC.fieldLabel, style: FLUSH_TEXT_STYLE }, protocolOptionText(spec.name))),
+          h('select', {
+            className: MC.input + ' ' + MC.selectInput,
+            'data-mo-image-protocol-option': spec.name,
+            value: protocolOptionValueOf(spec),
+            onChange: (e) => setDraft((prev) => ({
+              ...prev,
+              protocolOptions: { ...(prev.protocolOptions || {}), [spec.name]: e.target.value }
+            }))
+          }, spec.values.map((value) => h('option', { key: value, value: value }, valueText(value)))),
+          spec.name === 'edit'
+            ? null
+            : h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, hintText)
+        );
+      };
+      /**
+       * 鉴权方式：**提供商自己的字段**（`provider.auth`），不是协议级选项。
+       *
+       * 为什么放在这里、为什么常显：它回答「这个地址怎么认证」，和 API 地址是一对，所以紧跟
+       * 在地址下面、排在协议下拉上面，不跟着「自定义设置」折叠。识别协议失败的绝大多数原因是 401，
+       * 鉴权摆在协议上方，排查时不用在地址区和协议区之间来回看。
+       * 也正因为它是提供商字段，**任何协议下都显示**——切到 ComfyUI / 百炼 / Gemini 不会消失。
+       *
+       * 文案键是拼出来的（form.auth / form.auth.<mode> / form.authHint），所以先把键拼成变量
+       * 再交给 t()，不写字面量参数（见 test/locales.test.mjs 的说明）。
+       */
+      const authPreset = providerPresets.concat(localPresets).find((item) => item.id === draft.presetId
+        && item.adapter === draft.adapter);
+      const adapterAuth = imageCatalog.adapters.find((item) => item.id === draft.adapter)?.defaultAuth;
+      const authField = providerAuthField(draft.auth, a1111AuthConfigurable ? adapterAuth : authPreset?.defaultAuth || adapterAuth,
+        authModesForUi(), (patch) => setDraft((prev) => ({ ...prev, auth: { ...prev.auth, ...patch } })), t);
+      // 协议级选项（图生图端点）紧跟协议下拉、常显：它是协议的属性，不进「自定义设置」折叠区。
+      const protocolOptionsField = protocolOptions.length
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            protocolOptions.map((spec) => protocolOptionField(spec))
+          )
+        : null;
+      /** 某个作用域（提供商 / 某个模型）当前的操作配置。 */
+      const operationConfigOf = (model) => operationsOf(model) || {};
+      const jsonOutputDraftOf = (scope) => hasOwn(outputJsonDrafts, scope) ? outputJsonDrafts[scope] : undefined;
+      const operationOutputSelect = (kind, model, locked) => {
+        const scope = model || '';
+        const current = operationConfigOf(model);
+        const presets = imageCatalog.outputPresets.filter((name) => name !== 'auto');
+        const value = current[kind]?.output;
+        const json = jsonOutputDraftOf(scope)?.[kind]
+          ?? (value && typeof value === 'object' ? JSON.stringify(value, null, 2) : undefined);
+        const explicit = presets.includes(value);
+        const legacy = json === undefined && !explicit && Boolean(value) && value !== 'auto';
+        const protocolUnset = !draft.adapter;
+        const requiresExplicitFormat = protocolUnset || (!model && isCustomProtocol(draft.adapter));
+        const defaultOption = requiresExplicitFormat ? '' : 'inherit';
+        const selected = protocolUnset ? defaultOption
+          : json !== undefined ? 'custom-json' : legacy ? 'custom' : explicit ? value : defaultOption;
+        const operationLabel = 'form.route.' + kind;
+        const label = t('form.operationOutput', { operation: t(operationLabel) });
+        const select = h('label', { className: MC.field, key: kind },
+            h('span', { className: MC.fieldLabel }, label),
+            h('select', {
+              className: MC.input + ' ' + MC.selectInput,
+              'data-mo-image-output-preset': kind,
+              value: selected,
+              disabled: protocolUnset || !!locked,
+              onChange: (event) => {
+                const next = event.target.value;
+                if (next === 'custom-json') {
+                  updateOutputJson(scope, kind, json ?? '');
+                  return;
+                }
+                updateOutputJson(scope, kind, undefined);
+                setOperationOverrides((prev) => {
+                  const config = { ...(hasOwn(prev, scope) ? prev[scope] : current) };
+                  const entry = { ...config[kind] };
+                  if (next === 'inherit') delete entry.output;
+                  else entry.output = next;
+                  if (Object.keys(entry).length) config[kind] = entry;
+                  else delete config[kind];
+                  return { ...prev, [scope]: config };
+                });
+              }
+            },
+            h('option', { value: defaultOption, disabled: requiresExplicitFormat }, requiresExplicitFormat
+              ? t('form.protocolUnset')
+              : t(model ? 'form.outputPreset.inherit' : 'form.outputPreset.protocol')),
+            presets.map((preset) => h('option', { key: preset, value: preset }, translatedOr(t, 'form.outputPreset.' + preset, preset))),
+            h('option', { value: 'custom-json' }, t('form.outputPreset.customJson')),
+            legacy ? h('option', { value: 'custom', disabled: true, 'data-mo-image-output-legacy': '' }, t('form.outputPreset.customLegacy')) : null));
+        const editor = protocolUnset || json === undefined ? null : h('label', { className: MC.field, key: kind },
+          h('span', { className: MC.fieldLabel }, label + ' · JSON'),
+          h('textarea', {
+            className: MC.input,
+            'data-mo-image-output-json': kind,
+            placeholder: OPENAI_OUTPUT_EXAMPLE,
+            rows: 7, maxLength: 64 * 1024, spellCheck: false, disabled: !!locked,
+            value: json,
+            onChange: (event) => updateOutputJson(scope, kind, event.target.value)
+          }));
+        return { select, editor };
+      };
+      /** 这里存着用户以前手写、匹配不到预设的 output（保留原值，不静默丢弃）。 */
+      const hasLegacyOutput = (model) => {
+        if (!draft.adapter) return false;
+        const presets = imageCatalog.outputPresets;
+        return ['generate', 'edit'].some((kind) => {
+          const value = operationConfigOf(model)?.[kind]?.output;
+          return typeof value === 'string' && Boolean(value) && !presets.includes(value);
+        });
+      };
+      // 提供商与模型共用同一套预设和描述符控件。描述符默认折叠在下拉项内。
+      const outputPresetPanel = (model, locked) => {
+        const declaration = imageCatalog.adapters.find((entry) => entry.id === draft.adapter);
+        const noEditRoute = !isCustomProtocol(draft.adapter) && (
+          (presetSourced && isLocalDeployment(draft) && declaration?.routes && !routesOf(draft.adapter).edit)
+          || draft.protocolOptions?.edit === 'none'
+        );
+        const fields = ['generate', 'edit'].map((kind) => operationOutputSelect(kind, model,
+          locked || (kind === 'edit' && noEditRoute && operationConfigOf(model).edit?.output === undefined)));
+        return h('div', {
+          className: MC.field,
+          'data-mo-image-output-presets': model || 'provider',
+          // 模型行是网格：面板整行铺开（见 MODEL_ROW_PANEL_STYLE），展开不会挤压上面的输入框。
+          style: { ...MODEL_ROW_PANEL_STYLE, display: 'flex', flexDirection: 'column', gap: 6 }
+        },
+          // 两个下拉各占半宽、并排一行：它们本来就短，不占两行。
+          h('div', { style: PAIRED_FIELDS_STYLE }, fields.map((field) => field.select)),
+          fields.some((field) => field.editor)
+            ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.outputPreset.jsonExample'))
+            : null,
+          ...fields.map((field) => field.editor),
+          hasLegacyOutput(model)
+            ? h('p', {
+                className: MC.advancedHint,
+                style: FLUSH_TEXT_STYLE,
+                'data-mo-image-output-legacy-hint': ''
+              }, t('form.outputPreset.customLegacyHint'))
+            : null);
+      };
+      /**
+       * 提供商这一层的返回格式：跟着协议这一组直接摆开（不再单套一层折叠区）。
+       * 协议确定的提供商整块不渲染它（见 protocolSettingsFields）。
+       */
+      const operationEditor = () => outputPresetPanel(null, false);
+      // Responses API 的顶层模型是「调度模型」，只有这个协议需要填。
+      const hostModelField = !presetSourced && draft.adapter === 'openai-responses'
+        ? h('div', { className: MC.field },
+            h('label', { className: MC.fieldLabel }, t('form.hostModel')),
+            h('input', {
+              className: MC.input,
+              value: draft.hostModel || 'gpt-5.2',
+              placeholder: 'gpt-5.2',
+              onChange: (e) => setDraft({ ...draft, hostModel: e.target.value })
+            }),
+            h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.hostModelHint'))
+          )
+        : null;
+      const keyPlaceholder = isNew
+        ? (draft.optionalKey ? t('form.keyLocalOptional') : t('form.keyEnter'))
+        : (props.provider.hasKey || props.provider.key
+          ? (props.provider.keySource === 'env' ? t('form.keyEnvSaved') : t('form.keySaved'))
+          : (props.provider.optionalKey ? t('form.keyLocalOptional') : t('form.keyEnter')));
+      const keyField = draft.auth?.mode === 'none' ? null : field(
+        draft.auth?.mode === 'basic' ? t('form.authBasicCredential') : t('form.apiKey'),
+        h('input', { className: MC.input, type: 'password', value: draft.key, onChange: (e) => setDraft({ ...draft, key: e.target.value }),
+          placeholder: draft.auth?.mode === 'basic' && !(props.provider.hasKey && !draft.key) ? 'username:password' : keyPlaceholder })
+      );
+      const updateModelId = (index, id) => {
+        const models = draft.models.slice();
+        const previous = models[index];
+        models[index] = id;
+        const names = { ...draft.names };
+        const modelOptions = { ...draft.modelOptions };
+        if (previous !== id) {
+          changeOutputScope(previous, id);
+          names[id] = names[previous] || '';
+          delete names[previous];
+          if (modelOptions[previous]) {
+            modelOptions[id] = modelOptions[previous];
+            delete modelOptions[previous];
+          }
+        }
+        setDraft({ ...draft, models: models, names: names, modelOptions: modelOptions });
+      };
+      const updateModelName = (index, name) => {
+        setDraft({ ...draft, names: { ...draft.names, [draft.models[index]]: name } });
+      };
+      const removeModel = (index) => {
+        const names = { ...draft.names };
+        const modelOptions = { ...draft.modelOptions };
+        delete names[draft.models[index]];
+        delete modelOptions[draft.models[index]];
+        changeOutputScope(draft.models[index]);
+        setDraft({ ...draft, models: draft.models.filter((_model, at) => at !== index), names: names, modelOptions: modelOptions });
+      };
+      const modelWorkflowOf = (id) => {
+        const entry = draft.modelOptions[id];
+        return entry && typeof entry.workflow === 'string' ? entry.workflow : '';
+      };
+      /** 统一改某个模型的选项：函数式更新，避免连续 setDraft 用同一份旧 draft 互相覆盖。 */
+      const updateModelEntry = (id, mutate) => {
+        setDraft((prev) => {
+          const modelOptions = { ...prev.modelOptions };
+          const entry = { ...(modelOptions[id] || {}) };
+          mutate(entry);
+          // 只留下真正有内容的条目：锁、字段模板、质量覆盖与尺寸一样是这个模型的家当。
+          if (entry.workflow || entry.params || entry.expose || entry.size
+            || entry.fields || entry.fieldsAs || entry.quality || entry.locked || entry.mapping || entry.operations || entry.canvasCapabilities) modelOptions[id] = entry;
+          else delete modelOptions[id];
+          return { ...prev, modelOptions: modelOptions };
+        });
+      };
+      const paramsAllLocked = (id, provider = draft) => {
+        const locks = lockedMapOf(provider.modelOptions[id], provider);
+        return INPUT_LOCK_KEYS.every((key) => locks[key]);
+      };
+      /** 三条入口共用同一批规则与写入逻辑，只给当前草稿里未被改动的模型应用结果。 */
+      const configureModels = async (ids, targetDraft = draft, snapshots = null) => {
+        const models = ruleModelIds(Array.isArray(ids) ? ids : [ids]).filter((id) => !paramsAllLocked(id, targetDraft));
+        if (!models.length) return;
+        const current = ruleRequest.current;
+        if (current?.pending && current.scope === ruleScope && current.models === targetDraft.models) return;
+        const request = { scope: ruleScope, models: targetDraft.models, pending: true };
+        ruleRequest.current = request;
+        const isCurrent = () => ruleRequest.current === request && ruleScopeRef.current === ruleScope
+          && (latestDraft.current.models === request.models || latestDraft.current === draft);
+        const feedback = { scope: ruleScope, models: request.models };
+        if (!ruleProvider.baseUrl) {
+          request.pending = false;
+          setRuleState({ ...feedback, error: t('form.fetchNeedsBaseUrl') });
+          return;
+        }
+        const entries = Object.create(null);
+        for (const id of models) {
+          const entry = snapshots && hasOwn(snapshots, id) ? snapshots[id] : null;
+          if (entry && typeof entry.matched === 'boolean') entries[id] = entry;
+        }
+        const missing = models.filter((id) => !hasOwn(entries, id));
+        try {
+          if (missing.length) setRuleState({ ...feedback, loading: true });
+          for (let offset = 0; offset < missing.length; offset += RULE_MODEL_BATCH_SIZE) {
+            const batch = missing.slice(offset, offset + RULE_MODEL_BATCH_SIZE);
+            const { response, data } = await fetchTimedJson('/api/mo-image/detect-model-rule', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...ruleProvider, models: batch })
+            }, 20000);
+            if (!isCurrent()) return;
+            if (!response.ok) throw responseError(data, response.status, 'errors.detectRule', t);
+            const detected = ruleEntriesOf(data);
+            for (const id of batch) if (hasOwn(detected, id)) entries[id] = detected[id];
+          }
+          if (!isCurrent()) return;
+          const merge = (currentDraft) => {
+            const applicable = models.filter((id) => currentDraft.modelOptions[id] === targetDraft.modelOptions[id]);
+            return mergeRuleResult(currentDraft, currentDraft.modelOptions, entries, { lock: true, models: applicable });
+          };
+          const previewDraft = latestDraft.current === draft ? targetDraft : latestDraft.current;
+          const stats = merge(previewDraft);
+          setDraft((prev) => {
+            if (!isCurrent() || prev.models !== request.models || prev.auth !== ruleScope.auth || prev.key !== ruleScope.key) return prev;
+            const operations = prev.operations === draft.operations ? providerOperations : prev.operations;
+            if (JSON.stringify(ruleProviderOf(prev, operations)) !== ruleScope.signature) return prev;
+            const result = prev === previewDraft ? stats : merge(prev);
+            return result.configured ? { ...prev, modelOptions: result.modelOptions } : prev;
+          });
+          const notice = stats.configured
+            ? t('form.bulkConfigDone', { count: stats.configured, unmatched: stats.unmatched })
+            : (stats.unmatched ? t('form.bulkConfigNone') : t('form.bulkConfigSkipped'));
+          setRuleState({ ...feedback, notice });
+        } catch (error) {
+          if (isCurrent()) setRuleState({ ...feedback, error: serverErrorText(t, error) });
+        } finally {
+          request.pending = false;
+        }
+      };
+      const configureOne = (id) => configureModels([id]);
+      const configureAll = () => configureModels(draft.models);
+      /** 整块锁：全锁着就一起解开，否则一起锁上。只管输入键，返回格式那一个另有自己的锁。 */
+      const toggleParamsLock = (id, keys = INPUT_LOCK_KEYS) => updateModelEntry(id, (entry) => {
+        if (entry.locked?.input === true) {
+          entry.locked = { ...entry.locked };
+          delete entry.locked.input;
+          if (!Object.keys(entry.locked).length) delete entry.locked;
+          return;
+        }
+        const locks = lockedMapOf(entry, draft);
+        if (keys.every((key) => locks[key])) writeLocks(entry, keys, false, draft);
+        else entry.locked = { ...entry.locked, input: true };
+      });
+      const toggleLock = (id, key) => updateModelEntry(id, (entry) => {
+        const next = !lockedMapOf(entry, draft)[key];
+        writeLock(entry, key, next, draft);
+      });
+      /**
+       * 「常规」锁跟着表中的逻辑字段更新。模型和移到枚举方框的字段有自己的锁。
+       */
+      const toggleCommonLock = (id) => updateModelEntry(id, (entry) => {
+        const enums = new Set((entry.params || []).filter((row) => row?.type === 'enum').map((row) => row.role));
+        const keys = ['prompt', ...COMMON_BOX_ROLE_KEYS.filter((key) => !enums.has(key))];
+        writeLocks(entry, keys, !lockedMapOf(entry, draft).prompt, draft);
+      });
+      const setModelWorkflow = (id, workflow) => {
+        updateModelEntry(id, (entry) => {
+          if (workflow.trim()) {
+            entry.workflow = workflow;
+            return;
+          }
+          if (entry.mapping?.quality) delete entry.quality;
+          delete entry.workflow;
+          delete entry.mapping;
+          delete entry.params;
+          delete entry.expose;
+        });
+      };
+      const isManagedComfyRow = (row, mapping) => {
+        if (!row || !row.node || !row.input) return false;
+        const reserved = /^(prompt|positive_prompt|positivePrompt|negative_prompt|negativePrompt|width|height)$/i;
+        return reserved.test(row.name) || reserved.test(row.input)
+          || ['prompt', 'negative_prompt', 'width', 'height', 'quality', 'image'].some((role) => {
+            const target = mapping?.[role];
+            return target && target.node === row.node && target.input === row.input;
+          });
+      };
+
+      /** 一起保存自动映射、质量档位和可选工作流参数。 */
+      const applyAnalysis = (id, analysis) => updateModelEntry(id, (entry) => {
+        const previousMapping = entry.mapping;
+        if (analysis.mapping) {
+          const image = previousMapping?.image;
+          const keepImage = image && analysis.candidates?.image?.some((target) =>
+            target.node === image.node && target.input === image.input);
+          entry.mapping = keepImage ? { ...analysis.mapping, image } : analysis.mapping;
+          if (analysis.quality) entry.quality = analysis.quality;
+          else if (previousMapping?.quality) delete entry.quality;
+        }
+        const incoming = Array.isArray(analysis.params) ? analysis.params : [];
+        const saved = Array.isArray(entry.params) ? entry.params : [];
+        const merged = saved.filter((row) => !isManagedComfyRow(row, entry.mapping)
+          && !isManagedComfyRow(row, previousMapping));
+        for (const param of incoming) {
+          if (!param || !param.node || !param.input) continue;
+          if (isManagedComfyRow(param, entry.mapping)) continue;
+          if (merged.some((row) => row && row.node === param.node && row.input === param.input)) continue;
+          const row = { name: param.name, node: param.node, input: param.input, type: paramTypeOf(param.type, 'text') };
+          if (param.role === true) row.role = true;
+          merged.push(row);
+        }
+        if (merged.length) entry.params = merged;
+        else delete entry.params;
+      });
+
+      /** 一行是不是工作流行（有节点落点）：和宿主 config-store 用同一个判据。 */
+      const isWorkflowRow = (row) => Boolean(row) && (row.node !== undefined || row.input !== undefined);
+
+      /** 提示词与负面词永远不是参数行：它们走工具自己的参数（和宿主同一个清单）。 */
+
+      /**
+       * 某个参数键是不是「暴露给对话模型」：行的 expose 或老配置的开关表，任一为真即可
+       * （和宿主 workflowParamsOf 的口径一致；两者打架时以「暴露」为准）。
+       */
+      const exposedOf = (id, name) => {
+        const entry = draft.modelOptions[id];
+        const rows = Array.isArray(entry && entry.params) ? entry.params : [];
+        const row = rows.find((item) => item && item.name === name);
+        if (row && row.expose === true) return true;
+        const map = entry && entry.expose;
+        if (map && hasOwn(map, name)) return map[name] === true;
+        return row ? row.expose === true : false;
+      };
+
+      /**
+       * 改某个参数键的暴露开关。
+       *
+       * 新配置写在行上；老配置的开关表里同名的键同时清掉，否则「取消勾选」会被
+       * 那份老开关表重新打开（workflowParamsOf 取两者的或）。
+       */
+      const setExposed = (id, name, checked) => updateModelEntry(id, (entry) => {
+        const rows = Array.isArray(entry.params) ? entry.params.map((row) => ({ ...row })) : [];
+        const hit = rows.find((row) => row && row.name === name);
+        if (hit) hit.expose = !!checked;
+        if (rows.length) entry.params = rows;
+        if (entry.expose && hasOwn(entry.expose, name)) {
+          const map = { ...entry.expose };
+          delete map[name];
+          if (Object.keys(map).length) entry.expose = map;
+          else delete entry.expose;
+        }
+      });
+      /** 把工作流交给宿主解析，结果原样留着给面板渲染。 */
+      const analyzeModelWorkflow = async (id) => {
+        const workflow = modelWorkflowOf(id);
+        const request = 'comfy-workflow:' + id;
+        if (!workflow.trim() || connectionInFlight.current.has(request)) return;
+        connectionInFlight.current.add(request);
+        setWorkflowAnalysis((prev) => ({ ...prev, [id]: { loading: true } }));
+        try {
+          const { data } = await fetchTimedJson('/api/mo-image/comfy/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...connectionDraft(), workflow })
+          }, 60000);
+          const current = latestDraft.current;
+          const entry = current.modelOptions[id];
+          if (entry?.workflow !== workflow || lockedMapOf(entry, current).prompt
+            || entry.params?.some((row) => row.type === 'enum' && row.locked)) {
+            setWorkflowAnalysis((prev) => ({ ...prev, [id]: null }));
+            return;
+          }
+          if (!data.ok) throw new Error(data.error || t('form.modelMappingFailed'));
+          setWorkflowAnalysis((prev) => ({ ...prev, [id]: { loading: false, analysis: data } }));
+          // mapping 和 params 必须一次写进 draft：连着两次 setDraft 会互相覆盖。
+          if (data.mapping || (Array.isArray(data.params) && data.params.length)) {
+            applyAnalysis(id, data);
+          }
+        } catch (error) {
+          setWorkflowAnalysis((prev) => ({
+            ...prev,
+            [id]: { loading: false, error: String(error && error.message ? error.message : error) }
+          }));
+        } finally { connectionInFlight.current.delete(request); }
+      };
+      const workflowAnalysisResult = (id) => {
+        const state = workflowAnalysis[id];
+        if (!state || state.loading) return null;
+        if (state.error) {
+          return h('p', { className: MC.advancedHint, style: { gridColumn: '1 / -1', margin: 0 } },
+            t('form.modelMappingFailed') + '：' + state.error);
+        }
+        const analysis = state.analysis || {};
+        const warnings = Array.isArray(analysis.warnings) ? analysis.warnings.slice() : [];
+        if (analysis.ambiguousImage && !draft.modelOptions[id]?.mapping?.image) {
+          warnings.push(t('form.modelMappingAmbiguousImage'));
+        }
+        return h('div', { style: { gridColumn: '1 / -1', display: 'grid', gap: 8 } },
+          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
+            (analysis.format === 'ui' ? t('form.modelMappingFormatUi') : t('form.modelMappingFormatApi'))
+            + ' · ' + t('form.modelMappingSampler') + ' ' + (analysis.samplerId || '—')),
+          ...warnings.map((line, at) => h('p', { key: 'warn' + at, className: MC.advancedHint, style: { margin: 0, opacity: 0.8 } }, line)),
+          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.modelAutoInjectHint'))
+        );
+      };
+      // 没有自己的 ComfyUI 工作流时，先插一个能跑 SD/SDXL 的骨架，改起来比重写快。
+      const modelWorkflowTemplate = () => JSON.stringify({
+        '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: '{{model}}' } },
+        '2': { class_type: 'CLIPTextEncode', inputs: { clip: ['1', 1], text: '{{prompt}}' } },
+        '3': { class_type: 'CLIPTextEncode', inputs: { clip: ['1', 1], text: '{{negative_prompt}}' } },
+        '4': { class_type: 'EmptyLatentImage', inputs: { width: '{{width}}', height: '{{height}}', batch_size: 1 } },
+        '5': {
+          class_type: 'KSampler',
+          inputs: {
+            seed: '{{seed}}', steps: 20, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1,
+            model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0]
+          }
+        },
+        '6': { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+        '7': { class_type: 'SaveImage', inputs: { filename_prefix: 'dsh-mo-image', images: ['6', 0] } }
+      }, null, 2);
+      const moveModel = (from, to) => {
+        if (from === to || from < 0 || to < 0 || to >= draft.models.length) return;
+        const models = draft.models.slice();
+        const moved = models.splice(from, 1)[0];
+        models.splice(to, 0, moved);
+        setDraft({ ...draft, models: models });
+      };
+      /**
+       * 键名右侧的锁图标：上锁 = 该值不可被修改（输入框禁用、自动填跳过）。
+       * `options.stopPropagation` 给挂在 <summary> 里的锁用：点锁只解/上锁，不顺手开合折叠区。
+       */
+      const lockButton = (id, key, locked, labelText, options) => h(BoxLockButton, {
+        className: MC.iconButton,
+        locked: locked,
+        disabled: options?.disabled,
+        tip: locked ? t('form.lockOn') : t('form.lockOff'),
+        onClick: (event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          if (options && options.stopPropagation && event && typeof event.stopPropagation === 'function') {
+            event.stopPropagation();
+          }
+          // 「常规」参数表的锁复用了 prompt 这个键：整块上锁 = 四个逻辑字段的锁一起落。
+          if (key === 'prompt' && labelText) toggleCommonLock(id);
+          else toggleLock(id, key);
+        },
+        attributes: {
+          'data-lock-key': key,
+          'data-locked': locked ? 'true' : 'false',
+          'aria-pressed': locked ? 'true' : 'false',
+          'aria-label': t('form.paramLock') + ': ' + (labelText || t(PARAM_LABELS[key]))
+        }
+      });
+      /**
+       * 参数方框：一律横跨整行、占满面板宽度（面板本身是两列网格，不写 gridColumn 就只占半宽）。
+       * 多输入的参数把锁挂在标题行；单输入参数收在一起时（「常规」）每个键自己一行带锁，
+       * 标题行只留标题。
+       */
+      const paramBox = (id, key, locks, titleText, rows, options) => {
+        const lockInHead = !(options && options.lockInHead === false);
+        const lockLabel = options && options.lockLabel ? options.lockLabel : '';
+        // 方框标识与锁键通常同名；「常规」整张表复用 prompt 这个键（见 toggleCommonLock）。
+        const lockKey = options && options.lockKey ? options.lockKey : key;
+        // 标题行上的额外操作（enum / 模型方框把行级的暴露 / 删除 / 行锁摆在这里）。
+        const headExtra = options && Array.isArray(options.headExtra) ? options.headExtra : [];
+        // 框内校验没过（模型参数名留空）：整框描红，提示就在框里。
+        const invalid = !!(options && options.invalid);
+        return parameterBoxLayout({ name: key, title: titleText, invalid, actions: [
+          lockInHead ? lockButton(id, lockKey, !!locks[lockKey], lockLabel, { disabled: locks.input }) : null, ...headExtra
+        ] }, ...rows);
+      };
+      /**
+       * 「尺寸」方框：编码方式 + 参数名，锁在标题行。
+       * 参数名跟着编码方式变：宽+高 是两个键名（宽 / 高），比例+分辨率 是比例字段与分辨率
+       * （或档位）字段，其余是一个参数名，prompt 形态则没有键名可填。
+       */
+      const sizeOptionsPanel = (id, locks) => {
+        const locked = !!locks.size;
+        const entry = (draft.modelOptions[id] && draft.modelOptions[id].size) || {};
+        const spec = sizeSpecFor(draft.id, id);
+        const setSize = (patch) => updateModelEntry(id, (next) => {
+          const merged = { ...(next.size || {}), ...patch };
+          for (const key of Object.keys(merged)) if (!merged[key]) delete merged[key];
+          if (Object.keys(merged).length) next.size = merged;
+          else delete next.size;
+        });
+        const mode = String(entry.mode || '');
+        const effective = effectiveSizeMode(mode, spec);
+        const defaultControl = spec ? sizeControlOf(spec) : 'wh';
+        const defaultStyle = String((spec && spec.style) || 'string');
+        // 分隔符只在「一个字段写宽x高」时有意义；其余形态没有分隔符这回事。
+        const showSeparator = mode === 'wh-string'
+          || (!mode && defaultControl === 'wh' && defaultStyle !== 'width-height');
+        const second = (entry.second && typeof entry.second === 'object') ? entry.second : {};
+        const setSecond = (patch) => updateModelEntry(id, (next) => {
+          const size = { ...(next.size || {}) };
+          const merged = { ...(size.second || {}), ...patch };
+          for (const key of Object.keys(merged)) if (!merged[key]) delete merged[key];
+          if (merged.field) size.second = merged;
+          else delete size.second;
+          if (Object.keys(size).length) next.size = size;
+          else delete next.size;
+        });
+        const sepValue = String(entry.separator || '');
+        const sepCustomValue = sepValue && sepValue !== 'x' && sepValue !== '*' ? sepValue : '';
+        const sepChoice = sepCustomValue ? '__custom' : (sepValue || 'x');
+        const modes = [
+          { value: '', label: t('form.sizeModeDefault') },
+          { value: 'wh-string', label: t('form.sizeModeWhString') },
+          { value: 'wh-fields', label: t('form.sizeModeWhFields') },
+          { value: 'aspect', label: t('form.sizeModeAspect') },
+          { value: 'tier', label: t('form.sizeModeTier') },
+          { value: 'prompt', label: t('form.sizeModePrompt') }
+        ];
+        const rows = [];
+        rows.push(h(TipFieldRow, {
+          rowKey: 'size:mode',
+          label: t('form.sizeMode'),
+          labelStyle: PARAM_LABEL_STYLE,
+          tip: t('form.sizeParamsHint'),
+          control: 'select',
+          controlClassName: MC.input + ' ' + MC.selectInput,
+          controlStyle: PARAM_INPUT_STYLE,
+          attributes: { 'data-param-key': 'size', 'aria-label': t('form.sizeMode') },
+          disabled: locked,
+          value: mode,
+          onChange: (event) => setSize({ mode: String(event.target.value) }),
+          options: modes.map((option) => h('option', { key: option.value, value: option.value }, option.label))
+        }));
+        // 宽+高 的两个键名：field 是宽、second.field 是高（留空就用 width / height）。
+        // 说明（留空用默认 / 支持 a.b.c 嵌套路径）挂在输入框的即时气泡上，不用原生 title。
+        const nameFieldRow = (rowKey, labelText, value, placeholder, onChange) => h(TipFieldRow, {
+          rowKey: rowKey,
+          label: labelText,
+          labelStyle: PARAM_LABEL_STYLE,
+          tip: t('form.sizeFieldHint'),
+          controlClassName: MC.input,
+          controlStyle: PARAM_INPUT_STYLE,
+          attributes: { 'data-param-key': 'size', 'aria-label': labelText },
+          disabled: locked,
+          value: String(value || ''),
+          placeholder: placeholder,
+          onChange: onChange
+        });
+        if (effective === 'wh-fields') {
+          rows.push(nameFieldRow('size:width', t('form.sizeFieldWidth'), entry.field || 'width', 'width',
+            (event) => setSize({ field: event.target.value.trim() })));
+          rows.push(nameFieldRow('size:height', t('form.sizeFieldHeight'), second.field || 'height', 'height',
+            (event) => setSecond({ field: event.target.value.trim() })));
+        } else if (effective === 'aspect') {
+          rows.push(nameFieldRow('size:field', t('form.sizeFieldAspect'), entry.field,
+            String((spec && spec.field) || '') || 'aspect_ratio',
+            (event) => setSize({ field: event.target.value.trim() })));
+          rows.push(h(TipSecondRow, {
+            rowKey: 'size:second',
+            // 这个 label 在 `from: 'tier'` 时略偏：那时发的是档位名（1K / 2K），不是分辨率。
+            // 两种取值共用一个字段，label 只按「比例之外的那一格」命名，不为它再拆一个文案。
+            label: t('form.sizeFieldResolution'),
+            labelStyle: PARAM_LABEL_STYLE,
+            tip: t('form.sizeSecondHint'),
+            controlClassName: MC.input + ' ' + MC.selectInput,
+            controlStyle: PARAM_INPUT_STYLE,
+            attributes: { 'data-param-key': 'size', 'aria-label': t('form.sizeFieldResolution') },
+            disabled: locked,
+            value: String(second.field || ''),
+            placeholder: 'imageSize',
+            onChange: (event) => setSecond({ field: event.target.value.trim() }),
+            secondary: second.field ? h('select', {
+              className: MC.input + ' ' + MC.selectInput,
+              style: FIXED_CONTROL_STYLE,
+              'data-param-key': 'size',
+              'aria-label': t('form.sizeSecond'),
+              disabled: locked,
+              value: second.from === 'tier' ? 'tier' : 'aspect',
+              onChange: (event) => setSecond({ from: String(event.target.value) })
+            }, [
+              { value: 'aspect', label: t('seat.sizeAspect') },
+              { value: 'tier', label: t('seat.sizeTier') }
+            ].map((option) => h('option', { key: option.value, value: option.value }, option.label))) : null
+          }));
+        } else if (effective !== 'prompt') {
+          rows.push(nameFieldRow('size:field', t('form.sizeField'), entry.field,
+            String((spec && spec.field) || 'size'),
+            (event) => setSize({ field: event.target.value.trim() })));
+        }
+        if (showSeparator) {
+          rows.push(paramLine(t('form.sizeSeparator'),
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flex: '1 1 auto', minWidth: 0 } },
+              h('select', {
+                className: MC.input + ' ' + MC.selectInput,
+                style: FIXED_CONTROL_STYLE,
+                'data-param-key': 'size',
+                disabled: locked,
+                value: sepChoice,
+                onChange: (event) => {
+                  const next = String(event.target.value);
+                  // 选「自定义」先落一个占位符，输入框才有值可改。
+                  setSize({ separator: next === '__custom' ? (sepCustomValue || '|') : next });
+                }
+              }, [
+                { value: 'x', label: 'x' },
+                { value: '*', label: '*' },
+                { value: '__custom', label: t('form.sizeSeparatorCustom') }
+              ].map((option) => h('option', { key: option.value, value: option.value }, option.label))),
+              sepChoice === '__custom' ? h('input', {
+                className: MC.input + ' ' + MC.selectInput, type: 'text', maxLength: 4,
+                style: PARAM_INPUT_STYLE,
+                'data-param-key': 'size',
+                'aria-label': t('form.sizeSeparator'),
+                disabled: locked,
+                value: String(entry.separator || ''),
+                placeholder: '|',
+                onChange: (event) => setSize({ separator: event.target.value })
+              }) : null),
+            null, 'size:separator'));
+        }
+        return paramBox(id, 'size', locks, t('form.paramSize'), rows);
+      };
+      /**
+       * 「质量」方框：收不收 + 参数名 + 挡位表。和「尺寸」同级的一块（质量不再是「常规」里的一行）。
+       *
+       *   ① 勾「支持质量参数」= 这个模型收质量参数；不勾时下面的参数名与挡位表**整块不渲染**
+       *      （不勾的话填什么都不会发出去，摆着只会误导）。
+       *   ② 参数名 = 质量写到哪个字段，留空跟随规则；支持 a.b.c 嵌套。
+       *   ③ 挡位表：挡位名（显示给用户看的）/ 值（真正发出去的）/ 是否默认（单选）/ 删除，
+       *      行序就是下拉里的顺序，末尾「+ 添加挡位」。
+       *
+       * 参数名要**两处一起写**：quality.field 喂面板与识别路由，fields.quality 才是真正
+       * 决定 body 落点的字段模板（和 mergeRuleResult 里补模板是同一个理由）。勾选时若模板
+       * 还没有 quality，也顺手补一条——否则勾了照样发不出去。
+       */
+      const qualityOptionsPanel = (id, locks) => {
+        const locked = !!locks.quality;
+        const entry = draft.modelOptions[id] || {};
+        const configured = Boolean(entry.quality) && typeof entry.quality === 'object' && !Array.isArray(entry.quality);
+        const stored = qualityStateOf(configured ? entry.quality : {});
+        // 没配过的时候摆的是宿主下发的能力（规则 + 预设算出来的那一份）：
+        // 模型根本不收质量 → 复选框不勾；收 → 勾上，并把它现在的档位先列出来。
+        const capability = qualitySpecFor(draft.id, id);
+        const fallbackOptions = capability && Array.isArray(capability.options)
+          ? capability.options
+            .filter((item) => item && item.value && item.value !== 'off')
+            .map((item) => ({
+              label: String((item && item.label) || ''),
+              value: String((item && item.value) || ''),
+              default: Boolean(capability.default) && item.value === capability.default
+            }))
+          : [];
+        const state = {
+          supported: configured ? stored.supported : Boolean(capability),
+          field: stored.field,
+          options: stored.options.length ? stored.options : fallbackOptions
+        };
+        /**
+         * 写回质量覆盖：一律写成新形状（supported / field / options / default），
+         * 面板不编辑的键（值映射 map）原样留着。空值的行留着——用户正要在里面打字。
+         */
+        const writeQuality = (mutate) => updateModelEntry(id, (next) => {
+          const previous = next.quality && typeof next.quality === 'object' && !Array.isArray(next.quality)
+            ? next.quality
+            : {};
+          const nextState = qualityStateOf(previous);
+          mutate(nextState, next);
+          const options = nextState.options.map((item) => ({
+            label: String(item.label || '').trim(),
+            value: String(item.value || '').trim(),
+            default: !!item.default
+          }));
+          // 默认档最多一个：单选是唯一的表达，多个 true 只留第一个。
+          const chosen = options.find((item) => item.default);
+          for (const item of options) item.default = Boolean(chosen) && item === chosen;
+          const quality = { supported: nextState.supported };
+          if (nextState.field) quality.field = nextState.field;
+          if (options.length) quality.options = options;
+          if (chosen && chosen.value) quality.default = chosen.value;
+          if (previous.map && typeof previous.map === 'object' && !Array.isArray(previous.map)) {
+            quality.map = { ...previous.map };
+          }
+          next.quality = quality;
+        });
+        /**
+         * 改挡位表：没配过的时候先把宿主下发的那份抄进来，第一次编辑就落在它上面
+         * （否则改的是一条「还没存在于配置里」的行，改动会凭空消失）。
+         */
+        const seedOptions = (nextState) => {
+          if (!nextState.options.length) nextState.options = fallbackOptions.map((item) => ({ ...item }));
+          return nextState.options;
+        };
+        /** 勾选 / 取消勾选；勾上时给字段模板补上 quality 这条闸门。 */
+        const setSupported = (on) => writeQuality((nextState, next) => {
+          nextState.supported = !!on;
+          if (!on) return;
+          const fields = { ...(next.fields || {}) };
+          const hasQuality = fields.quality !== undefined && fields.quality !== null && fields.quality !== false;
+          if (!hasQuality) fields.quality = { path: nextState.field || 'quality' };
+          next.fields = fields;
+        });
+        /** 参数名：quality.field 与字段模板一起改，留空就删掉模板覆盖（回落到规则/预设）。 */
+        const setFieldName = (text) => writeQuality((nextState, next) => {
+          nextState.field = text || '';
+          const fields = { ...(next.fields || {}) };
+          if (!text) delete fields.quality;
+          else {
+            // 保留模板原来的形状（multipart / numbered 不会被手填改成扁平路径）。
+            const template = fields.quality;
+            const kind = fieldKindOf(template);
+            const as = template && typeof template === 'object' && typeof template.as === 'string' ? template.as : '';
+            fields.quality = fieldTemplateOf(kind, text, as);
+          }
+          if (Object.keys(fields).length) next.fields = fields;
+          else delete next.fields;
+        });
+        const setOption = (index, patch) => writeQuality((nextState) => {
+          nextState.options = seedOptions(nextState)
+            .map((item, at) => (at === index ? { ...item, ...patch } : item));
+        });
+        const removeOption = (index) => writeQuality((nextState) => {
+          nextState.options = seedOptions(nextState).filter((_item, at) => at !== index);
+        });
+        const addOption = () => writeQuality((nextState) => {
+          const options = seedOptions(nextState);
+          nextState.options = options.concat({ label: '', value: '', default: options.length === 0 });
+        });
+        const setDefaultOption = (index) => writeQuality((nextState) => {
+          nextState.options = seedOptions(nextState).map((item, at) => ({ ...item, default: at === index }));
+        });
+
+        const rows = [];
+        // ① 收不收：这是整块的总闸，永远在。
+        rows.push(paramLine(t('form.qualitySupported'), h('input', {
+          type: 'checkbox',
+          style: CHOICE_INPUT_STYLE,
+          'data-param-key': 'quality',
+          'aria-label': t('form.qualitySupported'),
+          disabled: locked,
+          checked: state.supported,
+          onChange: (event) => setSupported(!!event.target.checked)
+        }), null, 'quality:supported'));
+        if (state.supported) {
+          // ② 参数名：留空跟随规则；嵌套路径由 config-store 与字段模板各自认。
+          rows.push(h(TipFieldRow, {
+            rowKey: 'quality:field',
+            label: t('form.qualityField'),
+            labelStyle: PARAM_LABEL_STYLE,
+            tip: t('form.sizeFieldHint'),
+            controlClassName: MC.input,
+            controlStyle: PARAM_INPUT_STYLE,
+            attributes: { 'data-param-key': 'quality.field', 'aria-label': t('form.qualityField') },
+            disabled: locked,
+            value: state.field,
+            placeholder: 'quality',
+            onChange: (event) => setFieldName(event.target.value.trim())
+          }));
+
+          // ③ 挡位表：和「常规」参数表同一套 grid（挡位名 / 值 / 是否默认 / 操作），行尾删除。
+          // 表头与表体是「挡位表」的行，不是「参数行」（后者是 label + 一个控件的那种），
+          // 所以用 data-param-grid 而不是 data-param-row，别去污染参数行的全局约定。
+          rows.push(h('div', {
+            'data-param-table': 'quality',
+            role: 'region', 'aria-label': t('form.qualityOptionLabel'), tabIndex: 0,
+            style: SUBTABLE_FRAME
+          },
+            h('div', { 'data-param-grid': 'quality:head', style: SUBTABLE_HEAD },
+              commonHeadCell(t('form.qualityOptionLabel'), 'label'),
+              commonHeadCell(t('form.qualityOptionValue'), 'value'),
+              commonHeadCell(t('form.qualityOptionDefault'), 'default'),
+              commonHeadCell(t('form.paramActions'), 'actions')
+            ),
+            state.options.map((option, index) => h('div', {
+              key: 'option-' + index,
+              'data-param-grid': 'quality:option',
+              'data-param-index': String(index),
+              style: subtableRow(index === 0)
+            },
+              h(ParamCellInput, {
+                value: option.label,
+                disabled: locked,
+                onChange: (event) => setOption(index, { label: event.target.value }),
+                className: MC.input,
+                style: COMMON_PARAM_CONTROL,
+                attributes: {
+                  'data-param-key': 'quality.option.label',
+                  'aria-label': t('form.qualityOptionLabel') + ' ' + (index + 1),
+                  placeholder: t('form.qualityOptionLabel')
+                }
+              }),
+              h(ParamCellInput, {
+                value: option.value,
+                disabled: locked,
+                onChange: (event) => setOption(index, { value: event.target.value.trim() }),
+                className: MC.input,
+                style: COMMON_PARAM_CONTROL,
+                attributes: {
+                  'data-param-key': 'quality.option.value',
+                  'aria-label': t('form.qualityOptionValue') + ' ' + (index + 1),
+                  placeholder: 'low'
+                }
+              }),
+              h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: 0 } },
+                h('input', {
+                  type: 'radio',
+                  style: CHOICE_INPUT_STYLE,
+                  name: 'quality-default-' + id,
+                  'data-param-key': 'quality.option.default',
+                  'aria-label': t('form.qualityOptionDefault') + ' ' + (index + 1),
+                  disabled: locked,
+                  checked: option.default,
+                  onChange: () => setDefaultOption(index)
+                })),
+              parameterMappingActions(
+                h(RowDeleteButton, {
+                  style: COMMON_PARAM_ACTION,
+                  disabled: locked,
+                  tip: t('form.qualityRemoveOption'),
+                  onClick: () => removeOption(index),
+                  attributes: {
+                    'data-param-key': 'quality.option.remove',
+                    'aria-label': t('form.qualityRemoveOption') + ' ' + (index + 1)
+                  }
+                }))
+            ))
+          ));
+          rows.push(h('div', { style: ADD_ROW_STYLE },
+            h('button', {
+              type: 'button', className: MC.linkButton,
+              'data-param-key': 'quality.option.add',
+              disabled: locked,
+              onClick: addOption
+            }, IconPlus ? h(IconPlus, { size: 14 }) : null, t('form.qualityAddOption'))
+          ));
+        }
+        return paramBox(id, 'quality', locks, t(PARAM_LABELS.quality), rows);
+      };
+      /**
+       * 「常规」方框：一张离散参数表，一行一个参数（prompt / negative / n + 用户行）。
+       *
+       * 数据落在 modelOptions[id].params（形状见 config-store 的 sanitizeParamTable）：
+       *   { role?, name, type, default, description, expose, options?, locked? }
+       *
+       * 呈现是一张五列表格（参数名 / 类型 / 默认值 / 描述 / 操作）：工作流的落点只留在
+       * 数据里（node / input 不渲染），所有操作（暴露 / 行级锁 / 删除）在行尾。
+       * 表里只装 text / number / boolean 的行——enum 行搬进各自的方框（见 enumBox），
+       * 一张表混两种形状时 enum 的选项表没地方摆。locked 只挡一键配置与自动检测，
+       * 手动编辑照旧。
+       *
+       * 内置四行与 fields 里的逻辑字段是同一件事：行名就是字段模板的 path，改名同步
+       * fields[role]（保留 multipart / numbered 形状），删行就是去掉那条模板覆盖（回落到
+       * 规则/预设）。用户新增的行没有 role，只存在参数表里。
+       * 老配置没有 params 时按 fields 派生，没有字段模板的行不显示；提示词是固定第一行。
+       * 模型行（role:model）也在数据里，但渲染在自己那个方框（见 modelBox）：固定、不可删、
+       * 没有暴露开关——是否暴露由选择器是不是「自动」在运行时推导，行上不写 expose。
+       */
+      const COMMON_PARAM_ROLES = ['prompt', 'negative', 'model', 'n'];
+      const COMMON_PARAM_TYPES = ['text', 'number', 'boolean', 'enum', 'json'];
+      const PARAM_TYPE_ALIASES = {
+        int: 'number', integer: 'number', float: 'number', double: 'number',
+        string: 'text', str: 'text', bool: 'boolean'
+      };
+      const COMMON_PARAM_NAMES = { prompt: 'prompt', negative: 'negative_prompt', model: 'model', n: 'n' };
+      /** 内置行的默认值 / 描述（描述是给对话模型看的，用户可改）。 */
+      const commonParamSpec = (role) => {
+        switch (role) {
+          case 'negative': return { type: 'text', default: '', description: t('form.paramDescNegative') };
+          case 'model': return { type: 'text', default: '', description: t('form.paramDescModel') };
+          case 'n': return { type: 'number', default: '1', description: t('form.paramDescN') };
+          default: return { type: 'text', default: '', description: t('form.paramDescPrompt') };
+        }
+      };
+      const paramTypeOf = (value, fallback) => {
+        const raw = String(value || '').trim().toLowerCase();
+        // 老配置的工作流参数写的是 INT / FLOAT / STRING，读进来折成表里的四个值。
+        const type = PARAM_TYPE_ALIASES[raw] || raw;
+        return COMMON_PARAM_TYPES.includes(type) ? type : fallback;
+      };
+      /** A1111 那六行的说明：字段名 → i18n key（描述是给人看的，落在表里可改）。 */
+      const A1111_PARAM_DESCRIPTIONS = {
+        steps: 'param.steps.desc',
+        cfg_scale: 'param.cfg.desc',
+        sampler_name: 'param.sampler_name.desc',
+        scheduler: 'param.scheduler.desc',
+        seed: 'param.seed.desc',
+        denoising_strength: 'param.denoise.desc'
+      };
+      /**
+       * 协议预置行：宿主下发的参数清单（paramDefaults）加一行行描述。
+       * A1111 的采样参数就是这样第一次出现在空表里的；老配置的开关表状态一并带过来，
+       * 免得「以前勾着 steps」在表里看着像没勾。
+       */
+      const paramSeedRows = (id, kind) => {
+        const list = imageCatalog.paramDefaults && Array.isArray(imageCatalog.paramDefaults[kind])
+          ? imageCatalog.paramDefaults[kind]
+          : [];
+        return list.map((param) => {
+          const name = String((param && param.name) || '').trim();
+          const descKey = A1111_PARAM_DESCRIPTIONS[name];
+          return {
+            role: '',
+            workflow: false,
+            name: name,
+            type: paramTypeOf(param && param.type, 'text'),
+            default: String(param && param.default !== undefined && param.default !== null ? param.default : ''),
+            description: descKey ? t(descKey) : '',
+            expose: exposedOf(id, name),
+            options: []
+          };
+        }).filter((row) => row.name);
+      };
+      /** 选项数组：空字符串也留着——用户刚点「添加选项」还没打字，那一行不能凭空消失。 */
+      const paramOptionsOf = (value) => (Array.isArray(value)
+        ? value.map((item) => String(item === undefined || item === null ? '' : item))
+        : []);
+      /**
+       * 子表（质量挡位 / enum 选项）与「常规」参数表同一套 grid：
+       * 同一个 grid 容器（列宽固定 + 列间距固定）、同样的表头居中、
+       * 同样的行高与单元格截断，末尾一列留给删除。
+       */
+      /**
+       * 「常规」参数表 + 「模型」方框：一张表两种绑定，外加一个特殊行。
+       *
+       *   工作流行   有 `node` / `input`：指向 ComfyUI 工作流里哪个节点的哪个输入。
+       *              解析工作流 / 解析参数的产物，行里带着默认值与推断出的类型。
+       *   HTTP 行    `name` 是请求体路径：云端网关与 A1111 的 sdapi 字段名。
+       *   内置四行  带 role（prompt / negative / model / n），行名与字段模板双向同步。
+       *              其中模型行搬出了这张表，单独一个「模型」方框（见 modelBox）：
+       *              每个请求都要带模型名，它不该和可增删的普通行摆在一起。
+       *
+       * 判据只有形状（有没有节点落点），和宿主 config-store 的 sanitizeParams 一致。
+       * workflow 协议（ComfyUI / A1111）没有字段模板，不给内置四行——它们的参数
+       * 全是「请求体字段」或「工作流落点」，多出来的 role 行只会写进去占位。
+       *
+       * @param {{roles?:boolean, workflow?:boolean, seed?:string, allowAdd?:boolean}} [options]
+       */
+      const paramFieldsPanel = (id, locks, options) => {
+        const settings = options || {};
+        const hasRoles = settings.roles !== false;
+        const entry = draft.modelOptions[id] || {};
+        const fieldEntry = entry.fields && typeof entry.fields === 'object' ? entry.fields : {};
+        const stored = Array.isArray(entry.params)
+          ? entry.params.filter((row) => row && typeof row === 'object' && !Array.isArray(row)
+            && (!settings.workflow || !isManagedComfyRow(row, entry.mapping)))
+          : [];
+        const savedByRole = new Map();
+        for (const row of stored) {
+          const role = COMMON_PARAM_ROLES.includes(String(row.role || '')) ? String(row.role) : '';
+          if (role && !savedByRole.has(role)) savedByRole.set(role, row);
+        }
+        // 行数据：内置四行以字段模板为准（params 是兼容老配置的种子），其余行全看 params。
+        const rows = [];
+        if (hasRoles) {
+          for (const role of COMMON_PARAM_ROLES) {
+            const spec = commonParamSpec(role);
+            const saved = savedByRole.get(role) || null;
+            const savedName = saved && typeof saved.name === 'string' ? saved.name : null;
+            const fieldName = fieldPathOf(fieldEntry[role]);
+            // 提示词与模型是固定行，永远在（模型默认参数名 model）；用户清空的名字保持空，
+            // 留给模型框标红提示，别自己弹回默认值。
+            const fallback = role === 'prompt'
+              ? COMMON_PARAM_NAMES.prompt
+              : (role === 'model' ? COMMON_PARAM_NAMES.model : '');
+            const name = fieldName
+              || (savedName !== null ? savedName.trim() : fallback);
+            // 没有字段模板、也没存过这一行 → 不显示；固定行例外。
+            if (!name && role !== 'prompt' && role !== 'model') continue;
+            const built = {
+              role,
+              name,
+              type: role === 'prompt' ? 'text' : paramTypeOf(saved && saved.type, spec.type),
+              default: role === 'prompt' ? '' : (saved && typeof saved.default === 'string' ? saved.default : spec.default),
+              description: saved && typeof saved.description === 'string' ? saved.description : spec.description,
+              options: paramOptionsOf(saved && saved.options),
+              locked: Boolean(saved && saved.locked === true)
+            };
+            // 模型行没有「暴露」这回事：它由选择器（是不是自动）在运行时推导，
+            // 框里没有控件、行上不写 expose，老配置里存过的值也不读。
+            if (role !== 'model') {
+              built.expose = role === 'prompt' ? true : Boolean(saved && saved.expose === true);
+            }
+            rows.push(built);
+          }
+        }
+        for (const row of stored) {
+          if (COMMON_PARAM_ROLES.includes(String(row.role || ''))) continue;
+          rows.push({
+            role: '',
+            // 工作流行的 role: true 是解析器留下的标记（宽高/种子/模型这类角色参数），
+            // 面板不显示它，但写回去时要带着，免得一次保存把它抹掉。
+            keepRole: row.role === true,
+            workflow: isWorkflowRow(row),
+            node: typeof row.node === 'string' ? row.node : '',
+            input: typeof row.input === 'string' ? row.input : '',
+            name: typeof row.name === 'string' ? row.name : '',
+            type: paramTypeOf(row.type, 'text'),
+            default: typeof row.default === 'string' ? row.default : '',
+            description: typeof row.description === 'string' ? row.description : '',
+            expose: exposedOf(id, String(row.name || '')) || row.expose === true,
+            options: paramOptionsOf(row.options),
+            locked: row.locked === true
+          });
+        }
+        // 协议预置行：A1111 第一次展开时把默认采样参数摆出来（存不存由用户保存时决定）。
+        if (!rows.length && settings.seed) rows.push(...paramSeedRows(id, settings.seed));
+        const locked = !!locks.prompt;
+        /** 行 → params：空名字的行也留着（用户正在输入，保存时由 config-store 丢掉）。 */
+        const applyRows = (next, nextRows) => {
+          const out = [];
+          for (const row of nextRows) {
+            const row2 = {
+              name: String(row.name || '').trim(),
+              type: COMMON_PARAM_TYPES.includes(row.type) ? row.type : 'text',
+              default: String(row.default === undefined || row.default === null ? '' : row.default),
+              description: String(row.description || '')
+            };
+            // 提示词固定暴露；模型行不写 expose——它在运行时按「选择器是不是自动」推导，
+            // 写了也没人读，只会变成假数据。
+            if (row.role !== 'model') row2.expose = row.role === 'prompt' ? true : !!row.expose;
+            if (row.workflow) {
+              // 工作流行必须带着落点落盘；落点丢了这个参数就写不进工作流。
+              row2.node = String(row.node || '').trim();
+              row2.input = String(row.input || '').trim();
+              if (!row2.name) row2.name = row2.input;
+              if (row.keepRole === true) row2.role = true;
+            } else if (row.role) {
+              row2.role = row.role;
+              // 提示词行固定：类型 text、默认值空、暴露。
+              if (row.role === 'prompt') { row2.type = 'text'; row2.default = ''; }
+            }
+            // 行级锁只存 true（不写 = 未锁），和 config-store 的 sanitize 一致。
+            if (row.locked === true) row2.locked = true;
+            if (Array.isArray(row.options) && row.options.length) row2.options = row.options.slice();
+            out.push(row2);
+          }
+          if (out.length) next.params = out;
+          else delete next.params;
+        };
+        /** 写整张表；内置行改名 / 删行时顺带改字段模板（清空 = 删掉覆盖）。 */
+        const commitRows = (nextRows, fieldEdit) => updateModelEntry(id, (next) => {
+          applyRows(next, nextRows);
+          if (!fieldEdit || !fieldEdit.role) return;
+          const fields = { ...(next.fields || {}) };
+          const name = String(fieldEdit.name || '').trim();
+          if (!name) delete fields[fieldEdit.role];
+          else {
+            const previous = fields[fieldEdit.role];
+            const kind = fieldKindOf(previous);
+            const asValue = previous && typeof previous === 'object' && typeof previous.as === 'string'
+              ? previous.as
+              : pendingFieldAsOf(next, fieldEdit.role);
+            fields[fieldEdit.role] = fieldTemplateOf(kind, name, asValue);
+          }
+          if (Object.keys(fields).length) next.fields = fields;
+          else delete next.fields;
+        });
+        const patchRow = (index, patch, fieldEdit) => {
+          const nextRows = rows.map((row, at) => (at === index ? { ...row, ...patch } : { ...row }));
+          commitRows(nextRows, fieldEdit);
+        };
+        const setExpose = (index, checked) => {
+          patchRow(index, { expose: checked });
+          // 老配置的 expose 开关表里同名的键一起清掉，否则取消勾选会被它重新打开。
+          setExposed(id, rows[index].name, checked);
+        };
+        const onChange = (index, field) => (event) => {
+          const value = String((event && event.target && event.target.value) || '');
+          // 内置行改名要同步字段模板；清空名字 = 去掉覆盖。
+          const fieldEdit = field === 'name' && rows[index].role
+            ? { role: rows[index].role, name: value }
+            : null;
+          patchRow(index, { [field]: value }, fieldEdit);
+        };
+        const onType = (index) => (event) => patchRow(index, {
+          type: String((event && event.target && event.target.value) || 'text')
+        });
+        /** enum 选项：一格改一位；选项名就是发出去的值（options 仍是字符串数组）。 */
+        const setOptionText = (index, at) => (event) => {
+          const options = rows[index].options.slice();
+          options[at] = String((event && event.target && event.target.value) || '');
+          patchRow(index, { options });
+        };
+        const addOption = (index) => () => patchRow(index, { options: rows[index].options.concat('') });
+        const removeOptionAt = (index, at) => () => {
+          const options = rows[index].options.filter((_value, position) => position !== at);
+          const patch = { options };
+          // 默认值不能指向已经不存在的选项：删掉默认那条就清空，退回「没有默认」。
+          if (rows[index].default && !options.includes(rows[index].default)) patch.default = '';
+          patchRow(index, patch);
+        };
+        const setDefaultOptionAt = (index, at) => () => patchRow(index, { default: rows[index].options[at] || '' });
+        /** 行级锁：只挡一键配置/自动检测，手动编辑照旧。 */
+        const rowLocked = (row) => Boolean(row.locked || (row.role && row.role !== 'prompt' && locks[row.role]));
+        const toggleRowLock = (index) => () => {
+          const row = rows[index];
+          updateModelEntry(id, (next) => {
+            applyRows(next, rows.map((item, at) => at === index ? { ...item, locked: !rowLocked(row) } : item));
+            if (row.role && row.role !== 'prompt' && locks[row.role]) writeLock(next, row.role, false, draft);
+          });
+        };
+        const removeRow = (index) => () => {
+          const row = rows[index];
+          // 提示词与模型是固定行：没有删除按钮，这里再兜一道（调用方不该拿到它们的行号）。
+          if (!row || row.role === 'prompt' || row.role === 'model') return;
+          commitRows(rows.filter((_item, at) => at !== index),
+            row.role ? { role: row.role, name: '' } : null);
+        };
+        const requestRemove = (index) => () => confirmParamRemove(id + '::' + index, removeRow(index));
+        const addRow = () => commitRows(rows.concat({
+          role: '', workflow: false, name: '', type: 'text', default: '', description: '',
+          expose: false, options: [], locked: false
+        }));
+
+        const tableRows = [];
+        const enumRows = [];
+        let modelRow = null;
+        for (const [index, row] of rows.entries()) {
+          const key = row.role || 'params:row:' + index;
+          const fixed = row.role === 'prompt';
+          const confirming = pendingParamRemove === id + '::' + index;
+          // 模型行不在这张表里：它有自己的方框（参数名 / 暴露 / 行级锁，不可删）。
+          if (row.role === 'model') {
+            modelRow = { index, row };
+            continue;
+          }
+          // enum 行不在这张表里：每个 enum 参数一个方框（见下面的 enumRows）。
+          if (row.type === 'enum') {
+            enumRows.push({ index, row });
+            continue;
+          }
+
+          // ① 参数名：一格一个输入框（工作流的落点只留在数据里，不再渲染第二行小字）。
+          const nameCell = {
+            value: row.name,
+            disabled: locked,
+            onChange: onChange(index, 'name'),
+            attributes: {
+              'data-param-key': key,
+              'data-param-field': 'name',
+              'aria-label': t('form.paramName') + ' ' + (index + 1),
+              'aria-description': row.workflow ? t('form.paramNameHintWorkflow') : t('form.paramNameHint'),
+              placeholder: row.role ? COMMON_PARAM_NAMES[row.role] : (row.workflow ? row.input : 'seed')
+            }
+          };
+
+          // ② 类型。
+          const typeCell = {
+            value: row.type,
+            disabled: locked || fixed,
+            onChange: onType(index),
+            attributes: {
+              'data-param-key': key + '.type',
+              'data-param-field': 'type',
+              'aria-label': t('form.paramType') + ' ' + (index + 1)
+            },
+            types: COMMON_PARAM_TYPES.filter((type) => type !== 'json' || (!row.workflow && !row.role))
+          };
+
+          // ③ 默认值。
+          const defaultCell = {
+            value: row.default,
+            disabled: locked || fixed,
+            onChange: onChange(index, 'default'),
+            attributes: {
+              'data-param-key': key + '.default',
+              'data-param-field': 'default',
+              'aria-label': t('form.paramDefault') + ' ' + (index + 1),
+              placeholder: '—'
+            }
+          };
+
+          // ④ 描述：给对话模型看的说明（enum 的选项不在这里，见 enum 方框）。
+          const descriptionCell = {
+            value: row.description,
+            disabled: locked,
+            onChange: onChange(index, 'description'),
+            attributes: {
+              'data-param-key': key + '.description',
+              'data-param-field': 'description',
+              'aria-label': t('form.paramDescription') + ' ' + (index + 1),
+              'aria-description': t('form.paramDescriptionHint')
+            }
+          };
+
+          tableRows.push(parameterTableRow(index, {
+            'data-param-role': row.role || undefined,
+            'data-param-bind': row.workflow ? 'workflow' : 'http'
+          }, {
+            name: nameCell, type: typeCell, value: defaultCell, description: descriptionCell,
+            actions: parameterRowActions(t, {
+              index, key, disabled: locked, exposed: Boolean(row.expose), exposureDisabled: fixed,
+               onExpose: () => setExpose(index, !row.expose), locked: locked || rowLocked(row), onLock: toggleRowLock(index),
+              confirming, onRemove: fixed ? undefined : requestRemove(index)
+            })
+          }));
+        }
+        /**
+         * enum 参数一个方框（和「质量」方框同构）：标题是参数名，框内是参数名 / 描述两条线，
+         * 加一张「选项名 / 值 / 是否默认」的选项表（和参数表同一套 grid），末尾「+ 添加选项」。
+         *
+         * 数据仍是 params 里的一行（`type:'enum'` + `options` 字符串数组）：选项名就是发出去
+         * 的值，所以「值」列显示的是同一份字符串（只读，截断规则与参数表一致）；「是否默认」
+         * 直接落在行上的 `default`（默认值命中哪一项就勾哪一项）。
+         *
+         * 行级的暴露 / 行锁 / 删除跟着搬进标题行：enum 行已经不在这张表里了，留在这里
+         * 才不会丢掉「能不能给对话模型用」和「这一行删不删得掉」。
+         */
+        const toggleBoxRowLock = (index, locked) => updateModelEntry(id, (next) => {
+          const role = rows[index].role;
+          applyRows(next, rows.map((item, at) => at === index ? { ...item, locked: !locked } : item));
+          if (role) writeLock(next, role, !locked, draft);
+        });
+        const enumBox = (index, row) => {
+          const locked = Boolean(locks.input || row.locked || (row.role && locks[row.role]));
+          const key = row.role || 'params:row:' + index;
+          const boxKey = 'enum:' + index;
+          const title = String(row.name || '').trim()
+            || (row.role && PARAM_LABELS[row.role] ? t(PARAM_LABELS[row.role]) : '')
+            || t('form.paramOptions');
+          const confirming = pendingParamRemove === id + '::' + index;
+          const defaultAt = row.options.indexOf(row.default);
+          const headExtra = [
+            h(ParamActionButton, {
+              key: 'expose',
+              className: MC.iconButton,
+              style: Object.assign({}, COMMON_PARAM_ACTION, { opacity: row.expose ? 1 : 0.35 }),
+              disabled: locked,
+              tip: t('form.paramExposeHint'),
+              onClick: () => setExpose(index, !row.expose),
+              attributes: {
+                'data-param-key': boxKey + '.expose',
+                'data-param-field': 'expose',
+                'aria-pressed': row.expose ? 'true' : 'false',
+                'aria-label': t('form.paramExpose') + ': ' + title
+              }
+            }, h(ParamActionGlyph, { name: row.expose ? 'eye' : 'eye-off' })),
+            h(RowDeleteButton, {
+              key: 'remove',
+              style: COMMON_PARAM_ACTION,
+              disabled: locked,
+              confirming: confirming,
+              tip: confirming ? t('form.paramConfirmRemove') : t('form.paramRemove'),
+              onClick: requestRemove(index),
+              attributes: {
+                'data-param-key': boxKey + '.remove',
+                'data-param-field': 'remove',
+                'aria-label': (confirming ? t('form.paramConfirmRemove') : t('form.paramRemove')) + ': ' + title
+              }
+            }),
+            h(BoxLockButton, {
+              key: 'lock',
+              className: MC.iconButton,
+              locked,
+              disabled: locks.input,
+              tip: locked ? t('form.lockOn') : t('form.lockOff'),
+              onClick: (event) => {
+                if (event && typeof event.preventDefault === 'function') event.preventDefault();
+                toggleBoxRowLock(index, locked);
+              },
+              attributes: {
+                'data-lock-key': boxKey,
+                'data-locked': String(locked),
+                'aria-pressed': String(locked),
+                'aria-label': t('form.paramLock') + ': ' + title
+              }
+            })
+          ];
+          const nameLine = paramLine(t('form.paramName'), h('input', {
+            className: MC.input, type: 'text', spellCheck: false,
+            style: PARAM_INPUT_STYLE,
+            'data-param-key': key,
+            'data-param-field': 'name',
+            'aria-label': t('form.paramName') + ': ' + title,
+            'aria-description': row.workflow ? t('form.paramNameHintWorkflow') : t('form.paramNameHint'),
+            disabled: locked,
+            value: row.name,
+            placeholder: row.role ? COMMON_PARAM_NAMES[row.role] : (row.workflow ? row.input : 'seed'),
+            onChange: onChange(index, 'name')
+          }), null, boxKey + ':name');
+          const descriptionLine = paramLine(t('form.paramDescription'), h('input', {
+            className: MC.input, type: 'text', spellCheck: false,
+            style: PARAM_INPUT_STYLE,
+            'data-param-key': key + '.description',
+            'data-param-field': 'description',
+            'aria-label': t('form.paramDescription') + ': ' + title,
+            'aria-description': t('form.paramDescriptionHint'),
+            disabled: locked,
+            value: row.description,
+            onChange: onChange(index, 'description')
+          }), null, boxKey + ':description');
+          const optionRows = row.options.map((option, at) => h('div', {
+            key: 'option-' + at,
+            'data-param-grid': boxKey + ':option',
+            'data-param-index': String(at),
+            style: subtableRow(at === 0)
+          },
+            h(ParamCellInput, {
+              value: option,
+              disabled: locked,
+              onChange: setOptionText(index, at),
+              className: MC.input,
+              style: COMMON_PARAM_CONTROL,
+              attributes: {
+                'data-param-key': boxKey + '.option.label',
+                'aria-label': t('form.paramOptionLabel') + ' ' + (at + 1),
+                placeholder: t('form.paramOptionLabel')
+              }
+            }),
+            h(ParamLabel, {
+              style: SUBTABLE_VALUE,
+              text: option,
+              extra: {
+                'data-param-key': boxKey + '.option.value',
+                'data-param-cell': 'value',
+                'aria-label': t('form.paramOptionValue') + ' ' + (at + 1)
+              }
+            }),
+            parameterMappingDefault({
+              name: 'enum-default-' + id + '-' + index,
+              'data-param-key': boxKey + '.option.default',
+              'aria-label': t('form.paramOptionDefault') + ' ' + (at + 1),
+              disabled: locked, checked: defaultAt === at, onChange: setDefaultOptionAt(index, at)
+            }),
+            parameterMappingActions(
+              h(RowDeleteButton, {
+                style: COMMON_PARAM_ACTION,
+                disabled: locked,
+                tip: t('form.paramRemoveOption'),
+                onClick: removeOptionAt(index, at),
+                attributes: {
+                  'data-param-key': boxKey + '.option.remove',
+                  'aria-label': t('form.paramRemoveOption') + ' ' + (at + 1)
+                }
+              }))
+          ));
+          return paramBox(id, boxKey, locks, title, [
+            nameLine,
+            descriptionLine,
+            parameterMappingTable(t, boxKey, title, optionRows),
+            addMappingButton(t, boxKey, locked, addOption(index))
+          ], { lockInHead: false, headExtra });
+        };
+        /** 参数名为空时输入框用的红边框（只标红，不拦保存）。 */
+        const INVALID_INPUT_STYLE = {
+          borderColor: 'var(--dsw-alias-state-error-primary, #dc4646)',
+          boxShadow: '0 0 0 1px var(--dsw-alias-state-error-primary, #dc4646)'
+        };
+        /** 框内提示文字：和「输入设置」里那些说明同一档字号，颜色换成错误色。 */
+        const INVALID_HINT_STYLE = {
+          gridColumn: '1 / -1', margin: 0, fontSize: 12, lineHeight: '16px',
+          color: 'var(--dsw-alias-state-error-primary, #dc4646)'
+        };
+        /**
+         * 「模型」方框：「常规」表里唯一的特殊行，搬出来单独一个框（和 enum 方框同构）。
+         *
+         * 框里只有两样东西：参数名输入、行级锁（🔒）；**没有删除按钮**——每个请求都要带
+         * 模型名，删掉这一行只会让请求悄悄少一个字段。**也没有暴露开关**：模型是特殊值，
+         * 是否暴露只由「选择器是不是停在自动」推导（宿主 config-store 的 modelRowExposed），
+         * 用户不需要也不应该手动设，行上也不落 expose。
+         *
+         * 参数名是这一行唯一的必填项（默认值可以是空——「自动」时模型名由对话模型填）：
+         * 留空只把该行标红并在框里给一句提示，保存照常放行。
+         */
+        const modelBox = (index, row) => {
+          const boxKey = 'model';
+          const title = t('form.paramModel');
+          const blank = !String(row.name || '').trim();
+          const locked = Boolean(locks.input || locks.model || row.locked);
+          const lockButton = h(BoxLockButton, {
+            key: 'lock',
+            className: MC.iconButton,
+            locked,
+            disabled: locks.input,
+            tip: locked ? t('form.lockOn') : t('form.lockOff'),
+            onClick: (event) => {
+              if (event && typeof event.preventDefault === 'function') event.preventDefault();
+              toggleBoxRowLock(index, locked);
+            },
+            attributes: {
+              'data-lock-key': boxKey,
+              'data-param-key': 'model.lock',
+              'data-param-field': 'lock',
+              'data-locked': String(locked),
+              'aria-pressed': String(locked),
+              'aria-label': t('form.paramLock') + ': ' + title
+            }
+          });
+          const nameLine = paramLine(t('form.paramName'), h('input', {
+            className: MC.input, type: 'text', spellCheck: false,
+            style: blank ? Object.assign({}, PARAM_INPUT_STYLE, INVALID_INPUT_STYLE) : PARAM_INPUT_STYLE,
+            'data-param-key': boxKey,
+            'data-param-field': 'name',
+            'aria-label': t('form.paramName') + ': ' + title,
+            'aria-description': t('form.paramNameHint'),
+            'aria-invalid': blank ? 'true' : undefined,
+            disabled: locked,
+            value: row.name,
+            placeholder: COMMON_PARAM_NAMES.model,
+            onChange: onChange(index, 'name')
+          }), null, boxKey + ':name');
+          // 必填只针对参数名：值为空是合法的（「自动」时由对话模型填）。只提示，不拦保存。
+          const blankHint = blank ? h('p', {
+            'data-param-hint': boxKey,
+            role: 'alert',
+            style: INVALID_HINT_STYLE
+          }, t('form.paramNameRequired')) : null;
+          return paramBox(id, boxKey, locks, title, [nameLine, blankHint], {
+            lockInHead: false,
+            headExtra: [lockButton],
+            invalid: blank
+          });
+        };
+        /**
+         * 「自定义工作流」：搬进「常规」方框，作为参数表前面的第一块。
+         * textarea 高度减半（4 行 / 80px）——粘 JSON 够用，又不把参数表挤出屏幕。
+         * label 行右侧是「插入示例模板」；「留空则自动选内置工作流」这句并进 placeholder，
+         * 不再单独占一行。
+         */
+        const workflowLocked = locked || enumRows.some(({ row }) => rowLocked(row));
+        const workflowEditor = settings.workflow ? [
+          h('div', {
+            'data-param-workflow': 'label',
+            'data-mo-image-wrap-row': '',
+            style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%' }
+          },
+            h('span', {
+              className: MC.modelFieldLabel,
+              title: t('form.modelWorkflow'),
+              style: {
+                margin: 0, minWidth: 0, flex: '0 1 auto',
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
+              }
+            }, t('form.modelWorkflow')),
+            h('button', {
+              // 无边框小字按钮：它只是「给你一份能跑的样例」，不是这里的主操作。
+              type: 'button', className: MC.linkButton,
+              'data-param-workflow-action': 'sample', disabled: workflowLocked,
+              style: { marginLeft: 'auto', flex: 'none', whiteSpace: 'nowrap' },
+              onClick: () => setModelWorkflow(id, modelWorkflowTemplate())
+            }, t('form.modelWorkflowSample'))
+          ),
+          workflowEditorInput(t, { value: modelWorkflowOf(id), placeholder: t('form.modelWorkflowPlaceholder'),
+            disabled: workflowLocked, onChange: (event) => setModelWorkflow(id, event.target.value) }),
+          h('div', {
+            'data-param-workflow': 'actions',
+            className: MC.rowActions,
+            style: { gridColumn: '1 / -1', justifyContent: 'flex-start' }
+          },
+            modelWorkflowOf(id) ? workflowAnalyzeAction(t, {
+              loading: !!workflowAnalysis[id]?.loading, disabled: workflowLocked, onClick: () => analyzeModelWorkflow(id)
+            }) : null
+          ),
+          workflowAnalysisResult(id),
+          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
+            t('form.paramWorkflowTableHint'))
+        ] : [];
+        // 空表不只留一个表头：ComfyUI / A1111 各给一句下一步该做什么。
+        const emptyHint = tableRows.length === 0 ? h('div', {
+          'data-param-empty': settings.workflow ? 'workflow' : 'generic',
+          style: {
+            padding: '12px 8px', fontSize: 12, lineHeight: '18px',
+            color: 'var(--dsw-alias-label-tertiary, GrayText)', textAlign: 'left'
+          }
+        }, settings.workflow ? t('form.paramsEmptyWorkflow') : t('form.paramsEmpty')) : null;
+        const commonTable = paramBox(id, 'common', locks, t('form.paramsCommon'), [
+          ...workflowEditor,
+          parameterTable(t, { rows: tableRows, empty: emptyHint }),
+          settings.allowAdd === false ? null : addParameterButton(t, addRow, locked)
+        ], { lockLabel: t('form.paramsCommon'), lockKey: 'prompt' });
+        // 方框顺序：常规 → 模型 → 各 enum 方框（按表里的顺序）→ 调用方接的尺寸 / 质量 / 参考图。
+        return h(React.Fragment, null,
+          commonTable,
+          modelRow ? modelBox(modelRow.index, modelRow.row) : null,
+          ...enumRows.map((item) => enumBox(item.index, item.row)));
+      };
+      /**
+       * 「参考图」方框：收不收 + 字段名 + 传法 + 多图策略。
+       *
+       *   ① 勾「支持参考图」= 这个模型收参考图。不勾时框内其余行**整块不渲染**，
+       *      字段模板写 `image: null`（显式不发：合并时后面两层不许盖掉，写 body 时跳过）。
+       *   ② 勾上时若三层都没有模板（既没覆盖、宿主也没声明）就补一条
+       *      `{ path: 'image', as: 'dataUrl' }`——否则勾了照样发不出去。宿主声明了模板时
+       *      不写覆盖：继承比复制一份更稳（预设升级后还能跟着变，取消勾选也回得去）。
+       *   ③ 字段名 / 传法：沿用「先选传法、后填字段名」的那套（fieldsAs 暂存），
+       *      清空字段名就删掉覆盖。
+       *   ④ 多图策略：模板形状的另一种呈现，不额外存一个字段——single 是 { path }、
+       *      array 是 { path: 'image[]' }、numbered 是 { numbered }。multipart 端点
+       *      保留 multipart 挂法（只换字段名），换成 JSON 路径会让表单端点静默丢图。
+       */
+      const imageOptionsPanel = (id, locks) => {
+        const locked = !!locks.image;
+        const entry = draft.modelOptions[id] || {};
+        const fieldEntry = entry.fields && typeof entry.fields === 'object' ? entry.fields : {};
+        const stored = fieldEntry.image;
+        const capability = imageSpecFor(draft.id, id);
+        // 没配过的时候摆的是宿主声明的形状；配过就只看覆盖（null / false = 显式不发）。
+        const supported = stored === undefined ? Boolean(capability) : Boolean(stored);
+        const declared = stored === undefined
+          ? capability
+          : (stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null);
+        const strategy = imageStrategyOf(declared);
+        // 预设首次改字段名时沿用继承的参考图传法，避免 multipart 或编号字段被改成单个 JSON 字段。
+        const override = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null;
+        const base = override || (presetSourced ? declared : null);
+        const kind = imageKindOf(base);
+        const editStrategy = imageStrategyOf(base);
+        const shapeKind = imageKindOf(override || declared);
+        const name = override ? imageNameOf(override) : '';
+        const asValue = declared && typeof declared.as === 'string' ? declared.as : pendingFieldAsOf(entry, 'image');
+
+        /** 改 fields：一条都不剩就把这个键也去掉（空的 fields 不算配置）。 */
+        const writeFields = (mutate) => updateModelEntry(id, (next) => {
+          const fields = { ...(next.fields || {}) };
+          mutate(fields);
+          if (Object.keys(fields).length) next.fields = fields;
+          else delete next.fields;
+        });
+        /** 字段名还没填时的传法暂存（见 pendingFieldAsOf）。 */
+        const setPendingFieldAs = (value) => updateModelEntry(id, (next) => {
+          const merged = { ...(next.fieldsAs && typeof next.fieldsAs === 'object' ? next.fieldsAs : {}) };
+          if (value) merged.image = value;
+          else delete merged.image;
+          if (Object.keys(merged).length) next.fieldsAs = merged;
+          else delete next.fieldsAs;
+        });
+        const writeTemplate = (template) => writeFields((fields) => {
+          if (template) fields.image = template;
+          else delete fields.image;
+        });
+        /** ① 总闸。勾上时按「有没有宿主声明」决定是继承还是补默认模板。 */
+        const setSupported = (on) => writeFields((fields) => {
+          if (!on) { fields.image = null; return; }
+          const current = fields.image;
+          if (current && typeof current === 'object' && !Array.isArray(current)) return;
+          if (capability) delete fields.image;
+          else fields.image = { path: 'image', as: 'dataUrl' };
+        });
+        /** ③ 字段名：按当前策略与传法合成模板；清空就删掉覆盖（传法留下来）。 */
+        const setName = (text) => {
+          if (!text) {
+            writeTemplate(null);
+            setPendingFieldAs(asValue);
+            return;
+          }
+          writeTemplate(imageTemplateOf(kind, editStrategy, text, asValue));
+          setPendingFieldAs('');
+        };
+        const setAs = (picked) => {
+          const template = imageTemplateOf(kind, editStrategy, name, picked);
+          if (template) {
+            writeTemplate(template);
+            setPendingFieldAs('');
+            return;
+          }
+          // 字段名还没填也别拦着：模板造不出来（空 path 是坏配置），先把传法记进暂存，
+          // 等字段名填上时由 setName 合成 { path: name, as: picked }。
+          setPendingFieldAs(picked);
+        };
+        /** ④ 多图策略：字段名取底座（继承时用宿主声明的那个），其余原样保留。 */
+        const setStrategy = (picked) => writeTemplate(
+          imageTemplateOf(shapeKind, picked, name || imageNameOf(declared) || 'image', asValue)
+        );
+
+        const rows = [];
+        // ① 收不收：整块的总闸，永远在。
+        rows.push(paramLine(t('form.imageSupported'), h('input', {
+          type: 'checkbox',
+          style: CHOICE_INPUT_STYLE,
+          'data-param-key': 'image',
+          'aria-label': t('form.imageSupported'),
+          disabled: locked,
+          checked: supported,
+          onChange: (event) => setSupported(!!event.target.checked)
+        }), null, 'image:supported'));
+        if (supported) {
+          // ② 字段名：留空跟随规则/预设。
+          rows.push(paramLine(t('form.imageField'), h('input', {
+            className: MC.input, type: 'text', spellCheck: false,
+            style: PARAM_INPUT_STYLE,
+            'data-param-key': 'image',
+            'aria-label': t('form.imageField'),
+            disabled: locked,
+            value: name,
+            placeholder: 'image',
+            onChange: (event) => setName(event.target.value.trim())
+          }), null, 'image:field'));
+          // ③ 传法：编码形态（multipart 的形状不认 as，select 照样摆，写进模板时会被忽略）。
+          rows.push(paramLine(t('form.imageAs'), h('select', {
+            className: MC.input + ' ' + MC.selectInput,
+            style: PARAM_INPUT_STYLE,
+            'data-param-key': 'image.as',
+            'aria-label': t('form.imageAs'),
+            disabled: locked,
+            value: asValue,
+            onChange: (event) => setAs(String(event.target.value))
+          }, [
+            { value: '', label: t('form.sizeModeDefault') },
+            { value: 'dataUrl', label: 'dataUrl' },
+            { value: 'base64', label: 'base64' },
+            { value: 'url', label: 'url' }
+          ].map((option) => h('option', { key: option.value, value: option.value }, option.label))), null, 'image:as'));
+          // ④ 多图策略：三种形状，字段名当底座。
+          rows.push(h(TipFieldRow, {
+            rowKey: 'image:mode',
+            label: t('form.imageMode'),
+            labelStyle: PARAM_LABEL_STYLE,
+            tip: t('form.imageModeHint'),
+            control: 'select',
+            controlClassName: MC.input + ' ' + MC.selectInput,
+            controlStyle: PARAM_INPUT_STYLE,
+            attributes: { 'data-param-key': 'image.mode', 'aria-label': t('form.imageMode') },
+            disabled: locked,
+            value: strategy,
+            onChange: (event) => setStrategy(String(event.target.value)),
+            options: [
+              { value: 'single', label: t('form.imageModeSingle') },
+              { value: 'array', label: t('form.imageModeArray') },
+              // 按序号写的是 JSON body 里的平行键（image / image_2 …），表单端点没有这个位置：
+              // 选了它参考图会被静默丢掉（multipartFields 只认 multipart），所以不给选。
+              { value: 'numbered', label: t('form.imageModeNumbered'), disabled: shapeKind === 'multipart' }
+            ].map((option) => h('option', {
+              key: option.value, value: option.value, disabled: option.disabled
+            }, option.label))
+          }));
+        }
+        return paramBox(id, 'image', locks, t(PARAM_LABELS.image), rows);
+      };
+      /* ── 两块折叠区的标题行（输入设置 / 输出设置） ─────────────────────
+       *
+       * 两行是同一样东西：左边标题、右边操作区。像素级对齐靠三件事，少一件就错位：
+       *   ① 同一个容器（MC.customizedSummary 给内边距）——两行都只经 settingsSummary 产出；
+       *   ② 同一份两端对齐布局（space-between）——标题一条左基线、操作区一条右基线；
+       *   ③ 同一个操作区盒子（rowActions + 内部居中）——右边放按钮还是放锁图标都不动布局。
+       * display / alignItems 写死在行上，不靠宿主样式：锁图标只有 18px 行高，按钮自带内边距，
+       * 容器不显式居中就会一个贴顶、一个居中（上一版「自动检测 + 全部解锁」对一把锁就是这么歪的）。
+       * 操作区也只放一个控件：右边多一个带边框的按钮会把行高撑高、把右基线挪走。
+       */
+      /**
+       * 一块折叠区的标题行：左边是标题（宿主样式带 ▸），右边是操作区。
+       * 两行都只经这里渲染，所以「结构一致」不是长得像，而是同一个函数产出的。
+       */
+      /**
+       * 模型选项的第 1 块折叠区「输入设置」：一个占满宽度的折叠区，展开后是
+       * 「常规 → 各 enum 方框 → 尺寸 → 质量 → 参考图」一串全宽方框（都是这个模型吃进去的东西）。
+       * 右端只挂一个「自动检测」；「全部解锁」收进展开后的内容里（见下）。
+       *
+       * 锁按方框各自管（每个方框标题行右侧一个锁）：预设来源默认全锁，展开后看到的是锁，
+       * 而不是一堆待填的空格；锁住时框里控件全部禁用，点锁才放开。
+       *
+       * 第 2 块「输出设置」见 outputSettingsPanel：两块默认都收起、输入在前。
+       * 参数归部署端的那两条（ComfyUI / A1111）不走这里：它们的输入是一张参数表
+       * （外加工作流），见 workflowInputPanel。
+       *
+       * 结构：这个 details 就是模型行的直接子项（和「输出设置」同一层、同一份内联样式）。
+       * 以前它外面还套着 div.modelAdvanced（带一点内边距），于是两行的左右边缘差 2/4px、
+       * 右端的锁一个偏左一个偏右——别再给它套任何容器。
+       */
+      const modelParamsPanel = (id) => {
+        const locks = lockedMapOf(draft.modelOptions[id], draft);
+        const inputLocked = INPUT_LOCK_KEYS.every((key) => locks[key]);
+        locks.input = inputLocked;
+        // 「常规」+ 模型 + 各 enum 方框：一个 Fragment，方框们仍是面板网格的直接子项。
+        const paramBoxes = paramFieldsPanel(id, locks);
+        return modelOptionSection({
+          kind: 'input', label: t('form.inputSettings'), actions: [
+            modelConfigureButton(t, () => configureOne(id), { loading: ruleState.loading, disabled: inputLocked }),
+            modelSectionLock(t, { kind: 'input', label: t('form.inputSettings'), locked: inputLocked,
+              marker: { 'data-mo-image-params-lock': '' }, onClick: () => toggleParamsLock(id) })
+          ]
+        }, paramBoxes, sizeOptionsPanel(id, locks), qualityOptionsPanel(id, locks), imageOptionsPanel(id, locks));
+      };
+      /**
+       * 参数归部署端的协议（ComfyUI / A1111）的第 1 块折叠区「输入设置」。
+       *
+       * 内容与别的协议不同——它们的输入全在一张「常规」参数表里：A1111 是 sdapi 默认参数行，
+       * ComfyUI 前面还有自定义工作流、解析出来的参数行也落进同一张表——但**标题行必须一样**：
+       * 同一个 settingsSummary（左标题 + 右操作区），和上面 modelParamsPanel 派出的那行逐字段对齐。
+       *
+       * 右端只挂锁、不挂「自动检测」：这两条协议的参数不来自规则表（见 WORKFLOW_PARAM_ADAPTERS），
+       * 自动检测对它们没有可写的东西。锁复用「常规」参数表那个键（`prompt`，见 toggleCommonLock），
+       * 落盘仍是 entry.locked；预设来源默认锁定，解锁后可编辑工作流与参数。
+       *
+       * 默认收起（不写 open，和「输出设置」一致）；「输出设置」不在这一块里，仍由
+       * outputSettingsPanel 排在模型行上这一块的后面。
+       *
+       * 结构同样对等：details 直接挂在模型行上（`MODEL_ROW_SECTION_STYLE`），外面没有容器——
+       * 与 modelParamsPanel 派出的那一块、以及「输出设置」逐层一致。
+       */
+      const workflowInputPanel = (id) => {
+        const locks = lockedMapOf(draft.modelOptions[id], draft);
+        const inputLocked = WORKFLOW_INPUT_LOCK_KEYS.every((key) => locks[key]);
+        locks.input = inputLocked;
+        // A1111 的 sdapi 默认参数是预置行；ComfyUI 的输入来自工作流，编辑器和解析结果都在
+        // 同一张表里（保持原来的顺序：工作流编辑器在前、解析出的参数在后面）。
+        const content = String(draft.adapter || '') === 'a1111'
+          ? [
+              h('p', { className: MC.advancedHint, style: { gridColumn: '1 / -1', margin: 0 } },
+                t('form.a1111ParamRowsHint')),
+              paramFieldsPanel(id, locks, { roles: false, seed: 'a1111' })
+            ]
+          : [paramFieldsPanel(id, locks, { roles: false, workflow: true, allowAdd: false })];
+        return modelOptionSection({
+          kind: 'input', label: t('form.inputSettings'),
+          actions: [modelSectionLock(t, { kind: 'input', label: t('form.inputSettings'), locked: inputLocked,
+            marker: { 'data-mo-image-params-lock': '', 'data-lock-key': 'prompt' }, onClick: () => toggleParamsLock(id, WORKFLOW_INPUT_LOCK_KEYS) })]
+        }, ...content);
+      };
+      /**
+       * 模型选项的第 2 块折叠区「输出设置」：这个模型返回什么格式（预设下拉 / 手写 JSON）。
+       *
+       * 默认收起，排在「输入设置」后面；标题行与输入那行同一个 settingsSummary（见上）。
+       *
+       * 锁：和「输入设置」里的方框同一套语义（标题行右侧的锁图标，`data-lock-key="operations"`）。
+       * 云端和本地预设默认锁住并沿用协议响应格式。点锁解锁后可按模型覆盖，
+       * 输入与输出的锁态共用模型的 locked 配置，分别保存。
+       *
+       * 锁只影响 UI：`operations` 里的值不因为锁着就被改写或丢掉。
+       *
+       * 结构：details 直接挂在模型行上（`MODEL_ROW_SECTION_STYLE`），「输入设置」那一块也是——
+       * 两块同一层、同一份内联样式，中间不夹容器，右端的控件才在同一条竖线上。
+       */
+      const outputSettingsPanel = (model) => {
+        const locked = !!lockedMapOf(draft.modelOptions[model], draft).operations;
+        const fields = outputPresetPanel(model, locked);
+        if (!fields) return null;
+        return modelOptionSection({
+          kind: 'output', label: t('form.outputSettings'), model,
+          actions: [lockButton(model, 'operations', locked, t('form.outputSettings'), { stopPropagation: true })]
+        }, fields);
+      };
+
+      /**
+       * 预设来源的提供商：`provider.presetId` 在 = 从预设 / 目录建的。
+       *
+       * 这类提供商的协议、鉴权、返回格式预设里已经写好了，用户零配置就该能用——所以整块
+       * 「协议设置」不渲染，别让人去改一个已经正确的配置。自己填地址的（自定义 API、中转站、
+       * 老配置）没有 presetId，形状未知，这一块照样给。
+       *
+       * 判据**只看来源**，不看地址像谁：手改 API 地址不动 presetId（见 urlField），改完仍是
+       * 预设来源。本地部署预设（ComfyUI / A1111 / SwarmUI / sd-server …）与云厂商预设
+       * 一视同仁——要配 `?token=`、自定义鉴权头或反向代理的人，本身就走「自定义模型 API」
+       * 那条路。
+       *
+       * 同一份判据也用在「锁的默认值」与「一键配置」上（writeLock / canBulkConfigure），
+       * 三处不能各说各话。
+       */
+      /**
+       * 「认不出是哪家」的提醒：没有预设来源、又不是用户自己配的那一类 —— 这才是
+       * 「本该是某个已知提供商，但说不出是哪家」的那一档（地址是预设的、协议却不是
+       * 预设里的那一条）。
+       *
+       * 不提醒的几处，它们本来就没有预设来源，是设计如此：
+       *   - 自定义 API / 自定义协议：判据与列表里的「自定义」标签是同一份
+       *     （isCustomProvider），别另写一套条件；
+       *   - 新建表单里的「自定义模型 API」入口（mode === 'custom'）：用户已经明确选了
+       *     「我自己配」，再红字告诉他「没认出预设」纯属噪音。
+       */
+      const isCustomMode = isNew && mode === 'custom';
+      const customProvider = isCustomMode || isCustomProvider(draft);
+      const unrecognizedProvider = !presetSourced && !customProvider;
+      const presetNotice = unrecognizedProvider
+        ? h('p', {
+            className: MC.advancedHint,
+            // 红字用现有的错误色变量，与表单里其它报错同一个颜色。
+            style: { margin: 0, color: 'var(--dsw-alias-state-error-primary, #dc4646)' },
+            'data-mo-image-provider-notice': ''
+          }, t('form.providerUnrecognized'))
+        : null;
+      /**
+       * 刚切换成自定义 API（还没保存）：表单顶部挂一枚和列表同款的「自定义」标签。
+       *
+       * 列表上那一枚读的是已落盘的配置，要等保存之后才变；这里先把「已经换过来了」说出来，
+       * 否则切换之后唯一的反馈只是协议设置那组字段冒出来，很容易以为没生效。
+       */
+      const convertedNotice = justConverted && !presetNotice
+        ? h('p', {
+            className: MC.advancedHint,
+            style: { margin: 0, display: 'flex', alignItems: 'center', gap: 8 },
+            'data-mo-image-converted': ''
+          },
+            h('span', { className: MC.rowTag }, t('tag.custom')),
+            t('form.convertedHint'))
+        : null;
+      // 批量配置使用模型规则。本地工作流和部署参数由各自的编辑器配置。
+      const canBulkConfigure = !deploymentOwned;
+      const canvas = useCanvasOptions('image', draft, setDraft, t, saving);
+      const bulkButton = canBulkConfigure ? modelConfigureButton(t, configureAll, {
+        bulk: true, loading: ruleState.loading, disabled: !draft.models.some((id) => typeof id === 'string' && id.trim() && !paramsAllLocked(id))
+      }) : null;
+      /**
+       * 模型目录。它自带一条上边线（.modelCatalog 的 border-top）：现在两条入口（新建 /
+       * 编辑）里它前面都还有字段，那条线是有用的分隔线，不再有「第一块」的情况要特判。
+       */
+      const modelDirectory = useProviderModelCatalog({
+        t, models: draft.models, names: draft.names, optionsFor, setOptionsFor,
+        expandOnNameFocus: draft.adapter === 'comfyui', optionsAvailable: true,
+        moveModel, updateModelId, updateModelName, removeModel, addModel,
+        renderOptions: (model) => [
+          ['comfyui', 'a1111'].includes(draft.adapter) ? workflowInputPanel(model) : modelParamsPanel(model),
+          outputSettingsPanel(model),
+          canvas.render(model)
+        ],
+        canFetchModels: canFetchModels || presetModels.length > 0,
+        connectionBase: canFetchModels ? connectionBase : true, modelFetch,
+        fetchModels: canFetchModels ? fetchModels : openPresetModels,
+        fetchModelsLabel: canFetchModels ? undefined : t('form.fetchPresetModels'),
+        configureAllAction: h(React.Fragment, null, bulkButton, canvas.action),
+        catalogAction: canFetchModels && presetModels.length ? h(TipButton, {
+          className: MC.linkButton, disabled: modelFetch.loading, onClick: openPresetModels,
+          children: t('form.choosePresetModels')
+        }) : null,
+        feedback: h(React.Fragment, null,
+          canvas.feedback,
+          ruleState.error ? h('p', { className: MC.error, role: 'alert' }, ruleState.error) : null,
+          ruleState.notice ? h('p', { className: MC.advancedHint, role: 'status', 'data-rule-notice': '' }, ruleState.notice) : null)
+      });
+      const modelPicker = h(ModelFetchDialog, {
+        open: !!candidates,
+        t: t,
+        query: candidateQuery,
+        onQuery: setCandidateQuery,
+        visible: visibleCandidates,
+        models: candidateSource,
+        names: candidateNames,
+        filteredCount: candidates ? candidates.filteredCount : 0,
+        showAll: showAllCandidates,
+        onShowAll: setShowAllCandidates,
+        allPicked: allVisiblePicked,
+        isPicked: isPicked,
+        onToggle: toggleCandidate,
+        onToggleAll: toggleVisibleCandidates,
+        emptiesList: emptiesModelList,
+        onClose: closeCandidates,
+        onAdopt: adoptCandidates,
+        searchRef: candidateSearchRef
+      });
+      const operationsForSave = (scope) => {
+        const draftJson = jsonOutputDraftOf(scope);
+        const operations = operationsOf(scope);
+        if (!draftJson) return operations;
+        const next = { ...operations };
+        for (const [kind, value] of Object.entries(draftJson)) {
+          let output;
+          try { output = value.length <= 64 * 1024 ? JSON.parse(value) : null; } catch { /* invalid JSON */ }
+          if (!output || typeof output !== 'object' || (Array.isArray(output) && !output.length)) {
+            const operationLabel = 'form.route.' + kind;
+            throw new Error(t('form.outputPreset.invalidJson', { operation: t(operationLabel) }));
+          }
+          next[kind] = { ...next[kind], output };
+        }
+        return next;
+      };
+      const saveDraft = async () => {
+        // 「未选择协议」不落盘：宿主不会为它发请求（协议决定路径、字段名和响应解析），
+        // 存下来只会变成一份「看起来能用、一生成就报错」的配置。
+        if (!draft.adapter) {
+          setSubmitError(t('form.protocolRequired'));
+          return;
+        }
+        if (connectionInFlight.current.has('save')) return;
+        connectionInFlight.current.add('save');
+        setSubmitError('');
+        setSaving(true);
+        try {
+          const next = { ...draft, key: draft.auth?.mode === 'none' ? '' : draft.key.trim() };
+          // 「跟随协议」= 不显式设置鉴权，落盘上等于没有 provider.auth：空 mode 不是一个
+          // 能落盘的鉴权形态，别把 {mode: ''} 这种假值写进配置（宿主那边同样会丢掉它）。
+          const authMode = String(draft.auth?.mode || '').trim();
+          if (authMode) next.auth = { ...draft.auth, mode: authMode };
+          else delete next.auth;
+          if (hasOwn(operationOverrides, '') || jsonOutputDraftOf('') || draft.operations) {
+            next.operations = operationsForSave('');
+          }
+          if (!presetSourced && isCustomProtocol(next.adapter)) {
+            for (const kind of ['generate', 'edit']) {
+              const output = next.operations?.[kind]?.output;
+              if (customPathOf(kind) && (!output || output === 'auto')) {
+                setAdvanced(true);
+                const operationLabel = 'form.route.' + kind;
+                throw new Error(t('form.outputPreset.required', { operation: t(operationLabel) }));
+              }
+            }
+          }
+          next.modelOptions = { ...draft.modelOptions };
+          for (const model of draft.models.filter(Boolean)) {
+            if (!hasOwn(operationOverrides, model) && !jsonOutputDraftOf(model)) continue;
+            const value = operationsForSave(model);
+            const entry = { ...next.modelOptions[model] };
+            // 选「继承提供商设置」= 这个模型没有自己的返回格式：删掉覆盖，别留一个空对象。
+            if (value && Object.keys(value).length) entry.operations = value;
+            else delete entry.operations;
+            next.modelOptions[model] = entry;
+          }
+          await props.onSave(next);
+        } catch (error) {
+          setSubmitError(serverErrorText(t, error));
+        } finally {
+          connectionInFlight.current.delete('save');
+          setSaving(false);
+        }
+      };
+      const actions = providerFormActions(t, { busy: saving, error: submitError, onClose: props.onClose, onSave: saveDraft });
+      /**
+       * 两组字段的内容：新建（自定义模型 API）与编辑传的是同一组，顺序也一样。
+       * 自定义端点紧跟协议；接入细节那一组里模型目录在调度模型之前。
+       * 删掉或挪动这里的任意一项，新建与编辑会同时变——这正是要的效果。区别只在壳：
+       * 新建那条入口平铺（flat），编辑页把它们全收进一个「自定义设置」（compact）。
+       *
+       * 协议确定后由协议决定返回格式。A1111 可选择部署端使用的鉴权方式。
+       */
+      const protocolSettingsFields = [
+        ...protocolFields,
+        !protocolLocked || a1111AuthConfigurable ? authField : null,
+        protocolOptionsField,
+        !protocolLocked || draft.presetId === '' || (isNew && mode === 'custom') ? operationEditor() : null
+      ];
+      const advancedSettingsFields = [presetSourced && a1111AuthConfigurable ? authField : null, modelDirectory, hostModelField];
+      /**
+       * 「切换为自定义API」：把预设来源的提供商变成自己配的那种（丢掉 `presetId`）。
+       *
+       * 用于编辑提供商级的协议、鉴权和默认返回格式。模型级输入与输出可在原预设内解锁。
+       * 转换会保留预设带来的名称、地址、协议、鉴权、模型、字段模板和已保存的覆盖配置。
+       * 保存后才落盘。
+       *
+       * 这是单向的（预设选择器只在新建页），所以分两步：先点按钮，提示换成黄色那句警告，
+       * 再点「确认切换」才真的改。第一下不碰 draft 里的任何字段。
+       */
+      const convertToCustom = !isNew && presetSourced
+        ? providerConvertControl(t, convertConfirm, setConvertConfirm, () => {
+          setDraft((prev) => ({ ...prev, presetId: '' }));
+          setJustConverted(true);
+          setConvertConfirm(false);
+        }) : null;
+      const choosePreset = (id) => {
+        const next = providerPresets.find((p) => p.id === id) || providerPresets[0];
+        if (!next) return;
+        setPresetId(next.id);
+        applyPreset(next);
+      };
+      const preset = mode === 'local' ? {
+        choices: localPresets, selected: localPreset, value: localPreset?.id || localPresetId, onChange: applyLocalPreset,
+        nameOf: (item) => item.name, emptyKey: 'form.localPresetsMissing', keepFieldsWhenEmpty: true,
+        advanced: [a1111AuthConfigurable ? authField : null, modelDirectory]
+      } : {
+        choices: providerPresets, selected: selectedPreset, value: selectedPreset?.id || presetId,
+        onChange: choosePreset, nameOf: (item) => item.name, emptyKey: 'media.emptyPresets',
+        advanced: [modelDirectory]
+      };
+      return ProviderFormLayout({
+        t, compact: !isNew, entry: isNew ? { kind: 'image', mode, switchMode } : null, preset, presetSourced,
+        notice: presetNotice || convertedNotice, convert: convertToCustom,
+        fields: { key: keyField, name: nameField, url: urlField },
+        protocolFields: protocolSettingsFields, advancedFields: advancedSettingsFields,
+        advancedOpen: advanced, onAdvancedToggle: (event) => setAdvanced(event.currentTarget.open),
+        actions, modelPicker
+      });
+    }
+
+    /**
+     * 按「显示宽度」截断：中日韩字符算 2 列，其余按 1 列，超了补省略号。
+     *
+     * 删除确认里要嵌入提供商显示名，而名字是用户自己起的、可以很长。标题与按钮都是单行，
+     * 不截断会把它们撑出弹窗（按钮尤其明显）。截断只影响标题和按钮；说明那一段仍用全名，
+     * 那里会正常折行，用户一眼能确认删的是哪一个。
+     */
+    function truncateDisplay(text, maxColumns) {
+      const value = String(text == null ? '' : text);
+      const limit = Math.max(4, Number(maxColumns) || 0);
+      const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/u;
+      let columns = 0;
+      let out = '';
+      for (const char of value) {
+        const width = wide.test(char) ? 2 : 1;
+        if (columns + width > limit) return out + '…';
+        columns += width;
+        out += char;
+      }
+      return out;
+    }
+
+    /**
+     * 删除提供商的确认弹窗：和「设置 → 对话模型」那张同一个原语（`Modal`）与同一套按钮层级
+     * （取消在左、红色的删除在右），文案形状也一样——标题「删除 X?」、说明「会移除其配置和
+     * 存储的 API 密钥」。
+     *
+     * 原语拿不到时（老宿主 / 单测）退到本地那张同构的弹窗，不做第二套交互。
+     */
+    function ConfirmDeleteProvider(props) {
+      const t = props.t || fallbackTranslate;
+      const name = String(props.name || '');
+      // 标题和按钮各留一份短名；说明用全名。
+      const short = truncateDisplay(name, 26);
+      const cancelButton = DshButton
+        ? h(DshButton, { variant: 'outline', 'data-modal-autofocus': '', onClick: props.onCancel }, t('form.cancel'))
+        : h('button', { type: 'button', className: MC.secondaryButton, onClick: props.onCancel }, t('form.cancel'));
+      const confirmButton = DshButton
+        ? h(DshButton, { variant: 'outline', className: MC.dangerButton, onClick: props.onConfirm },
+            t('delete.confirm', { name: short }))
+        : h('button', { type: 'button', className: MC.dangerButton, onClick: props.onConfirm },
+            t('delete.confirm', { name: short }));
+      const title = t('delete.title', { name: short });
+      const description = t('delete.description', { name: name });
+      if (DshModal) {
+        return h(DshModal, {
+          open: true,
+          onClose: props.onCancel,
+          title: title,
+          closeLabel: t('form.cancel'),
+          description: description,
+          className: MC.fetchDialog,
+          footer: h(React.Fragment, null, cancelButton, confirmButton)
+        }, null);
+      }
+      return createPortal(h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 10000, padding: 16,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: 'rgba(0, 0, 0, 0.45)'
+        },
+        onMouseDown: (event) => { if (event.target === event.currentTarget) props.onCancel(); }
+      }, h('div', {
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabIndex: -1,
+        'data-mo-image-dialog': '', 'data-mo-image-delete-dialog': '',
+        onKeyDown: (event) => {
+          if (event.key === 'Escape') { event.stopPropagation(); props.onCancel(); }
+        },
+        style: {
+          width: 'min(420px, 100%)', display: 'flex', flexDirection: 'column', gap: 12,
+          padding: '16px 18px', border: '0.5px solid var(--dsw-alias-border-l3, #80808044)',
+          borderRadius: 'var(--dsw-radius-xl)',
+          background: 'var(--dsw-alias-bg-module-platform, Canvas)', color: 'var(--dsw-alias-label-primary, CanvasText)',
+          boxShadow: '0 18px 48px rgba(0, 0, 0, 0.28)'
+        }
+      },
+        h('strong', { style: { fontSize: 15 } }, title),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, description),
+        h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } }, cancelButton, confirmButton)
+      )), document.body);
+    }
+
+    function mediaOptionLabel(key, spec, language) {
+      return (/^zh(?:-|$)/i.test(language) ? spec.labelZh || spec.label : spec.label) || key;
+    }
+
+    // BEGIN GENERATED MEDIA MODEL CONTRACT
+    // Generated by node scripts/build-client-contract.mjs
+    const {
+      mediaModelIdOf, inferMediaAudioType, mediaOptionSpec: mediaOptionSpecFor, mediaMappedSpec, validMediaOption,
+      mediaWorkflowFieldKey, mediaTemplateBinding, mediaSpeechDelivery, mediaVoiceIds
+    } = (
+      function createMediaModelContract() {
+        const defaultOptionTextLimit = 2048;
+        const mediaTemplateBinding = /\{\{\s*(prompt|model|images?\w*|videos?(?:_url)?)\s*\}\}/;
+        const hasOwn = (record, key) => Object.prototype.hasOwnProperty.call(record, key);
+        const matcherTests = new WeakMap();
+
+        function mediaModelIdOf(preset, id) {
+          const raw = String(id || '').trim();
+          if (!preset || !raw) return undefined;
+          const catalog = preset.catalogModels || preset.models || [];
+          if (catalog.includes(raw)) return raw;
+          let tests = matcherTests.get(preset);
+          if (!tests) {
+            tests = (preset.modelMatchers || []).map((rule) => ({ ...rule, test: new RegExp(rule.pattern, 'i') }));
+            matcherTests.set(preset, tests);
+          }
+          let hit;
+          for (const rule of tests) {
+            if (hit && rule.weight < hit.weight) break;
+            if (!rule.test.test(raw)) continue;
+            if (hit) return undefined;
+            hit = rule;
+          }
+          return hit?.supported ? hit.model : undefined;
+        }
+
+        function inferMediaAudioType(preset, model) {
+          const canonical = mediaModelIdOf(preset, model) || model;
+          return Object.keys(preset?.audioTypes || {}).find((type) => preset.audioTypes[type].models.includes(canonical))
+            || preset?.defaultAudioType;
+        }
+
+        function mediaOptionSpec(preset, model, audioType) {
+          const options = preset?.audioTypes?.[audioType]?.options || preset?.options || {};
+          const overrides = preset?.modelOptionOverrides || {};
+          const canonical = mediaModelIdOf(preset, model);
+          if (!hasOwn(overrides, canonical)) return options;
+          return Object.fromEntries(Object.entries({ ...options, ...overrides[canonical] }).filter(([, field]) => field !== null));
+        }
+
+        function mediaMappedSpec(spec, mappings = []) {
+          if (!mappings.length) return spec;
+          const excludedChoices = mappings.filter((row) => row.hidden).map((row) => row.value);
+          const excluded = new Set(excludedChoices);
+          const excludedLabels = new Set(excludedChoices.map(String));
+          const choices = spec.choices?.filter((value) => !excluded.has(value));
+          const labels = Object.fromEntries(Object.entries(spec.labels || {}).filter(([value]) =>
+            !excludedLabels.has(value)));
+          const custom = mappings.filter((row) => !row.hidden && row.value !== '');
+          for (const row of custom) {
+            Object.defineProperty(labels, row.value, {
+              value: row.label || (hasOwn(labels, row.value) ? labels[row.value] : String(row.value)),
+              enumerable: true, configurable: true, writable: true
+            });
+          }
+          const fallback = choices || [...Object.keys(labels), ...custom.map((row) => row.value)];
+          return { ...spec, labels, excludedChoices, ...(choices && { choices }),
+            default: excluded.has(spec.default) ? fallback[0] : spec.default };
+        }
+
+        function mediaSpeechDelivery(preset, model, saved) {
+          const rule = preset?.speechDelivery;
+          if (!rule) return { mode: 'none', modes: ['none'] };
+          const id = mediaModelIdOf(preset, model) || model;
+          const recognized = rule.models?.includes(id) || (rule.pattern && new RegExp(rule.pattern, 'i').test(id));
+          const modes = recognized || rule.manual ? ['none', ...(rule.voices ? [] : [rule.mode]), 'voices'] : ['none'];
+          const defaultMode = recognized ? (rule.voices ? 'voices' : rule.mode) : 'none';
+          const mode = modes.includes(saved?.mode) ? saved.mode : defaultMode;
+          const voices = mode === 'voices' ? (Array.isArray(saved?.voices) ? saved.voices : rule.voices || []) : undefined;
+          return { mode, modes, defaultMode, voices, option: rule.option };
+        }
+
+        function mediaVoiceIds(spec, ...values) {
+          if (!spec?.voice) return [];
+          if (spec.choices) return spec.choices;
+          return [...new Set([spec.default, ...Object.keys(spec.labels || {}), ...values])]
+            .filter((value) => typeof value === 'string' && value && validMediaOption(value, spec));
+        }
+
+        function validMediaOption(value, spec) {
+          if (!spec || typeof value !== spec.type || spec.excludedChoices?.includes(value) || (spec.choices && !spec.choices.includes(value))) return false;
+          if (spec.type === 'string') return value.length <= (spec.maxLength ?? defaultOptionTextLimit);
+          if (spec.type === 'number') return Number.isFinite(value) && !(value < spec.min || value > spec.max)
+            && (!spec.integer || Number.isInteger(value));
+          return spec.type === 'boolean';
+        }
+
+        function mediaWorkflowFieldKey(node, input) {
+          const escape = (value) => value.replaceAll('%', '%25').replaceAll('.', '%2E');
+          return escape(node) + '.' + escape(input);
+        }
+
+        return {
+          defaultOptionTextLimit, mediaModelIdOf, inferMediaAudioType, mediaOptionSpec, mediaMappedSpec, validMediaOption,
+          mediaWorkflowFieldKey, mediaTemplateBinding, mediaSpeechDelivery, mediaVoiceIds
+        };
+      }
+    )();
+    const { matchCanvasCapabilities, normalizeCanvasCapabilities, matchCanvasBatch, canvasVideoTransport, canvasRetiredOn, canvasMaxValues } = (
+      function createCanvasContract() {
+        const image = (images, generate = true, mask = false) => ({ generate, images, mask, outpaint: mask });
+        const video = (images = 0, videos = 0, limits = {}) =>
+          ({ generate: true, firstFrame: true, lastFrame: true, images, videos, ...limits });
+        const first = { ...video(), lastFrame: false };
+        const speech = { generate: true, audios: 0 };
+        const rules = {
+          image: [
+            ['GPT Image', /(?:gpt-?image-?(?:1(?:-mini|-5)?|2(?:-(?:5|6)-(?:sunburst|flare))?)|chatgpt-image-latest)/, image(16, true, true)],
+            ['Gemini 2.5 Flash Image', /(?:gemini-?2-5-?flash-?image|nano-?banana)/, image(3)],
+            ['Gemini 3 Pro Image', /(?:gemini-?3(?:-0)?-?pro-?image|nano-?banana-?pro)/, image(14)],
+            ['Gemini 3.1 Flash Image', /(?:gemini-?3-1-?flash-?image|nano-?banana-?2)/, image(14)],
+            ['Gemini 3.1 Flash Lite Image', /(?:gemini-?3-1-?flash-?lite-?image|nano-?banana-?2-?lite)/, image(1)],
+            ['Nano Banana 2.1 / 3', /(?:gemini-?)?nano-?banana-?(?:2-1|3)/, image(14)],
+            ['Qwen Image 3.0', /(?:qwen|千问)-?(?:image|图像)-?3-0(?:-pro)?/, image(3)],
+            ['Qwen Image 2.1', /(?:qwen|千问)-?(?:image|图像)-?2-1(?:-pro|-turbo)?/, image(10)],
+            ['Qwen Image 2.0', /(?:qwen|千问)-?(?:image|图像)-?2-0(?:-pro)?/, image(3)],
+            ['Qwen Image Edit Plus / Max', /qwen-?image-?edit-?(?:plus|max|2509|2511)/, image(3, false)],
+            ['Qwen Image Edit', /qwen-?image-?edit/, image(1, false)],
+            ['Qwen Image', /qwen-?image(?:-plus|-max|-2512)?/, image(0)],
+            ['Seedream 4 / 5 Lite', /(?:seedream|即梦)-?(?:4-(?:0|5)|5-0-lite)/, image(14)],
+            ['Seedream 5 Pro / Flash / 5.5', /(?:seedream|即梦)-?(?:5-0-(?:pro|flash)|5-5)/, image(10)],
+            ['MiniMax H3 Image', /(?:mini-?max-?)?h3-?image(?:-highspeed)?/, image(16)],
+            ['Wan T2I', /wan(?:-?2-6-?t2i|x-?2-1-?t2i-(?:turbo|plus))/, image(0)],
+            ['Wan 2.7 Image', /(?:wan|万相)-?2-7-?image(?:-pro)?/, image(9)],
+            ['Hunyuan Image 3.5', /(?:hy|hunyuan)-?image-?v?3-5/, image(16)],
+            ['MOSS Image', /moss-?image-?(?:sft|base)(?:-1-0)?/, { ...image(0), layout: true }],
+            ['Z-Image Turbo', /z-?image-?turbo/, { ...image(0), negative: false }],
+            ['Z-Image', /z-?image(?:-base)?/, image(0)],
+            ['Wan 2.6 Image', /wan-?2-6-?image/, image(4, false)],
+            ['FLUX.1 Schnell / Dev', /flux-?1-?(?:schnell|dev)(?:-fp8)?/, image(0)],
+            ['FLUX 3 Image', /flux-?3-?image/, image(10)],
+            ['Grok Imagine Image 2.0', /grok-?imagine-?image-?2-0/, image(5)],
+            ['FLUX.2 Pro / Max / Flex', /flux-?2-?(?:pro|max|flex)/, image(8)],
+            ['FLUX.2 Klein', /flux-?2-?klein(?:-4b|-9b)?/, image(4)],
+            ['FLUX.1 Kontext', /flux-?(?:(?:1|pro)-?)?kontext(?:-pro|-max|-dev)?/, image(1)],
+            ['Stable Diffusion 3 / 3.5', /(?:sd|stable-diffusion)-?3(?:-5)?-(?:large(?:-turbo)?|medium|flash)/, image(1)],
+            ['Recraft V3 / V4 / V4.1', /recraft-?v(?:3|4(?:-1)?)/, image(1)],
+            ['Recraft V2', /recraft-?v2/, image(0)],
+            ['Ideogram 3 / 4', /ideogram-?(?:3|4(?:-transparent)?)/, image(0)],
+            ['Ideogram 4.6', /ideogram-?4-6/, image(5, true, true)],
+            ['Ideogram 4.5', /ideogram-?4-5/, image(5, true, true)]
+          ],
+          video: [
+            ['Seedance 2.5 Flash', /(?:seedance|即梦)-?2-5-?flash/, video(10, 5, { duration: 30, audios: 5 })],
+            ['Seedance 2.5', /(?:seedance|即梦)-?2-5/, video(30, 10, { duration: 30, audios: 10 })],
+            ['Seedance 2.0', /(?:seedance|即梦)-?2-0(?:-fast)?/, video(9, 3, { duration: 15, audios: 3, audioNeedsVisual: true })],
+            ['Wan 3.0 Video', /(?:wan|万相)-?3-0-?video(?:-prime)?/, video(10, 5, { duration: 30, audios: 5 })],
+            ['Wan 2.7 I2V', /wan-?2-7-?i2v/, video(0, 0, { generate: false, duration: 15 })],
+            ['Wan 2.7 T2V', /wan-?2-7-?t2v/, { ...first, firstFrame: false, duration: 15 }],
+            ['Wan I2V', /wan-?2-(?:1|2)-i2v-(?:a?14b)(?:-480p|-720p)?(?:-diffusers)?/, { ...first, generate: false }],
+            ['Wan 2.2 TI2V', /wan-?2-2-ti2v-5b(?:-diffusers)?/, first],
+            ['MiniMax H3', /mini-?max-?h3(?:-highspeed|-lite|-max)?/, video(9, 3, { duration: 15, audios: 3, tailFrame: true, maxReferences: 12 })],
+            ['Gemini Omni 1.2 Flash', /(?:gemini-?)?omni-?1-2-?flash/, video(6, 3, { duration: 15, frameDuration: 10, multiVideoDuration: 10 })],
+            ['Kling 4.0', /(?:kling|可灵)-?v?4-0/, video(10, 5)],
+            ['Kling 2.6', /(?:kling|可灵)-?v?2-6/, video(0, 1)],
+            ['Kling 2.5 Turbo', /(?:kling|可灵)-?v?2-5-?turbo/, video()],
+            ['CogVideoX 3', /cog-?video-?x-?3/, video()],
+            ['CogVideoX 2 / Flash', /cog-?video-?x-?(?:2|flash)/, first],
+            ['Runway Gen 4.5', /gen-?4-5/, first],
+            ['Vidu Q1 Text', /vidu-?q1-?text/, { ...first, firstFrame: false }]
+          ],
+          audio: [
+            ['OpenAI Speech', /(?:gpt-?4o-mini-tts|tts-1(?:-hd)?)/, speech],
+            ['CosyVoice', /cosy-?voice-?v?(?:2|3(?:-5)?)(?:-flash|-plus)?/, speech],
+            ['Gemini TTS', /gemini-?(?:2-5|3-1|3-8)-(?:flash(?:-lite)?|pro)-(?:preview-)?tts/, speech],
+            ['ElevenLabs Speech', /eleven-?(?:v3|v4(?:-turbo)?|multilingual-v2|flash-v2-5)/, speech],
+            ['ElevenLabs Sound Effects', /eleven-?(?:text-to-sound|sound-effects)-v(?:2|3)/, speech],
+            ['ElevenLabs Music', /music-v2(?:-5)?/, speech],
+            ['MiniMax Speech', /(?:mini-?max-?)?speech-?2-8-(?:hd|turbo)/, speech],
+            ['MiniMax Music', /(?:mini-?max-?)?music-?(?:2-6|3-0)/, speech],
+            ['Fun Music', /fun-?music-?v1/, speech],
+            ['Mureka Music', /mureka-?music-?v9(?:-5)?/, speech],
+            ['Kling Text to Audio', /kling-?text-?to-?audio/, speech],
+            ['CosyVoice 2 0.5B', /cosy-?voice-?2-0-5b/, speech],
+            ['CosyVoice 300M SFT', /cosy-?voice-?300m-?sft/, speech],
+            ['GLM TTS', /glm-?tts/, speech],
+            ['Seed TTS', /seed-?tts-?(?:1-1|2-0)/, speech],
+            ['Doubao Music', /doubao-?music-?(?:song|bgm)/, speech],
+            ['GPT SoVITS', /gpt-?sovits/, speech],
+            ['Qwen TTS', /qwen-?3-?tts-?flash/, speech],
+            ['Seed Audio 1.0', /seed-?audio-?1-0/, { generate: true, audios: 3 }],
+            ['Qwen Audio 3.1 TTS Next', /qwen-?audio-?3-1-?tts-?next/, { generate: true, audios: 3 }]
+          ]
+        };
+        const families = /(?:^|-)(?:gpt-?image|chatgpt-image|nano-?banana|gemini|qwen|seedream|seedance|wan(?=-?\d)|flux|grok-?imagine|ideogram|recraft|mini-?max|cog-?video|kling|cosy-?voice|seed-?audio|eleven|moss-?image|z-?image|vidu|即梦|千问|万相|可灵)/g;
+        // Separators, case, dated snapshots and common relay decorations are
+        // interchangeable. Never strip an arbitrary version or a feature suffix.
+        const canonical = value => String(value || '').slice(0, 512).normalize('NFKC').toLowerCase()
+          .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-').replace(/^-|-$/g, '')
+          .replace(/(?:-(?:preview|latest-preview|official|官方|官转|直连|中转|国内|国际|国内版|国际版|(?:1|2|4|8)k|20\d\d-\d\d-\d\d|(?:20)?\d{6}))+$/, '');
+        for (const rows of Object.values(rules)) {
+          for (const row of rows) row[1] = new RegExp('(?:^|-)(?:' + row[1].source + ')$');
+        }
+
+        function identify(kind, value) {
+          const key = canonical(value)
+            .replace(/(?:^|-)(qwen|flux|gemini|mini-?max|seedream|seedance|ideogram|kling)-(?=\1(?:-|$))/g, '-')
+            .replace(/(?:^|-)(?:可灵-?(?=kling)|即梦-?(?=seedream|seedance)|千问-?(?=qwen)|万相-?(?=wan))/g, '-');
+          if (!key) return;
+          const names = key.match(families) || [];
+          // "Gemini Nano Banana" is a single product name.
+          if (names.length > 1 && !(names.length === 2 && /gemini-nano-?banana/.test(key))) return null;
+          const matches = rules[kind].filter(([, pattern]) => pattern.test(key));
+          if (matches.length !== 1) return names.length ? null : undefined;
+          const [profile, , options] = matches[0];
+          return { profile, ...options };
+        }
+
+        // Generic service labels are only meaningful in their own protocol.
+        // They indicate support for a text prompt on the configured route.
+        const routes = new Map([
+          ['tencent-tts:texttovoice', 'Tencent TextToVoice'],
+          ['tencent-vod-music:minimaxmusic', 'Tencent VOD · MiniMax Music'],
+          ['tencent-vod-music:kling', 'Tencent VOD · Kling'],
+          ['tencent-vod-sfx:kling', 'Tencent VOD · Kling'],
+          ['iflytek-tts:online-tts', 'iFLYTEK Online TTS'],
+          ['iflytek-long-tts:long-text-tts', 'iFLYTEK Long Text TTS'],
+          ['kokoro-speech:kokoro', 'Kokoro Speech'],
+          ['bailian-music:fun-music', 'Fun Music']
+        ]);
+        // Display names may omit a task suffix. Accept that abbreviation only
+        // when a specific model ID has already identified the operation.
+        const shortLabels = new Map([
+          ['GPT Image', /^gpt-?image$/],
+          ['Wan 2.7 T2V', /^wan-?2-7$/],
+          ['Wan 3.0 Video', /^wan-?3-0(?:-prime)?$/],
+          ['Vidu Q1 Text', /^vidu-?q1$/]
+        ]);
+
+        // Only confirmed shutdowns on the actual first-party host. A third-party
+        // gateway or a private deployment may continue to serve the same ID.
+        function canvasRetiredOn(kind, model, baseUrl) {
+          if (kind !== 'image' || !baseUrl) return;
+          const endpoint = String(baseUrl).trim();
+          if (/^https?:\/\/api\.openai\.com(?::\d+)?(?:\/|$)/i.test(endpoint)) {
+            const key = canonical(model);
+            if (/^gpt-?image-?1$/.test(key)) return '2026-10-23';
+            if (/^(?:gpt-?image-?1-(?:mini|5)|chatgpt-image-latest)$/.test(key)) return '2026-12-01';
+          }
+          if (/^https?:\/\/generativelanguage\.googleapis\.com(?::\d+)?(?:\/|$)/i.test(endpoint)
+              && /^(?:models\/)?gemini-(?:3-pro|3\.1-flash)-image-preview$/i.test(String(model).trim())) return '2026-06-25';
+        }
+
+        function matchCanvasCapabilities(kind, model, name, protocol, baseUrl) {
+          if (!Object.hasOwn(rules, kind) || !String(model || '').trim() || canonical(model) === 'auto') return;
+          if (canvasRetiredOn(kind, model, baseUrl)) return;
+          // A workflow, not its checkpoint name, owns the input slots.
+          if (protocol === 'comfyui' || protocol === 'comfyui-audio' || protocol === 'comfyui-video') return;
+          const route = kind === 'audio' && routes.get(protocol + ':' + canonical(model));
+          if (route) return { profile: route, ...speech };
+          if (kind === 'image' && protocol === 'a1111') return { profile: 'A1111 · img2img', ...image(1, true, true) };
+          if (kind === 'image' && protocol === 'stability' && canonical(model) === 'core') {
+            return { profile: 'Stable Image Core', ...image(0) };
+          }
+          const byId = identify(kind, model);
+          const alias = shortLabels.get(byId?.profile)?.test(canonical(name))
+            ? undefined : identify(kind, name);
+          if (byId === null || byId && (alias === null || alias && byId.profile !== alias.profile)) return;
+          const result = byId || alias || undefined;
+          if (!result) return;
+          if (kind === 'image' && ['GPT Image', 'Seedream 4 / 5 Lite', 'Seedream 5 Pro / Flash / 5.5',
+              'Qwen Image 2.1', 'MOSS Image'].includes(result.profile)) result.negative = false;
+          if (kind === 'image' && protocol === 'fal' && result.profile === 'FLUX.2 Pro / Max / Flex'
+            && /(?:^|-)flux-?2-?pro$/.test(canonical(model))) return { ...result, images: 9 };
+          // The supported mask encoding depends on the actual API, not a relay alias.
+          if (kind === 'image' && result.mask && !((protocol === 'openai-images' && result.profile === 'GPT Image')
+            || (protocol === 'ideogram' && result.profile.startsWith('Ideogram ')))) {
+            return { ...result, mask: false, outpaint: false };
+          }
+          return result;
+        }
+
+        const maxValues = {
+          image: { images: 16 }, audio: { audios: 10 },
+          video: { images: 30, videos: 10, audios: 10, duration: 3600, frameDuration: 3600, multiVideoDuration: 3600 }
+        };
+        const flags = { image: ['mask', 'outpaint'], video: ['firstFrame', 'lastFrame'], audio: [] };
+        function normalizeCanvasCapabilities(kind, value) {
+          if (!Object.hasOwn(rules, kind) || !value || typeof value !== 'object' || Array.isArray(value)) return;
+          if (value.mode === 'auto') return { mode: 'auto' };
+          if (value.mode !== 'manual') return;
+          const out = { mode: 'manual', generate: value.generate !== false };
+          if (kind === 'image' && value.layout === true) out.layout = true;
+          if (kind === 'image' && value.negative === false) out.negative = false;
+          if (kind === 'video' && value.tailFrame === true) out.tailFrame = true;
+          for (const key of flags[kind]) out[key] = value[key] === true;
+          for (const [key, upper] of Object.entries(maxValues[kind])) {
+            const n = value[key];
+            if (Number.isInteger(n) && n > 0) out[key] = Math.min(upper, n);
+            else if (!/duration$/i.test(key)) out[key] = 0;
+          }
+          if (kind === 'image' && !out.images) out.outpaint = out.mask = false;
+          return out;
+        }
+
+        function canvasVideoTransport(protocol, profile) {
+          return protocol === 'seedance-ark' && profile?.startsWith('Seedance ')
+            || protocol === 'dashscope-wan3' && profile === 'Wan 3.0 Video'
+            || ['minimax-video','minimax-video-fast'].includes(protocol) && profile === 'MiniMax H3';
+        }
+
+        // Existing manual edits are independent of the protocol parameter locks.
+        function matchCanvasBatch(kind, draft) {
+          const updates = [];
+          let skipped = 0, unmatched = 0;
+          for (const model of new Set(draft.models)) {
+            if (typeof model !== 'string' || !model.trim() || canonical(model) === 'auto') continue;
+            const entry = Object.hasOwn(draft.modelOptions || {}, model) ? draft.modelOptions[model] : {};
+            if (entry?.canvasCapabilities?.mode === 'manual') { skipped++; continue; }
+            const match = matchCanvasCapabilities(kind, model, draft.names?.[model], kind === 'image' ? draft.adapter : draft.protocol, draft.baseUrl);
+            if (!match) { unmatched++; continue; }
+            updates.push([model, { ...entry, canvasCapabilities: { mode: 'auto' } }]);
+          }
+          return { updates: Object.fromEntries(updates), count: updates.length, skipped, unmatched };
+        }
+        return { matchCanvasCapabilities, normalizeCanvasCapabilities, matchCanvasBatch, canvasVideoTransport, canvasRetiredOn, canvasMaxValues: maxValues };
+      }
+    )();
+    // END GENERATED MEDIA MODEL CONTRACT
+
+    // Per-model editor features are independent of the chat picker's locks,
+    // request defaults and credentials. A batch never replaces manual settings.
+    function useCanvasOptions(kind, draft, setDraft, t, busy) {
+      const [notice, setNotice] = React.useState(null);
+      const protocol = kind === 'image' ? draft.adapter : draft.protocol;
+      function applyAll() {
+        const { updates, count, skipped, unmatched } = matchCanvasBatch(kind, draft);
+        if (count) setDraft(current => current === draft
+          ? { ...current, modelOptions: { ...current.modelOptions, ...updates } } : current);
+        setNotice({ models: draft.models, protocol, text: t('canvas.result', { count, skipped, unmatched }) });
+      }
+      function update(model, value) {
+        setNotice(null);
+        setDraft(current => {
+          const old = current.modelOptions || {};
+          const entry = { ...(hasOwn(old, model) ? old[model] : {}) };
+          if (value) entry.canvasCapabilities = normalizeCanvasCapabilities(kind, value);
+          else delete entry.canvasCapabilities;
+          const next = { ...old, [model]: entry };
+          if (!Object.keys(entry).length) delete next[model];
+          return { ...current, modelOptions: next };
+        });
+      }
+      const render = model => {
+        const saved = draft.modelOptions?.[model]?.canvasCapabilities;
+        const mode = saved?.mode || 'inherit';
+        const suggestion = matchCanvasCapabilities(kind, model, draft.names?.[model], protocol, draft.baseUrl);
+        const shutdown = canvasRetiredOn(kind, model, draft.baseUrl);
+        const status = shutdown ? t('canvas.retired', { date: shutdown }) : suggestion?.profile || t('canvas.noMatch');
+        const filmAudio = kind === 'video' && canvasVideoTransport(protocol, suggestion?.profile);
+        const manual = mode === 'manual';
+        const values = manual ? saved : suggestion;
+        const controls = { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 13 };
+        const edit = patch => update(model, { ...values, ...patch, mode: 'manual' });
+        const flag = (key, label, disabled) => h('label', { key, style: controls },
+          h('input', { type: 'checkbox', checked: key === 'negative' ? values?.negative !== false : !!values?.[key], disabled: busy || !manual || !!disabled,
+            'data-mo-canvas-field': key, onChange: e => edit({ [key]: e.target.checked }) }), label);
+        const limit = ([key, max]) => h('label', { key, style: { ...controls, justifyContent: 'space-between' } },
+          t(`canvas.${key}`), h('input', { className: MC.input, type: 'number', min: 0, max, step: 1,
+            value: values?.[key] || '', placeholder: /duration/i.test(key) ? '—' : '0', style: { width: 80, flex: 'none' },
+            disabled: busy || !manual, 'data-mo-canvas-field': key,
+            onChange: e => edit({ [key]: Number(e.target.value) }) }));
+        const canMask = ['a1111', 'comfyui', 'ideogram', 'openai-images'].includes(protocol)
+          && !(protocol === 'openai-images' && ['none', 'same'].includes(draft.protocolOptions?.edit));
+        const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))', gap: 8 };
+        const label = t('canvas.title') + ' · ' + t(`canvas.${mode}`);
+        return modelOptionSection({ kind: 'canvas', label, model, actions: [
+          h(TipButton, { className: MC.linkButton, attributes: { 'data-mo-canvas-detect': model },
+            tip: manual ? t('canvas.protected') : status,
+            disabled: busy || !suggestion || manual, onClick: e => {
+              e?.preventDefault?.();
+              e?.stopPropagation?.();
+              const panel = e?.currentTarget?.closest?.('details');
+              if (panel) panel.open = true;
+              update(model, { mode: 'auto' });
+            }
+          }, t('canvas.detect'))
+        ] },
+          h('div', { style: { ...controls, justifyContent: 'space-between', flexWrap: 'wrap' } },
+            h('span', { role: 'status', 'data-mo-canvas-match': '' }, status),
+            h('select', { className: MC.input, style: { width: 'auto' }, value: mode, disabled: busy,
+              'aria-label': t('canvas.title'), 'data-mo-canvas-mode': model, onChange: e => {
+                const key = e.target.value;
+                if (key === 'manual') return edit({});
+                update(model, key === 'auto' ? { mode: key } : null);
+              } }, ['inherit', 'auto', 'manual'].map(key =>
+                h('option', { key, value: key, disabled: key === 'auto' && !suggestion }, t(`canvas.${key}`))))),
+          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('canvas.help')),
+          mode === 'inherit' && suggestion ? h('strong', { style: { fontSize: 12 } }, t('canvas.proposed')) : null,
+          values ? h('div', { style: grid },
+            flag('generate', t('canvas.generate')),
+            kind === 'image' ? flag('negative', t('canvas.negative')) : null,
+            kind === 'image' && (manual || values.layout) ? flag('layout', t('canvas.layout'), !values.generate) : null,
+            kind === 'image' && canMask ? flag('mask', t('canvas.mask'), !values.images) : null,
+            kind === 'image' && canMask ? flag('outpaint', t('canvas.outpaint'), !values.images) : null,
+            kind === 'video' ? flag('firstFrame', t('media.referenceInput.firstFrame', { count: 1 })) : null,
+            filmAudio && suggestion?.tailFrame ? flag('tailFrame', t('canvas.tail')) : null,
+            kind === 'video' ? flag('lastFrame', t('media.referenceInput.firstLastFrames', { count: 2 })) : null
+          ) : null,
+          values ? h('div', { style: grid }, Object.entries(canvasMaxValues[kind])
+            .filter(([key]) => key !== 'audios' || kind === 'audio' || filmAudio).map(limit)) : null,
+          kind === 'image' && canMask && values ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('canvas.maskHelp')) : null
+        );
+      };
+      return {
+        render,
+        action: /^comfyui(?:-|$)/.test(protocol) ? null : h(TipButton, { className: MC.linkButton, attributes: { 'data-mo-canvas-batch': kind },
+          disabled: busy || !draft.models.some(id => id.trim() && id !== 'auto'), onClick: applyAll,
+          tip: t('canvas.help') }, t('canvas.batch')),
+        feedback: notice && notice.models === draft.models && notice.protocol === protocol
+          ? h('p', { className: MC.advancedHint, role: 'status', 'data-mo-canvas-notice': '' }, notice.text) : null
+      };
+    }
+
+    function mediaDisplayName(provider, id, t, preset) {
+      const canonical = mediaModelIdOf(preset, id);
+      const alias = canonical && listedModelName(preset?.catalogNames, canonical);
+      return listedModelName(provider?.names, id) || alias || modelDisplayName(provider, id, t, preset?.catalogNames, true);
+    }
+
+    function mediaOptionDefault(spec, value) {
+      return validMediaOption(value, spec) ? value : spec.default ?? spec.baseline;
+    }
+
+    function mediaOptionValue(value, t) {
+      return typeof value === 'boolean' ? t(value ? 'seat.on' : 'seat.off') : String(value);
+    }
+
+    /** 显示名与提交值分开，未命名的自定义音色只在编辑字段显示 ID。 */
+    function mediaOptionChoiceLabel(value, spec, t) {
+      const named = hasOwn(spec?.labels || {}, String(value)) ? spec.labels[String(value)] : '';
+      if (value === undefined) return spec.defaultLabel ? t(spec.defaultLabel) : t('quality.default');
+      if (value === spec.baseline && spec.baselineLabel) {
+        return t('media.baselineValue', { label: t(spec.baselineLabel), value });
+      }
+      return named || mediaOptionValue(value, t);
+    }
+
+    function MediaOptionTextInput({ spec, value, setValue, t, disabled, label, saveOnBlur }) {
+      const [editing, setEditing] = React.useState(false);
+      const [draft, setDraft] = React.useState();
+      const numeric = spec.type === 'number';
+      const readValue = (input) => numeric && input.value ? input.valueAsNumber : input.value;
+      const placeholder = spec.voice && editing ? t('media.voiceId')
+        : spec.default !== undefined || spec.defaultLabel || spec.voice ? mediaOptionChoiceLabel(spec.default, spec, t) : undefined;
+      return h('input', {
+        className: MC.input, disabled, type: numeric ? 'number' : 'text', 'aria-label': label,
+        step: numeric ? (spec.integer ? 1 : 'any') : undefined, min: spec.min, max: spec.max,
+        maxLength: numeric ? undefined : spec.maxLength ?? 2048,
+        value: draft ?? (spec.voice && value && !editing ? mediaOptionChoiceLabel(value, spec, t) : value),
+        placeholder, 'data-mo-media-option-input': saveOnBlur ? '' : undefined,
+        onFocus: spec.voice ? () => setEditing(true) : undefined,
+        onChange: (event) => {
+          if (saveOnBlur) setDraft(event.target.value);
+          else setValue(readValue(event.target));
+        },
+        onBlur: (event) => {
+          if (spec.voice) setEditing(false);
+          if (!saveOnBlur || draft === undefined || !event.currentTarget.validity.valid) return;
+          setDraft(undefined);
+          const next = readValue(event.currentTarget);
+          if (next !== value) return setValue(next);
+        },
+        onKeyDown: saveOnBlur ? (event) => {
+          if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.currentTarget.reportValidity()) event.currentTarget.blur();
+        } : undefined
+      });
+    }
+
+    function MediaVoicePicker({ spec, value, setValue, t, disabled, label, saveOnBlur }) {
+      const [enterId, setEnterId] = React.useState(false);
+      const choices = [...new Set([spec.default, ...Object.keys(spec.labels || {}), value])]
+        .filter((item) => typeof item === 'string' && item);
+      if (!choices.length || enterId) return h(React.Fragment, null,
+        h(MediaOptionTextInput, { spec: { ...spec, voice: false }, value, setValue, t, disabled, label: t('media.voiceId'), saveOnBlur }),
+        choices.length ? h('button', { type: 'button', className: MC.linkButton, disabled, onClick: () => setEnterId(false) },
+          label) : null);
+      return h('select', { className: MC.input + ' ' + MC.selectInput, value: value || '', disabled,
+        'aria-label': label, onChange: (event) => {
+          if (event.target.value === '') setEnterId(true);
+          else setValue(event.target.value);
+        } },
+        ...choices.map((choice) => h('option', { key: choice, value: choice }, mediaOptionChoiceLabel(choice, spec, t))),
+        h('option', { value: '' }, t('media.customVoice')));
+    }
+
+    function mediaOptionInput(spec, value, setValue, t, disabled, label, saveOnBlur, inTable = false) {
+      const choices = spec.choices || (spec.type === 'boolean' ? [true, false] : null);
+      const effective = value === '' ? (spec.default ?? '') : value;
+      if (spec.voice && !spec.choices && saveOnBlur) {
+        return h(MediaVoicePicker, { spec, value: effective, setValue, t, disabled, label, saveOnBlur });
+      }
+      if (choices) {
+        const selected = choices.includes(effective) ? effective : '';
+        const props = {
+          className: MC.input + ' ' + MC.selectInput, disabled, value: String(selected),
+          onChange: (event) => setValue(choices.find((choice) => String(choice) === event.target.value) ?? '')
+        };
+        const children = [
+          selected === '' ? h('option', { value: '', key: '' }, mediaOptionChoiceLabel(undefined, spec, t)) : null,
+          ...choices.map((choice) => h('option', { value: String(choice), key: String(choice) },
+            mediaOptionChoiceLabel(choice, spec, t)))
+        ];
+        return inTable ? h(ParamCellSelect, { ...props, children, attributes: { 'aria-label': label },
+          style: { ...COMMON_PARAM_CONTROL, paddingRight: 18 } }) : h('select', { ...props, 'aria-label': label }, ...children);
+      }
+      if (inTable) {
+        const numeric = spec.type === 'number';
+        return h(ParamCellInput, {
+          className: MC.input, style: COMMON_PARAM_CONTROL, disabled, value: effective, type: numeric ? 'number' : 'text',
+          attributes: { 'aria-label': label, placeholder: spec.voice ? t('media.voiceId') : mediaOptionChoiceLabel(spec.default, spec, t),
+            min: spec.min, max: spec.max, step: numeric ? (spec.integer ? 1 : 'any') : undefined,
+            maxLength: numeric ? undefined : spec.maxLength ?? 2048 },
+          onChange: (event) => setValue(numeric && event.target.value ? event.target.valueAsNumber : event.target.value)
+        });
+      }
+      return h(MediaOptionTextInput, { spec, value: effective, setValue, t, disabled, label, saveOnBlur });
+    }
+
+    function MediaOptionField({ spec, value, setValue, t, disabled, label, allowAuto = true, saveOnBlur, inPicker = false, codex = false }) {
+      const auto = allowAuto && value === null;
+      const lastFixed = React.useRef('');
+      const help = t('media.optionAutoHelp');
+      const input = mediaOptionInput(spec, auto ? lastFixed.current : value, setValue, t, disabled || auto, label, saveOnBlur);
+      const automatic = allowAuto ? h(AutoOptionRow, {
+        codex, label: t('seat.auto'), ariaLabel: t('media.optionAutoAria', { label }), help, checked: auto, disabled,
+        onChange: (checked) => {
+          if (checked) lastFixed.current = value;
+          return setValue(checked ? null : lastFixed.current);
+        }
+      }) : null;
+      return h('div', { className: inPicker ? undefined : MC.field, role: 'group', 'aria-label': label },
+        inPicker ? null : h('span', { className: MC.fieldLabel }, label),
+        automatic,
+        inPicker ? pickerFieldRow(label, h('div', { style: PICKER_FIELD_CONTROL }, input), { disabled: disabled || auto }) : input);
+    }
+
+    function GroupedPickerFields({ autoLabels, fields, values, defaults, onChange, language, t, disabled, saveOnBlur, codex }) {
+      const lastFixed = React.useRef({});
+      const auto = fields.every(([key]) => values[key] === null);
+      const mixed = !auto && fields.some(([key]) => values[key] === null);
+      return h(React.Fragment, null,
+        h(AutoOptionRow, {
+          codex, label: t(autoLabels.label), ariaLabel: t(autoLabels.aria),
+          description: t(autoLabels.description), help: t(autoLabels.help), checked: auto, mixed, disabled,
+          onChange: (checked) => onChange(Object.fromEntries(fields.map(([key]) => {
+            const value = values[key];
+            if (checked && value !== null) lastFixed.current[key] = value ?? '';
+            return [key, checked ? null : lastFixed.current[key] ?? value ?? ''];
+          })))
+        }),
+        fields.map(([key, spec]) => h(MediaOptionField, {
+          key, label: mediaOptionLabel(key, spec, language), t, allowAuto: false, saveOnBlur, inPicker: true,
+          disabled: disabled || values[key] === null,
+          spec: { ...spec, default: mediaOptionDefault(spec, defaults?.[key]) },
+          value: values[key] ?? lastFixed.current[key] ?? '',
+          setValue: (value) => onChange({ [key]: value })
+        })));
+    }
+
+    function mediaProtocolOf(provider) {
+      return provider?.protocol ?? provider?.presetId;
+    }
+
+    const AUDIO_TYPE_LABELS = {
+      speech: 'media.audioType.speech', music: 'media.audioType.music', 'sound-effects': 'media.audioType.soundEffects'
+    };
+    const MEDIA_REFERENCE_INPUT_LABELS = {
+      none: 'media.referenceInput.none', url: 'media.referenceInput.url', base64: 'media.referenceInput.base64',
+      'data-url': 'media.referenceInput.dataUrl', multipart: 'media.videoReference.local', json: 'media.customJson'
+    };
+    const MEDIA_SIMPLE_REFERENCE_NAMES = { audio: 'audio_url', image: 'image', video: 'video_url' };
+
+    function mediaAudioTypeOf(preset, model, explicit) {
+      if (explicit && hasOwn(AUDIO_TYPE_LABELS, explicit) && (!preset?.audioTypes || hasOwn(preset.audioTypes, explicit))) return explicit;
+      return inferMediaAudioType(preset, model) || 'speech';
+    }
+
+    function mediaModelEntryOf(provider, model) {
+      const entries = provider?.modelOptions || {};
+      return hasOwn(entries, model) ? entries[model] : {};
+    }
+
+    function useMediaModelDiscovery({ kind, t, models, names, connection, builtIn, presetNames, onAdopt }) {
+      const [state, setState] = React.useState({});
+      const [query, setQuery] = React.useState('');
+      const [flipped, setFlipped] = React.useState(() => new Set());
+      const [showAll, setShowAll] = React.useState(false);
+      const searchRef = React.useRef(null);
+      const requestRef = React.useRef(null);
+      const scopeRef = React.useRef('');
+      const scope = JSON.stringify(connection);
+      scopeRef.current = scope;
+      const current = state.scope === scope ? state : {};
+      const open = (ids, names = {}, allModels = ids, filteredCount = 0) => {
+        setQuery('');
+        setFlipped(new Set());
+        setShowAll(ids.length === 0 && allModels.length > 0);
+        setState({ scope, models: ids, names, allModels, filteredCount });
+      };
+      const fetchModels = async () => {
+        if (requestRef.current?.scope === scope) return;
+        const request = { scope };
+        requestRef.current = request;
+        setState({ scope, loading: true });
+        const isCurrent = () => requestRef.current === request && scopeRef.current === scope;
+        try {
+          const { response, data } = await fetchTimedJson('/api/mo-anything/models', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind, provider: connection })
+          }, 30000);
+          if (!isCurrent()) return;
+          if (!response.ok) throw responseError(data, response.status, 'errors.fetchModels', t);
+          const ids = Array.isArray(data.models) ? data.models : [];
+          const allModels = Array.isArray(data.allModels) ? data.allModels : ids;
+          if (!ids.length && !allModels.length) throw new Error(t('errors.noModels'));
+          open(ids, data.names, allModels, Number(data.filteredCount) || 0);
+        } catch (error) {
+          if (isCurrent()) setState({ scope, error: serverErrorText(t, error) });
+        } finally {
+          if (requestRef.current === request) requestRef.current = null;
+        }
+      };
+      const fetched = (showAll ? current.allModels : current.models) || [];
+      const discoveredNames = current.names || {};
+      const { kept, added, ...selection } = modelCandidateSelection(
+        t, fetched, discoveredNames, models, names, query, flipped, setFlipped, presetNames, true);
+      const openPreset = () => { requestRef.current = null; open(builtIn); };
+      React.useEffect(() => {
+        if (!current.models) return undefined;
+        const timer = setTimeout(() => searchRef.current?.focus(), 0);
+        return () => clearTimeout(timer);
+      }, [current.models]);
+      const close = () => setState({});
+      const dialog = h(ModelFetchDialog, {
+        ...selection, t, open: Boolean(current.models), query, onQuery: setQuery, models: fetched, presetNames, useRawId: true,
+        searchRef, showAll, onShowAll: setShowAll, filteredCount: current.filteredCount, filteredMessage: 'media.picker.filtered',
+        onClose: close,
+        onAdopt: () => {
+          if (!current.models || selection.emptiesList || scopeRef.current !== scope) return;
+          onAdopt([...kept, ...added], discoveredNames);
+          close();
+        }
+      });
+      return { state: current, fetchModels, openPreset, dialog };
+    }
+
+    function parseMediaParameterValue(text) {
+      try { return { value: JSON.parse(text) }; }
+      catch { return null; }
+    }
+
+    function mediaParameterRow(name, value) {
+      const type = typeof value === 'string' ? 'text'
+        : typeof value === 'number' || typeof value === 'boolean' ? typeof value : 'json';
+      return { name, type, text: type === 'text' ? value : JSON.stringify(value) };
+    }
+
+    function mediaParameterValue({ type, text }) {
+      if (type === 'text') return { value: text };
+      const parsed = parseMediaParameterValue(text);
+      if (!parsed || (type !== 'json' && (typeof parsed.value !== type ||
+        (type === 'number' && !Number.isFinite(parsed.value))))) return null;
+      return parsed;
+    }
+
+    function mediaRequestRows(body, t) {
+      const value = parseMediaParameterValue(body)?.value;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      return Object.entries(value).map(([name, value]) => {
+        const row = mediaParameterRow(name, value);
+        const role = typeof value === 'string' && value.match(/^\{\{\s*(prompt|model)\s*\}\}$/)?.[1];
+        if (role && t) row.description = t(role === 'prompt' ? 'form.paramPrompt' : 'form.paramModel');
+        return row;
+      });
+    }
+
+    function modelRequestBody(request) {
+      if (!request.bodyRows) return request.body;
+      const values = new Map();
+      for (const row of request.bodyRows) {
+        const parsed = mediaParameterValue(row);
+        if (!row.name.trim() || !parsed || values.has(row.name)) return null;
+        values.set(row.name, parsed.value);
+      }
+      return JSON.stringify(Object.fromEntries(values), null, 2);
+    }
+
+    function mediaParameterRowFields(t, row, index, patch, { disabled, fixed, fixedValue, types }) {
+      const suffix = ' ' + (index + 1);
+      const attributes = (field, label, extra) => ({
+        'data-param-field': field, 'aria-label': t(label) + suffix, ...extra
+      });
+      return {
+        name: { value: row.name, disabled, onChange: fixed ? undefined : (event) => patch({ name: event.target.value }),
+          attributes: attributes('name', 'form.paramName', { readOnly: fixed }) },
+        type: { value: row.type, disabled: disabled || fixed || fixedValue, types: types || JSON_PARAM_TYPES,
+          onChange: fixed || fixedValue ? undefined : (event) => patch({ type: event.target.value }),
+          attributes: attributes('type', 'form.paramType') },
+        value: { value: row.text, disabled: disabled || fixedValue, onChange: (event) => patch({ text: event.target.value }),
+          attributes: attributes('default', 'form.paramDefault', { placeholder: '—',
+            'aria-invalid': !mediaParameterValue(row) || undefined }) },
+        description: { value: row.description || '', disabled,
+          attributes: attributes('description', 'form.paramDescription', { readOnly: true, placeholder: '—' }) }
+      };
+    }
+
+    const MEDIA_PROMPT_INPUT = /\{\{\s*prompt\s*\}\}/;
+    const MEDIA_MODEL_INPUT = /^\{\{\s*model\s*\}\}$/;
+    const MEDIA_REFERENCE_INPUT = /^\{\{\s*images?\s*\}\}$/;
+    const MEDIA_VIDEO_REFERENCE_INPUT = /^\{\{\s*videos?(?:_url)?\s*\}\}$/;
+
+    function mediaInlineReference(value, kind) {
+      if (typeof value === 'string') return kind === 'image'
+        ? /\{\{\s*image\s*\}\}/.test(value) || /^\{\{\s*images\s*\}\}$/.test(value)
+        : /\{\{\s*video(?:_url)?\s*\}\}/.test(value) || /^\{\{\s*videos(?:_url)?\s*\}\}$/.test(value);
+      return Boolean(value && typeof value === 'object' && Object.values(value).some((item) => mediaInlineReference(item, kind)));
+    }
+
+    function mediaDefinedInput(value) {
+      if (typeof value === 'string') {
+        return (MEDIA_PROMPT_INPUT.test(value) ? 'prompt' : mediaTemplateBinding.exec(value)?.[1]) || '';
+      }
+      if (!value || typeof value !== 'object') return '';
+      let binding = '';
+      for (const item of Object.values(value)) {
+        const role = mediaDefinedInput(item);
+        if (role === 'prompt') return role;
+        binding ||= role;
+      }
+      return binding;
+    }
+
+    function mediaPromptFirst(t, rows) {
+      const promptRows = rows.filter(({ role }) => role === 'prompt');
+      return [
+        ...(promptRows.length ? promptRows : [{
+          role: 'prompt', key: '{{prompt}}', virtual: true,
+          row: { ...mediaParameterRow('prompt', ''), description: t('form.paramPrompt') }
+        }]),
+        ...rows.filter(({ role }) => role !== 'prompt')
+      ];
+    }
+
+    function mediaParameterActions(t, { index, name, role, disabled, inheritedLock, controls, removal, remove, exposed, removalKey = index + ':' + name }) {
+      const protectedRow = Boolean(role);
+      const marked = exposed ?? (protectedRow || controls.exposed?.includes(name));
+      return parameterRowActions(t, {
+        index, disabled, exposed: role === 'model' ? undefined : Boolean(marked),
+        exposureDisabled: protectedRow || !name,
+        onExpose: protectedRow ? undefined : () => controls.onExpose(name, !marked),
+        locked: inheritedLock || controls.locked.includes(name),
+        onLock: name ? () => controls.onLock(name) : undefined,
+        confirming: removal.pending === removalKey,
+        onRemove: !protectedRow && remove ? () => removal.confirm(removalKey, remove) : undefined
+      });
+    }
+
+    const MEDIA_INPUT_GROUP_LABELS = { size: 'form.paramSize', quality: 'form.paramQuality' };
+
+    function mediaTemplateFieldGroup(name, type, kind) {
+      const field = name.toLowerCase().replace(/[-_]/g, '');
+      if (field === 'quality' && (type === 'text' || type === 'number')) return 'quality';
+      if (kind === 'video' && ((type === 'number' && (field === 'width' || field === 'height'))
+        || (type === 'text' && ['ratio', 'aspectratio', 'size', 'resolution'].includes(field)))) return 'size';
+      return '';
+    }
+
+    function mediaInputBindingsBox(t, model, bindings, extra, boxes) {
+      const label = t('form.modelId');
+      const title = t('form.paramModel');
+      return parameterBoxLayout({ name: 'model', title, actions: boxes.action('model', title) },
+        ...(bindings.length ? bindings : [paramLine(label, h('input', {
+          className: MC.input, style: PARAM_INPUT_STYLE, value: model, readOnly: true,
+          disabled: boxes.disabled('model'), 'aria-label': label, 'data-media-model-id': ''
+        }))]), extra);
+    }
+
+    function mediaInputBindingLine(t, { name, key, marker, disabled, inheritedLock, controls, onChange, title, rowKey = key }) {
+      const label = t('form.paramName');
+      const lock = parameterRowLock(t, { disabled, locked: inheritedLock || controls.locked.includes(key),
+        onLock: key ? () => controls.onLock(key) : undefined, label: t('form.paramLock') + ': ' + name });
+      return paramLine(label, h('input', { className: MC.input, style: PARAM_INPUT_STYLE, value: name, title,
+        readOnly: !onChange, disabled, 'aria-label': label, [marker]: '', onChange }), lock, rowKey);
+    }
+
+    function mediaInputGroupBoxes(t, rows, renderRows, boxes) {
+      return Object.entries(MEDIA_INPUT_GROUP_LABELS).flatMap(([group, label]) => {
+        const entries = rows.filter((row) => row.group === group);
+        return entries.length ? [parameterBoxLayout({ name: group, title: t(label), actions: boxes.action(group, t(label)) },
+          parameterTable(t, { group, label, rows: entries.map(renderRows) }))] : [];
+      });
+    }
+
+    function MediaRequestParameterEditor({
+      request, onChange, t, inherited, controls, boxes, model, kind, modelType, referenceInputs, renderReferences
+    }) {
+      const [showJson, setShowJson] = React.useState(false);
+      const removal = useParameterRemoval();
+      const source = request.bodyRows || mediaRequestRows(request.body, t);
+      const rows = source ? source.map((row) => row.group === undefined
+        ? { ...row, group: mediaTemplateFieldGroup(row.name, row.type, kind) } : row) : source;
+      const raw = showJson || !rows;
+      const body = modelRequestBody(request);
+      const setRows = (bodyRows, rename) => onChange({ ...request, bodyRows }, rename);
+      const { image, video } = referenceInputs;
+      const indexed = (rows || []).map((row, at) => ({
+        row, at, key: row.name,
+        role: mediaDefinedInput(mediaParameterValue(row)?.value) ||
+          (image.fields.has(row.name) ? 'image' : video.fields.has(row.name) ? 'video' : '')
+      }));
+      // Split only standalone placeholders. A compound object can still contain other request settings.
+      const isModel = ({ row }) => row.type === 'text' && MEDIA_MODEL_INPUT.test(row.text);
+      const isImage = ({ row }) => image.inline && row.type === 'text' && MEDIA_REFERENCE_INPUT.test(row.text);
+      const isVideo = ({ row }) => video.inline && row.type === 'text' && MEDIA_VIDEO_REFERENCE_INPUT.test(row.text);
+      const remaining = indexed.filter((entry) => !isModel(entry) && !isImage(entry) && !isVideo(entry));
+      const patchRow = (at, row, changes) => setRows(rows.map((item, position) => position === at ? { ...item, ...changes } : item),
+        typeof changes.name === 'string' ? { from: row.name, to: changes.name } : undefined);
+      const bindingLines = (test, marker, group, readOnly) => indexed.filter(test).map(({ row, at }) =>
+        mediaInputBindingLine(t, { name: row.name, key: row.name, rowKey: at, marker, disabled: readOnly || boxes.disabled(group),
+          inheritedLock: boxes.locked(group), controls,
+          onChange: (event) => patchRow(at, row, { name: event.target.value }) }));
+      const referenceLines = (kind, reference, standalone, marker) => reference.inline
+        ? bindingLines(indexed.some(standalone) ? standalone : ({ row }) => mediaInlineReference(mediaParameterValue(row)?.value, kind),
+          marker, kind) : [];
+      const visible = raw ? [] : mediaPromptFirst(t, remaining.filter(({ row, role }) => role || !row.group));
+      const renderRow = ({ row, at, key, role, virtual }, index) => {
+        const group = role ? 'common' : row.group || 'common';
+        const inheritedLock = boxes.locked(group) || (role?.startsWith('image') && boxes.locked('image'))
+          || (role?.startsWith('video') && boxes.locked('video'));
+        const disabled = inherited || boxes.busy || inheritedLock;
+        const patch = (changes) => patchRow(at, row, changes);
+        const remove = () => setRows(rows.filter((_, position) => position !== at), { from: row.name, to: '' });
+        const removalKey = (row.group || 'common') + ':' + index + ':' + key;
+        return parameterTableRow(index, { 'data-param-bind': 'http', 'data-param-role': role || undefined }, {
+          ...mediaParameterRowFields(t, row, index, patch, { disabled, fixed: virtual, fixedValue: Boolean(role) }),
+          actions: mediaParameterActions(t, { index, name: key, role, disabled, inheritedLock, controls, removal, remove, removalKey })
+        });
+      };
+      const commonTitle = t('form.paramsCommon');
+      const commonDisabled = inherited || boxes.disabled('common');
+      const rawDisabled = commonDisabled || boxes.hasBodyLock;
+      const common = parameterBoxLayout({
+        name: 'common', title: commonTitle, invalid: body === null,
+        actions: [boxes.action('common', commonTitle), h('button', { type: 'button', className: MC.linkButton,
+          disabled: commonDisabled || !rows || body === null, onClick: () => setShowJson(!raw) },
+          t(raw ? 'form.paramsCommon' : 'media.requestBody'))]
+      },
+        raw ? h('textarea', { className: MC.input, disabled: rawDisabled, spellCheck: false, rows: 5, value: body,
+          'aria-label': t('media.requestBody'), onChange: (event) => {
+            setShowJson(true);
+            onChange({ ...request, body: event.target.value, bodyRows: undefined });
+          } }) : parameterTable(t, { rows: visible.map(renderRow) }),
+        raw ? null : addParameterButton(t, () => setRows([...rows, { ...mediaParameterRow('', ''), group: '' }]), commonDisabled),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
+          t('media.requestTemplateHint', { prompt: '{{prompt}}', model: '{{model}}' })));
+      return h(React.Fragment, null, common,
+        mediaInputBindingsBox(t, model, bindingLines(isModel, 'data-media-model-binding', 'model', inherited), modelType, boxes),
+        ...mediaInputGroupBoxes(t, (raw ? [] : remaining).filter(({ role }) => !role).map((entry) => ({ ...entry, group: entry.row.group })), renderRow, boxes),
+        renderReferences({
+           image: referenceLines('image', image, isImage, 'data-media-reference-binding'),
+           video: referenceLines('video', video, isVideo, 'data-media-video-reference-binding')
+        }));
+    }
+
+    function workflowEditorInput(t, { value, placeholder, onChange, disabled }) {
+      return h('textarea', {
+        'data-param-workflow': 'input', className: MC.input, rows: 4, spellCheck: false, disabled,
+        'aria-label': t('form.modelWorkflow'),
+        style: { fontFamily: 'var(--ds-font-family-code, ui-monospace, monospace)',
+          fontSize: 13, minHeight: 80, resize: 'vertical' },
+        value, placeholder, onChange
+      });
+    }
+
+    function workflowAnalyzeAction(t, { loading, disabled, onClick }) {
+      return h('button', { type: 'button', className: MC.addModelButton, disabled: disabled || loading, onClick },
+        t(loading ? 'form.modelMappingParsing' : 'form.modelMappingParse'));
+    }
+
+    function mediaWorkflowRows(graph) {
+      return Object.entries(graph).flatMap(([node, entry]) => {
+        const inputs = entry.inputs;
+        if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return [];
+        return Object.entries(inputs).flatMap(([key, value]) => {
+          if (!['string', 'number', 'boolean'].includes(typeof value) ||
+            (typeof value === 'string' && value.includes('{{') && mediaDefinedInput(value) !== 'prompt'
+              && !MEDIA_MODEL_INPUT.test(value))) return [];
+          return [{ ...mediaParameterRow(key, value), node, key, description: node + ' · ' + entry.class_type }];
+        });
+      });
+    }
+
+    function modelWorkflowText(workflow, params) {
+      if (!params) return workflow;
+      const graph = Object.fromEntries(Object.entries(params.graph).map(([id, node]) =>
+        [id, { ...node, ...(node.inputs && { inputs: { ...node.inputs } }) }]));
+      for (const row of params.rows) {
+        const parsed = mediaParameterValue(row);
+        if (!parsed) return null;
+        graph[row.node].inputs[row.key] = parsed.value;
+      }
+      return JSON.stringify(graph);
+    }
+
+    function ModelConfigurationNotice({ notice }) {
+      return notice ? h('p', { className: notice.error ? MC.error : MC.advancedHint,
+        role: notice.error ? 'alert' : 'status' }, notice.text) : null;
+    }
+
+    function MediaWorkflowModelInput({ workflow, params, inherited, onChange, t, boxes, actions, analyzeAction, notice, controls, kind, model, modelType, reference }) {
+      const removal = useParameterRemoval();
+      const savedParams = React.useMemo(() => {
+        if (params) return params;
+        const graph = parseMediaParameterValue(workflow || inherited)?.value;
+        if (!graph || typeof graph !== 'object' || Array.isArray(graph)
+          || Object.values(graph).some((node) => typeof node?.class_type !== 'string')) return null;
+        return { graph, rows: mediaWorkflowRows(graph) };
+      }, [params, workflow, inherited]);
+      const editedText = params?.edited ? modelWorkflowText(workflow, params) : undefined;
+      const invalid = editedText === null;
+      const showEditableRows = Boolean(params || controls.exposed.length || controls.hidden.length || controls.locked.length);
+      const entries = (savedParams?.rows || []).flatMap((row, at) => {
+        const role = mediaDefinedInput(mediaParameterValue(row)?.value);
+        const key = mediaWorkflowFieldKey(row.node, row.key);
+        if (!role && (!showEditableRows || controls.hidden.includes(key))) return [];
+        const group = role ? '' : mediaTemplateFieldGroup(row.name, row.type, kind);
+        return [{ at, key, role, group, row: role === 'prompt' ? { ...row, description: t('form.paramPrompt') } : row }];
+      });
+      const visible = mediaPromptFirst(t, entries.filter(({ role, group }) => role !== 'model' && !group));
+      const renderRow = ({ row, at, key, role, group }, index) => {
+        const box = group || 'common';
+        const disabled = boxes.disabled(box);
+        const patch = (changes) => onChange(workflow, { ...savedParams, edited: true,
+          rows: savedParams.rows.map((item, position) => position === at ? { ...item, ...changes } : item) });
+        return parameterTableRow(index, { 'data-param-bind': 'workflow', 'data-param-role': role || undefined }, {
+          ...mediaParameterRowFields(t, row, index, patch, { disabled, fixed: true, fixedValue: Boolean(role), types: [row.type] }),
+          actions: mediaParameterActions(t, { index, name: key, role, disabled, inheritedLock: boxes.locked(box), controls, removal,
+            remove: () => controls.onHide(key), removalKey: (group || 'common') + ':' + key })
+        });
+      };
+      const modelBindings = entries.filter(({ role }) => role === 'model').map(({ row, key }) =>
+        mediaInputBindingLine(t, { name: row.name, key, marker: 'data-media-model-binding', disabled: boxes.disabled('model'),
+          inheritedLock: boxes.locked('model'), controls, title: row.description }));
+      const commonTitle = t('form.paramsCommon');
+      return modelOptionSection({ kind: 'input', label: t('form.inputSettings'), actions },
+        parameterBoxLayout({ name: 'common', title: commonTitle, invalid, actions: boxes.action('common', commonTitle) },
+        h('label', { className: MC.field },
+          h('span', { className: MC.fieldLabel }, t('form.modelWorkflow')),
+          workflowEditorInput(t, { value: editedText ?? workflow, placeholder: inherited, disabled: boxes.disabled('common') || boxes.hasBodyLock,
+            onChange: (event) => onChange(event.target.value, null) })),
+        analyzeAction,
+        h(ModelConfigurationNotice, { notice }),
+        parameterTable(t, { rows: visible.map(renderRow) }),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('media.workflowHint', { prompt: '{{prompt}}' }))),
+        mediaInputBindingsBox(t, model, modelBindings, modelType, boxes),
+        ...mediaInputGroupBoxes(t, entries, renderRow, boxes), reference);
+
+    }
+
+    function MediaProtocolInput({ t, language, fields, values, optionControl, controls, boxes }) {
+      const removal = useParameterRemoval();
+      const disabled = boxes.disabled('common');
+      const visible = mediaPromptFirst(t, fields.flatMap(([key, spec]) => {
+        if (controls.hidden.includes(key)) return [];
+        const type = spec.type === 'string' ? 'text' : spec.type;
+        return [{ key, spec, row: { name: key, type, text: '', description: mediaOptionLabel(key, spec, language) } }];
+      }));
+      const rows = visible.map(({ row, key, spec, role }, index) =>
+        parameterTableRow(index, { 'data-param-bind': 'protocol', 'data-param-role': role }, {
+          ...mediaParameterRowFields(t, row, index, undefined, { disabled, fixed: true, fixedValue: Boolean(role), types: [row.type] }),
+          valueControl: spec && optionControl(key, spec, disabled),
+          actions: mediaParameterActions(t, { index, name: key, role, disabled, inheritedLock: boxes.locked('common'), controls, removal,
+            exposed: role ? true : values[key] === null, remove: () => controls.onHide(key) })
+        }));
+      const title = t('form.paramsCommon');
+      return parameterBoxLayout({ name: 'common', title, actions: boxes.action('common', title) }, parameterTable(t, { rows }));
+    }
+
+    function inheritedModelSetting({ label, overrideLabel, value, inheritLabel, disabled, onChange, marker }) {
+      return paramLine(label, h('select', { className: MC.input + ' ' + MC.selectInput, style: PARAM_INPUT_STYLE,
+        value: value ? 'override' : 'inherit', disabled, 'aria-label': label, 'data-mo-image-output-preset': marker,
+        onChange: (event) => onChange(event.target.value === 'override') },
+        h('option', { value: 'inherit' }, inheritLabel),
+        h('option', { value: 'override' }, overrideLabel)));
+    }
+
+    function mediaEnumField(spec) {
+      return Boolean(spec.voice || spec.choices?.length);
+    }
+
+    function mediaEnumBox({ t, model, title, field, spec, mappings, value, defaultValue, disabled, onUpdate, onDefault, lockAction }) {
+      const [adding, setAdding] = React.useState(false);
+      const box = 'enum:' + field;
+      const fixed = new Set(spec.choices || [spec.default, ...Object.keys(spec.labels || {})]
+        .filter((item) => typeof item === 'string' && item));
+      const mapped = new Map(mappings.map((row, index) => [row.value, index]));
+      const hidden = new Set(mappings.filter((row) => row.hidden).map((row) => row.value));
+      const choices = [...fixed].filter((value) => !hidden.has(value))
+        .map((value) => ({ value, index: mapped.get(value), fixed: true }));
+      if (!spec.choices) {
+        for (const [index, row] of mappings.entries()) {
+          if (!row.hidden && !fixed.has(row.value)) choices.push({ value: row.value, index, fixed: false });
+        }
+        for (const pick of new Set([defaultValue, value])) {
+          if (typeof pick === 'string' && pick && !fixed.has(pick) && !mapped.has(pick)) choices.push({ value: pick });
+        }
+      }
+      const selected = value === undefined ? defaultValue : value;
+      const present = new Set(choices.map((row) => row.value).filter((value) => value !== ''));
+      const restore = [...hidden];
+      const remove = (row) => {
+        const without = mappings.filter((_, at) => at !== row.index);
+        // A shipped choice can be brought back. A user-created mapping disappears from the list.
+        if (fixed.has(row.value) || row.value === defaultValue) {
+          without.push({ value: row.value, label: mappings[row.index]?.label || '', hidden: true });
+        }
+        const replacement = selected === row.value
+          ? choices.find((item) => item.value !== '' && item.value !== row.value)?.value : undefined;
+        onUpdate(without, replacement);
+      };
+      const restoreOption = (index) => {
+        if (index === '') return;
+        const value = restore[Number(index)];
+        const next = mappings.map((row) => row.value === value ? { value, label: row.label } : row);
+        onUpdate(next);
+        setAdding(false);
+      };
+      const rows = choices.map((row, offset) => {
+        const mapping = mappings[row.index];
+        const suffix = ' ' + (offset + 1);
+        const editingValue = !row.fixed && !spec.choices;
+        const change = (patch) => {
+          const next = { value: row.value, label: mapping?.label || '', ...patch };
+          const updated = row.index === undefined ? [...mappings, next] : mappings.map((entry, at) => at === row.index ? next : entry);
+          onUpdate(patch.value !== undefined && next.value !== ''
+            ? updated.filter((item) => item.value !== next.value || item === next) : updated);
+        };
+        return h('div', { key: row.fixed ? String(row.value) : 'custom:' + offset, 'data-param-grid': box + ':option',
+          'data-param-index': String(offset), style: subtableRow(offset === 0) },
+          h(ParamCellInput, { className: MC.input, style: COMMON_PARAM_CONTROL,
+            disabled, value: mapping?.label ?? (row.value === '' ? '' : mediaOptionChoiceLabel(row.value, spec, t)),
+            attributes: { 'aria-label': t('form.paramOptionLabel') + suffix, maxLength: 160, placeholder: t('form.paramOptionLabel') },
+            onChange: (event) => change({ label: event.target.value }) }),
+          editingValue ? h(ParamCellInput, { className: MC.input, style: COMMON_PARAM_CONTROL,
+            disabled, value: row.value, attributes: { 'aria-label': t('form.paramOptionValue') + suffix, placeholder: t('media.voiceId'), maxLength: spec.maxLength ?? 2048 },
+            onChange: (event) => change({ value: event.target.value }) })
+            : h(ParamLabel, { style: SUBTABLE_VALUE, text: String(row.value),
+              extra: { 'data-param-cell': 'value', 'aria-label': t('form.paramOptionValue') + suffix } }),
+          parameterMappingDefault({ name: 'media-enum-' + model + '-' + field, disabled: disabled || row.value === '',
+            checked: selected === row.value, 'aria-label': t('form.paramOptionDefault') + suffix,
+            onChange: () => onDefault(row.value) }),
+          parameterMappingActions(h(RowDeleteButton, { style: COMMON_PARAM_ACTION, disabled: disabled || (row.value !== '' && present.size <= 1),
+            tip: t('form.paramRemoveOption'), attributes: { 'aria-label': t('form.paramRemoveOption') + suffix },
+            onClick: () => remove(row) })));
+      });
+      const content = [
+        paramLine(t('form.paramName'), h('input', { className: MC.input, style: PARAM_INPUT_STYLE,
+          value: field, disabled, readOnly: true, 'aria-label': t('form.paramName') + ': ' + title })),
+        parameterMappingTable(t, box, title, rows),
+        addMappingButton(t, box, disabled || (spec.choices ? !restore.length : mappings.length >= 64), () => {
+          if (spec.choices) setAdding((open) => !open);
+          else onUpdate([...mappings, { value: '', label: '' }]);
+        }),
+        adding && restore.length ? paramLine(t('form.paramAddOption'), h('select', {
+          className: MC.input + ' ' + MC.selectInput, style: PARAM_INPUT_STYLE, value: '', disabled,
+          'aria-label': t('form.paramAddOption'), onChange: (event) => restoreOption(event.target.value)
+        }, h('option', { value: '', disabled: true }, t('form.paramAddOption')),
+          ...restore.map((value, index) => h('option', { key: String(value), value: String(index) },
+            mappings[mapped.get(value)]?.label || mediaOptionChoiceLabel(value, spec, t))))) : null
+      ];
+      return parameterBoxLayout({ name: box, title, actions: lockAction }, ...content);
+    }
+
+    function speechDeliveryBox({ t, delivery, inherited, saved, voiceSpec, voiceValues, disabled, onChange, control, lockAction }) {
+      const modeLabel = (mode) => t(`media.speechDeliveryMode.${mode}`);
+      const checked = new Set(delivery.voices || []);
+      const voiceIds = delivery.voices ? mediaVoiceIds(voiceSpec, ...voiceValues) : [];
+      const columns = { ...SUBTABLE_GRID, gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr) 88px' };
+      const supportedLabel = t('media.speechDeliveryVoice');
+      const voiceTable = delivery.mode === 'voices' && (voiceIds.length
+        ? h('div', { style: SUBTABLE_FRAME, role: 'region', 'aria-label': supportedLabel, 'data-speech-voice-table': '' },
+          h('div', { style: { ...SUBTABLE_HEAD, ...columns } },
+            commonHeadCell(t('form.paramOptionLabel'), 'label'), commonHeadCell(t('media.voiceId'), 'value'),
+            commonHeadCell(supportedLabel, 'supported')),
+          voiceIds.map((id, index) => {
+            const label = mediaOptionChoiceLabel(id, voiceSpec, t);
+            return h('div', { key: id, style: { ...subtableRow(index === 0), ...columns } },
+              h(ParamLabel, { style: SUBTABLE_VALUE, text: label, extra: { title: label } }),
+              h(ParamLabel, { style: SUBTABLE_VALUE, text: id, extra: { title: id } }),
+              h('input', { type: 'checkbox', disabled, checked: checked.has(id), style: { justifySelf: 'center' },
+                'aria-label': supportedLabel + ' · ' + label, 'data-speech-voice': id,
+                onChange: (event) => {
+                  if (event.target.checked) checked.add(id);
+                  else checked.delete(id);
+                  onChange({ mode: 'voices', voices: voiceIds.filter((voice) => checked.has(voice)) });
+                } }));
+          }))
+        : h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('media.speechDeliveryNoVoices')));
+      const title = t('media.speechDeliveryPreset');
+      return parameterBoxLayout({ name: 'speech-delivery', title: t('media.speechDelivery'), actions: lockAction },
+        paramLine(title, h('select', { className: MC.input + ' ' + MC.selectInput, style: PARAM_INPUT_STYLE,
+          'aria-label': title, disabled, value: delivery.modes.includes(saved?.mode) ? saved.mode : '',
+          onChange: (event) => {
+            const mode = event.target.value;
+            onChange(mode ? { mode, ...(mode === 'voices' && { voices: inherited.voices || [] }) } : undefined);
+          } },
+        h('option', { value: '' }, t('media.speechDeliveryDefault', { mode: modeLabel(delivery.defaultMode) })),
+        delivery.modes.map((mode) => h('option', { key: mode, value: mode }, modeLabel(mode))))),
+        voiceTable, delivery.mode !== 'none' ? control : null);
+    }
+
+    const MEDIA_REFERENCE_MODE_LABELS = {
+      first_frame: 'media.referenceInput.firstFrame',
+      first_last_frames: 'media.referenceInput.firstLastFrames',
+      reference: 'media.referenceInput.guidance'
+    };
+
+    function mediaParameterNameLine(t, { name, placeholder, disabled, onChange }) {
+      const label = t('form.paramName');
+      return paramLine(label, h('input', { className: MC.input, style: PARAM_INPUT_STYLE, value: name ?? '',
+        placeholder, disabled, readOnly: !onChange, spellCheck: false, maxLength: 256, 'aria-label': label,
+        onChange: onChange && ((event) => onChange(event.target.value)) }));
+    }
+
+    function mediaReferenceSelect(t, { label, value, choices, disabled, onChange }) {
+      return paramLine(t(label), h('select', { className: MC.input + ' ' + MC.selectInput, style: PARAM_INPUT_STYLE,
+        'aria-label': t(label), value, disabled, onChange: (event) => onChange(event.target.value) },
+        Object.entries(choices).map(([key, label]) => h('option', { key, value: key }, t(label)))));
+    }
+
+    function mediaReferenceJsonLines(t, { kind, template, disabled, onChange }) {
+      const image = kind === 'image';
+      const label = image ? 'media.referenceInput.json' : 'media.videoReference.json';
+      const source = parseMediaParameterValue(template)?.value;
+      const keys = source && typeof source === 'object' && !Array.isArray(source) ? Object.keys(source) : [];
+      return [
+        ...keys.map((name, index) => h(React.Fragment, { key: index }, mediaParameterNameLine(t, {
+          name, disabled, onChange: (next) => {
+            if (next !== name && Object.keys(source).includes(next)) return;
+            onChange(JSON.stringify(Object.fromEntries(Object.entries(source).map(([key, value]) =>
+              [key === name ? next : key, value])), null, 2));
+          }
+        }))),
+        h('textarea', { className: MC.input, rows: 5, spellCheck: false, disabled,
+          'aria-label': t(label), value: template, onChange: (event) => onChange(event.target.value) }),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t(label + 'Hint', {
+          single: image ? '{{image_url}} / {{image_base64}} / {{image_data_url}}' : '{{video_url}}',
+          multiple: image ? '{{images_url}} / {{images_base64}} / {{images_data_url}}' : '{{videos_url}}'
+        }))
+      ];
+    }
+
+    function mediaNativeReferenceDetails(t, { image, encoding, imageModes, capability }) {
+      const valueLabel = (value) => h(ParamLabel, {
+        className: MC.modelFieldLabel, style: { ...PARAM_INPUT_STYLE, whiteSpace: 'normal' }, text: value
+      });
+      const modeLabel = (role, count) => t(MEDIA_REFERENCE_MODE_LABELS[role], { count });
+      if (image) return [
+        paramLine(t('form.imageAs'), valueLabel(t(MEDIA_REFERENCE_INPUT_LABELS[encoding]))),
+        paramLine(t('media.referenceInput.modes'), valueLabel(Object.entries(imageModes).map(([role, count]) =>
+          modeLabel(role, count)).join(' / ')))
+      ];
+      const sources = [
+        t(capability.httpsOnly ? 'media.videoReference.https' : 'media.referenceInput.url'),
+        capability.supportsLocal && t('media.videoReference.local'),
+        capability.acceptsAssetId && t('media.videoReference.asset', { scheme: 'asset://' }),
+        capability.assetScheme && t('media.videoReference.asset', { scheme: capability.assetScheme + '://' }),
+        capability.acceptsRunwayUri && 'runway://'
+      ].filter(Boolean);
+      const { minSeconds, maxSeconds, maxTotalSeconds, requiredImages } = capability;
+      const duration = minSeconds !== undefined && maxSeconds !== undefined ? minSeconds + '–' + maxSeconds
+        : maxSeconds !== undefined ? '≤ ' + maxSeconds : minSeconds !== undefined ? '≥ ' + minSeconds : '';
+      const compatibleImageModes = capability.imageModes?.filter((role) => imageModes?.[role] && MEDIA_REFERENCE_MODE_LABELS[role]);
+      return [
+        paramLine(t('media.videoReference.sources'), valueLabel(sources.join(' / '))),
+        paramLine(t('media.videoReference.maxCount'), valueLabel(String(capability.maxCount))),
+        duration ? paramLine(t('media.videoReference.duration'), valueLabel(duration)) : null,
+        maxTotalSeconds !== undefined ? paramLine(t('media.videoReference.totalDuration'), valueLabel(String(maxTotalSeconds))) : null,
+        capability.formats?.length ? paramLine(t('media.videoReference.formats'), valueLabel(capability.formats.join(' / '))) : null,
+        requiredImages !== undefined ? paramLine(t('media.videoReference.requiredImages'), valueLabel(String(requiredImages))) : null,
+        compatibleImageModes?.length ? paramLine(t('media.videoReference.imageModes'),
+          valueLabel(compatibleImageModes.map((role) => modeLabel(role, requiredImages ?? imageModes[role])).join(' / '))) : null
+      ];
+    }
+
+    function mediaProtocolFieldGroup([key, spec], kind) {
+      if (spec.role === 'quality' || (key === 'quality' && !hasOwn(spec, 'role'))) return 'quality';
+      const groups = MODEL_SETTINGS[kind].picker.fieldGroups;
+      if (spec.group === 'size' || (!hasOwn(spec, 'group') && groups?.some((group) => group.key === 'size' && group.keys.includes(key)))) {
+        return 'size';
+      }
+      return '';
+    }
+
+    function mediaOptionLockBoxes(field, kind, deliveryOption) {
+      const [key, spec] = field;
+      const group = key === deliveryOption ? 'speech-delivery' : mediaProtocolFieldGroup(field, kind);
+      if (mediaEnumField(spec)) return [...(group && group !== 'quality' ? [group] : []), 'enum:' + key];
+      return [group || 'common'];
+    }
+
+    const MEDIA_RETURN_LABELS = {
+      binary: 'media.response.binary', url: 'media.response.url', base64: 'media.response.base64'
+    };
+
+    function MediaProviderForm({ provider, presets, kind, isNew, busy: saving, error, t, language, onSave, onClose }) {
+      const sourceOf = (preset) => preset?.source || 'catalog';
+      const presetGroups = {
+        catalog: presets.filter((preset) => sourceOf(preset) === 'catalog' && preset.catalogVisible !== false),
+        local: presets.filter((preset) => sourceOf(preset) === 'local')
+      };
+      const protocolLabel = (preset) => preset.labelKey ? t(preset.labelKey)
+        : (/^zh(?:-|$)/i.test(language) && preset.labelZh) || preset.label;
+      const makeDraft = (preset, sourced) => ({
+        id: provider.id, presetId: sourced ? preset?.id || '' : '', protocol: preset?.id || '',
+        name: sourced && preset ? protocolLabel(preset) : '', baseUrl: sourced ? preset?.baseUrl || '' : '',
+        models: sourced ? [...(preset?.catalogModels || preset?.models || [])] : [], names: {}, modelOptions: {}, auth: {}, modelsPath: '',
+        options: {}, workflow: '', request: { path: '', body: '{\n  "model": "{{model}}",\n  "prompt": "{{prompt}}"\n}', responseType: '',
+          responsePath: '' }, output: null,
+        apiKey: '', credentials: {}, clearCredentials: false
+      });
+      const [mode, setMode] = React.useState('catalog');
+      const [advanced, setAdvanced] = React.useState(() => isNew && presetGroups.catalog[0]?.baseUrl === '');
+      const [submitIssue, setSubmitIssue] = React.useState('');
+      const [optionsFor, setOptionsFor] = React.useState('');
+      const [convertConfirm, setConvertConfirm] = React.useState(false);
+      const [justConverted, setJustConverted] = React.useState(false);
+      const [protocolNote, setProtocolNote] = React.useState('');
+      const [modelNotice, setModelNotice] = React.useState(null);
+      const [configuring, setConfiguring] = React.useState(false);
+      const configurationRequest = React.useRef(null);
+      const configurationDraft = React.useRef(null);
+      const busy = saving || configuring;
+      const [protocolExpansion, setProtocolExpansion] = React.useState('');
+      const [draft, setDraft] = React.useState(() => {
+        if (isNew) return makeDraft(presetGroups.catalog[0], true);
+        const adapter = presets.find((item) => item.id === mediaProtocolOf(provider));
+        // provider.credentials 是「哪些已保存」的布尔表，草稿里的 credentials 要放用户这次输入的值，
+        // 两者混在一起会让输入框显示成 true。
+        return {
+          ...makeDraft(adapter, false), ...provider, protocol: mediaProtocolOf(provider),
+          credentials: {}, clearCredentials: false
+        };
+      });
+      configurationDraft.current = draft;
+      React.useEffect(() => () => { configurationDraft.current = null; }, []);
+      const adapter = presets.find((item) => item.id === draft.protocol);
+      const presetSourced = !!draft.presetId;
+      const workspaceTemplate = kind === 'audio' && presetSourced
+        && adapter?.baseUrlPlaceholder?.includes('{WorkspaceId}') ? adapter.baseUrlPlaceholder : '';
+      const [workspacePrefix, workspaceSuffix] = workspaceTemplate.split('{WorkspaceId}');
+      const workspaceBaseUrl = draft.baseUrl.trim().replace(/\/+$/, '');
+      const storedWorkspaceId = workspaceTemplate && workspaceBaseUrl.startsWith(workspacePrefix) && workspaceBaseUrl.endsWith(workspaceSuffix)
+        ? workspaceBaseUrl.slice(workspacePrefix.length, -workspaceSuffix.length) : '';
+      const workspaceId = draft.workspaceId ?? storedWorkspaceId;
+      const originOf = (url) => {
+        try { return new URL(url).origin; } catch { return ''; }
+      };
+      const keySaved = provider.keyConfigured && draft.protocol === mediaProtocolOf(provider)
+        && originOf(provider.baseUrl) === originOf(draft.baseUrl);
+      const patch = (next) => setDraft((current) => ({ ...current, ...next }));
+      const updateRequest = (request) => { setSubmitIssue(''); patch({ request }); };
+      const resetEditor = () => {
+        setAdvanced(false); setOptionsFor(''); setProtocolNote(''); setProtocolExpansion(''); setModelNotice(null);
+      };
+      const switchMode = (next) => {
+        if (busy || next === mode) return;
+        setSubmitIssue('');
+        setMode(next);
+        resetEditor();
+        const preset = presetGroups[next]?.[0];
+        if (preset?.baseUrl === '') setAdvanced(true);
+        setDraft(makeDraft(preset, next !== 'custom'));
+      };
+      const choosePreset = (id) => {
+        const preset = presets.find((item) => item.id === id);
+        setSubmitIssue('');
+        setOptionsFor('');
+        setModelNotice(null);
+        if (preset?.baseUrl === '') setAdvanced(true);
+        setDraft(makeDraft(preset, true));
+      };
+      const changeProtocol = (id) => {
+        if (id === draft.protocol) return;
+        const next = makeDraft(presets.find((item) => item.id === id), false);
+        patch({ protocol: id, options: {}, auth: next.auth, modelOptions: {}, request: next.request, output: next.output,
+          modelsPath: '', workflow: '', credentials: {}, clearCredentials: false });
+        setSubmitIssue('');
+        setProtocolNote('');
+        setModelNotice(null);
+      };
+      const detectProtocol = () => {
+        const base = draft.baseUrl.trim().replace(/\/+$/, '');
+        const matches = presets.filter((item) => base && item.baseUrl === base
+          && (item.catalogVisible !== false || item.id === draft.protocol));
+        const match = matches.find((item) => item.id === draft.protocol) || (matches.length === 1 ? matches[0] : null);
+        if (match) changeProtocol(match.id);
+        setProtocolNote(match ? t('form.detectProtocolVerified', { protocol: protocolLabel(match) }) : t('media.protocolUnknown'));
+      };
+      const normalizedOptions = (options) => Object.fromEntries(Object.entries(options || {}).filter(([, value]) => value !== ''));
+      const connectionDraft = () => {
+        const next = { id: draft.id, presetId: draft.presetId, protocol: draft.protocol, auth: draft.auth,
+          baseUrl: draft.baseUrl.trim(), modelsPath: draft.modelsPath.trim() };
+        if (draft.apiKey.trim()) next.apiKey = draft.apiKey.trim();
+        const typed = Object.fromEntries(Object.entries(draft.credentials || {})
+          .filter(([, value]) => typeof value === 'string' && value.trim()).map(([name, value]) => [name, value.trim()]));
+        if (draft.clearCredentials) next.clearCredentials = true;
+        if (Object.keys(typed).length) next.credentials = typed;
+        return next;
+      };
+      const submit = (event) => {
+        event.preventDefault();
+        if (!adapter || busy) return;
+        if (!draft.baseUrl.trim() && !adapter.baseUrl) {
+          setAdvanced(true);
+          setSubmitIssue(t(workspaceTemplate ? 'media.workspaceRequired' : 'media.baseUrlRequired'));
+          return;
+        }
+        if (adapter.setup === 'request' && !draft.request.responseType) {
+          setAdvanced(true);
+          setSubmitIssue(t('form.outputPreset.required', { operation: t(kind === 'audio' ? 'media.category.audio' : 'media.category.video') }));
+          return;
+        }
+        const models = [...new Set(draft.models.map((model) => model.trim()).filter(Boolean))];
+        const draftIds = draft.models.filter((id) => id.trim());
+        const modelEntries = [];
+        for (const id of draftIds) {
+          if (!hasOwn(draft.modelOptions, id)) continue;
+          const entry = draft.modelOptions[id];
+          const { workflowParams, ...saved } = entry;
+          const next = { ...saved, options: normalizedOptions(entry.options) };
+          if (entry.referenceFields) next.referenceFields = Object.fromEntries(Object.entries(entry.referenceFields)
+            .filter(([, field]) => field).map(([key, field]) => [key, {
+              ...field, name: field.name.trim() || MEDIA_SIMPLE_REFERENCE_NAMES[key]
+            }]));
+          if (adapter.setup === 'workflow' && workflowParams?.edited) {
+            const workflow = modelWorkflowText(entry.workflow, workflowParams);
+            if (workflow === null) {
+              setAdvanced(true);
+              setOptionsFor(id);
+              setSubmitIssue(t('media.requestParamsInvalid'));
+              return;
+            }
+            next.workflow = workflow;
+          }
+          if (adapter.setup === 'request' && entry.request) {
+            const body = modelRequestBody(entry.request);
+            if (body === null) {
+              setAdvanced(true);
+              setOptionsFor(id);
+              setSubmitIssue(t('media.requestParamsInvalid'));
+              return;
+            }
+            next.request = { path: entry.request.path, body };
+          }
+          if (adapter.id === 'custom-video') {
+            const body = next.request?.body ?? modelRequestBody(draft.request);
+            const template = parseMediaParameterValue(body)?.value;
+            for (const key of ['image', 'video']) {
+              const mode = entry[key + 'Input'];
+              if (mode && mode !== 'none' && mode !== 'json' && entry.referenceEnabled?.[key] !== false
+                && !entry.referenceFields?.[key] && !mediaInlineReference(template, key)) {
+                next.referenceFields = { ...next.referenceFields, [key]: { name: MEDIA_SIMPLE_REFERENCE_NAMES[key] } };
+              }
+            }
+          }
+          modelEntries.push([id.trim(), next]);
+        }
+        const modelOptions = Object.fromEntries(modelEntries);
+        const names = Object.fromEntries(draftIds.map((id) => [id.trim(), hasOwn(draft.names, id) ? draft.names[id] : '']));
+        const next = { ...connectionDraft(), name: draft.name.trim(), models, names, modelOptions, options: normalizedOptions(draft.options) };
+        if (adapter.setup === 'workflow' && draft.workflow) next.workflow = draft.workflow;
+        if (adapter.setup === 'request') {
+          const body = modelRequestBody(draft.request);
+          if (body === null) {
+            setAdvanced(true);
+            setSubmitIssue(t('media.requestParamsInvalid'));
+            return;
+          }
+          const { bodyRows: _bodyRows, ...request } = draft.request;
+          next.request = { ...request, body };
+        } else if (draft.output?.responseType) next.output = draft.output;
+        return onSave(next);
+      };
+      const field = (labelKey, control, key) => providerField(t(labelKey), control, key);
+      const input = (key, extra = {}) => h('input', {
+        className: MC.input, value: draft[key], disabled: busy,
+        onChange: (event) => patch({ [key]: event.target.value }), ...extra
+      });
+      const onAdvancedToggle = (event) => setAdvanced(event.currentTarget.open);
+      // 由适配器签名的预设仍需填写密钥，即使不使用通用的鉴权请求头。
+      const keyField = draft.auth?.mode === 'none' && !adapter?.keyRequired ? null :
+        field(draft.auth?.mode === 'basic' ? 'form.authBasicCredential' : 'form.apiKey', input('apiKey', {
+          type: 'password', autoComplete: 'new-password',
+          placeholder: t(keySaved ? 'form.keySaved' : adapter?.optionalKey ? 'media.keyOptional' : 'form.keyEnter')
+        }));
+      // 预设声明的额外凭据（豆包 appid、腾讯 SecretId、讯飞 appSecret…）：每个字段独立一格，
+      // 与密钥同等对待——值只上行、回显只有「已保存」。
+      const credentialSpecs = Array.isArray(adapter?.credentials) ? adapter.credentials : [];
+      const savedCredentials = !isNew && draft.protocol === mediaProtocolOf(provider)
+        ? (provider.credentials || {}) : {};
+      const credentialLabel = (entry) => (/^zh(?:-|$)/i.test(language) && entry.labelZh) || entry.label || entry.name;
+      // 提示文字跟着字段名走：写「应用 ID」「API Secret」，不再重复一句 API Key。
+      const credentialPlaceholder = (entry) => t(savedCredentials[entry.name] ? 'media.credentialSaved' : 'media.credentialEnter')
+        .replace('{name}', credentialLabel(entry));
+      const credentialDocsLink = (entry) => !entry.docs ? null : h('a', {
+        href: entry.docs, target: '_blank', rel: 'noopener noreferrer', 'data-mo-image-credential-docs': entry.name,
+        style: {
+          fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-state-business-primary, LinkText)',
+          textDecoration: 'underline', whiteSpace: 'nowrap'
+        }
+      }, t('media.credentialDocs'));
+      const credentialField = (entry) => h('div', { className: MC.field, key: 'credential.' + entry.name,
+        'data-mo-image-credential': entry.name },
+        // 链接紧跟着 label 走，不推到行尾——它说的是「这个值去哪拿」，属于 label 的一部分。
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+          h('label', { className: MC.fieldLabel }, credentialLabel(entry)),
+          credentialDocsLink(entry)),
+        h('input', {
+          className: MC.input, type: entry.secret ? 'password' : 'text', autoComplete: 'off',
+          value: draft.credentials?.[entry.name] || '', disabled: busy || draft.clearCredentials,
+          placeholder: credentialPlaceholder(entry),
+          onChange: (event) => patch({ credentials: { ...draft.credentials, [entry.name]: event.target.value } })
+        }));
+      const credentialsField = !credentialSpecs.length ? null : h(React.Fragment, null,
+        ...credentialSpecs.map(credentialField),
+        credentialSpecs.some((entry) => savedCredentials[entry.name]) ? h('label', { className: MC.field },
+          h('span', { className: MC.fieldLabel }, t('media.clearCredentials')),
+          h('input', { type: 'checkbox', checked: draft.clearCredentials, disabled: busy,
+            onChange: (event) => patch({ clearCredentials: event.target.checked }) })) : null);
+      const nameField = field('form.displayName', input('name', { placeholder: t('form.displayName') }));
+      const workspaceField = workspaceTemplate ? field('media.workspaceId', h('input', {
+        className: MC.input, value: workspaceId, disabled: busy, spellCheck: false,
+        'aria-label': t('media.workspaceId'),
+        onChange: (event) => {
+          const workspaceId = event.target.value;
+          const id = workspaceId.trim();
+          const valid = /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(id);
+          setSubmitIssue('');
+          patch({ workspaceId, baseUrl: valid ? workspaceTemplate.replace('{WorkspaceId}', id) : '' });
+        }
+      })) : null;
+      const urlField = field('form.baseUrl', input('baseUrl', {
+        type: 'url', placeholder: adapter?.baseUrlPlaceholder || adapter?.baseUrl || 'https://gateway.example/v1',
+        onChange: (event) => {
+          patch({ baseUrl: event.target.value, ...(workspaceTemplate && { workspaceId: undefined }) });
+          setProtocolNote('');
+          setSubmitIssue('');
+        }
+      }));
+      const updateModelId = (index, id) => {
+        const models = draft.models.slice();
+        const previous = models[index];
+        if (previous === id) return;
+        models[index] = id;
+        const remap = (entries) => {
+          if (!hasOwn(entries, previous) || models.includes(previous)) return entries;
+          const next = { ...entries, ...(id && !hasOwn(entries, id) && { [id]: entries[previous] }) };
+          delete next[previous];
+          return next;
+        };
+        if (optionsFor && optionsFor === previous) setOptionsFor(id);
+        patch({ models, names: remap(draft.names), modelOptions: remap(draft.modelOptions) });
+      };
+      const updateModelName = (index, name) => patch({ names: { ...draft.names, [draft.models[index]]: name } });
+      const replaceModels = (models, discoveredNames = {}) => {
+        const names = Object.fromEntries(models.map((id) => [id,
+          (hasOwn(draft.names, id) && draft.names[id]) || (hasOwn(discoveredNames, id) && discoveredNames[id]) || ''
+        ]));
+        const modelOptions = Object.fromEntries(models.filter((id) => hasOwn(draft.modelOptions, id))
+          .map((id) => [id, draft.modelOptions[id]]));
+        if (!models.includes(optionsFor)) setOptionsFor('');
+        patch({ models, names, modelOptions });
+      };
+      const moveModel = (from, to) => {
+        if (from === to || from < 0 || to < 0 || to >= draft.models.length) return;
+        const models = draft.models.slice();
+        models.splice(to, 0, models.splice(from, 1)[0]);
+        patch({ models });
+      };
+      const patchModel = (model, next) => setDraft((current) => ({
+        ...current, modelOptions: { ...current.modelOptions, [model]: { ...current.modelOptions[model], ...next } }
+      }));
+      const workflowField = (value, onChange, placeholder) => field('form.modelWorkflow', h(React.Fragment, null,
+        h('textarea', { className: MC.input, rows: 6, spellCheck: false, disabled: busy, value, placeholder,
+          onChange: (event) => onChange(event.target.value) }),
+        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
+          t('media.workflowHint', { prompt: '{{prompt}}' }))));
+      const requestField = (request, update, key, { label, choices, placeholder, style, disabled = busy }) => {
+        const props = { className: MC.input, 'aria-label': t(label), disabled, style, value: request[key] || '',
+          onChange: (event) => update({ ...request, [key]: event.target.value }) };
+        if (choices) return h('select', { ...props, className: MC.input + ' ' + MC.selectInput },
+          choices.map(([value, label, disabled]) => h('option', { key: value, value, disabled }, label)));
+        return h('input', { ...props, placeholder });
+      };
+      const modelWorkflow = adapter?.setup === 'workflow';
+      const modelOutput = adapter?.setup === 'request';
+      const outputFields = (output, update, { returnFormats = adapter?.returnFormats || [],
+        emptyLabel = 'form.outputPreset.protocol', required = false, disabled = busy } = {}) => {
+        const current = output || {};
+        const outputField = (label, key, options) => field(label,
+          requestField(current, update, key, { label, disabled, ...options }), key);
+        return [
+          outputField('media.returnFormat', 'responseType', {
+            disabled: disabled || !returnFormats.length,
+            choices: [['', t(emptyLabel), required], ...returnFormats.map((mode) => [mode, t(MEDIA_RETURN_LABELS[mode])])]
+          }),
+          current.responseType === 'url' || current.responseType === 'base64'
+            ? outputField('media.responsePath', 'responsePath', {
+              placeholder: current.responseType === 'url' ? 'data.0.url' : 'data.0.b64_json'
+            }) : null
+        ];
+      };
+      const providerOutputFields = modelOutput ? outputFields(draft.request, updateRequest, {
+        emptyLabel: 'form.protocolUnset', required: true
+      }) : outputFields(draft.output, (output) => { setSubmitIssue(''); patch({ output }); }, {
+        emptyLabel: adapter ? 'form.outputPreset.protocol' : 'form.protocolUnset'
+      });
+      const audioTypes = Object.keys(adapter?.audioTypes || {});
+      const canChooseAudioType = kind === 'audio' && audioTypes.length > 1 && (!presetSourced || modelWorkflow);
+      const savedProviderOptions = Object.entries(adapter?.options || {})
+        .filter(([key]) => key !== adapter.speechDelivery?.option && hasOwn(draft.options, key)).map(([key, spec]) => h(MediaOptionField, {
+          key, label: mediaOptionLabel(key, spec, language), t, disabled: busy, allowAuto: false,
+          spec, value: draft.options[key],
+          setValue: (value) => patch({ options: { ...draft.options, [key]: value } })
+        }));
+      const copyRequest = () => ({
+        path: draft.request.path, body: draft.request.body, bodyRows: draft.request.bodyRows
+      });
+      const optionsOf = (id, type) => Object.entries(mediaOptionSpecFor(adapter, id, type));
+      const providerOptionsOf = (type) => !adapter?.defaultAudioType || type === adapter.defaultAudioType ? draft.options : {};
+      const lockDefault = (section) => section === 'input' ? presetSourced && !modelWorkflow
+        : section === 'output' ? presetSourced
+          : Boolean(adapter && !modelOutput && (modelWorkflow || !presetSourced) && hasOwn(MEDIA_SIMPLE_REFERENCE_NAMES, section));
+      const locked = (entry, section) => entry.locked?.[section] ?? lockDefault(section);
+      const locksBody = (entry, keys) => keys.some((key) => locked(entry, key));
+      const hasBodyLock = (entry) => locksBody(entry, ['model', 'size', 'quality'])
+        || (adapter?.id === 'custom-video' && ['image', 'video'].some((key) => {
+          const mode = entry[key + 'Input'];
+          return mode && mode !== 'none' && mode !== 'json' && !entry.referenceFields?.[key] && locked(entry, key);
+        }));
+      const toggleModelLock = (id, entry, section) => {
+        const next = { ...entry.locked };
+        const value = !locked(entry, section);
+        if (value === lockDefault(section)) delete next[section];
+        else next[section] = value;
+        patchModel(id, { locked: next });
+      };
+      const analyzeMediaWorkflow = async (id) => {
+        if (busy || configurationRequest.current) return;
+        const entry = mediaModelEntryOf(draft, id);
+        if (locksBody(entry, ['input', 'common']) || hasBodyLock(entry)) return;
+        const request = {};
+        configurationRequest.current = request;
+        setConfiguring(true);
+        setModelNotice(null);
+        try {
+          const edited = entry.workflowParams?.edited;
+          const text = edited ? modelWorkflowText(entry.workflow, entry.workflowParams) : (entry.workflow || draft.workflow);
+          if (text === null) throw new Error(t('media.requestParamsInvalid'));
+          if (!text?.trim()) throw new Error(t('media.modelConfigNeedsWorkflow'));
+          const { response, data } = await fetchTimedJson('/api/mo-anything/workflow', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workflow: text })
+          }, 15000);
+          if (configurationDraft.current !== draft) return;
+          if (!response.ok) throw responseError(data, response.status, 'media.configHttp', t);
+          const workflowParams = { graph: data.graph, rows: mediaWorkflowRows(data.graph), edited: false };
+          setDraft((previous) => previous === draft ? { ...previous, modelOptions: {
+            ...previous.modelOptions, [id]: { ...entry, ...(edited ? { workflow: text } : {}), workflowParams, hiddenParams: [] }
+          } } : previous);
+          setModelNotice({ id, text: t('media.modelConfigured') });
+        } catch (failure) {
+          if (configurationDraft.current === draft) setModelNotice({ id, text: serverErrorText(t, failure), error: true });
+        } finally {
+          if (configurationRequest.current === request) {
+            configurationRequest.current = null;
+            if (configurationDraft.current) setConfiguring(false);
+          }
+        }
+      };
+      const configureMediaModels = (ids, bulk = false) => {
+        if (busy || !ids.length) return;
+        const notify = (key, error = false, params) => setModelNotice({ id: bulk ? '' : ids[0], text: t(key, params), error });
+        const entries = ids.map((id) => [id, mediaModelEntryOf(draft, id)]);
+        const eligible = entries.filter(([, entry]) => !locked(entry, 'input'));
+        if (!eligible.length) return notify('form.bulkConfigSkipped');
+        const canCopyRequest = (entry) => !entry.request && !locksBody(entry, ['request', 'common']) && !hasBodyLock(entry);
+        const needsTemplate = modelOutput && eligible.some(([, entry]) => canCopyRequest(entry));
+        if (needsTemplate && (!/^\/(?!\/)[^\\\s#]*$/.test(draft.request.path.trim()) || !mediaRequestRows(modelRequestBody(draft.request)))) {
+          return notify('media.modelConfigNeedsRequest', true);
+        }
+
+        const updates = [];
+        let matched = 0;
+        for (const [id, entry] of eligible) {
+          if (modelOutput) {
+            if (canCopyRequest(entry)) updates.push([id, { ...entry, request: copyRequest() }]);
+            matched++;
+            continue;
+          }
+          const type = mediaAudioTypeOf(adapter, id, entry.audioType);
+          const providerOptions = providerOptionsOf(type);
+          const fields = optionsOf(id, type);
+          const deliveryOption = type === 'speech' && mediaSpeechDelivery(adapter, id, entry.speechDelivery).option;
+          const editable = fields.filter((field) => !locksBody(entry, mediaOptionLockBoxes(field, kind, deliveryOption))
+            && !entry.lockedParams?.includes(field[0]));
+          const editableKeys = new Set(editable.map(([key]) => key));
+          const hiddenParams = (entry.hiddenParams || []).filter((key) => !editableKeys.has(key));
+          if (fields.length) matched++;
+          const defaults = editable.map(([key, spec]) => [key, mediaMappedSpec(spec, entry.optionMappings?.[key])])
+            .filter(([key, spec]) => spec.default !== undefined
+            && !hasOwn(entry.options || {}, key)
+            && (providerOptions[key] === undefined || mediaOptionDefault(spec, providerOptions[key]) !== providerOptions[key]));
+          if (defaults.length || hiddenParams.length !== (entry.hiddenParams || []).length) updates.push([id, { ...entry, hiddenParams, options: {
+            ...Object.fromEntries(defaults.map(([key, spec]) => [key, spec.default])), ...entry.options
+          } }]);
+        }
+        if (updates.length) {
+          setDraft((previous) => previous === draft
+            ? { ...previous, modelOptions: { ...previous.modelOptions, ...Object.fromEntries(updates) } } : previous);
+        }
+        if (!updates.length) notify(matched ? 'media.modelConfigNoChanges' : 'media.modelConfigNoDefaults');
+        else if (bulk) notify('media.modelConfigBulk', false, { count: updates.length });
+        else notify('media.modelConfigured');
+      };
+      const canvas = useCanvasOptions(kind, draft, setDraft, t, busy);
+      const renderModelOptions = (id) => {
+        const entry = hasOwn(draft.modelOptions, id) ? draft.modelOptions[id] : {};
+        const type = mediaAudioTypeOf(adapter, id, entry.audioType);
+        const fields = optionsOf(id, type);
+        const inheritedDelivery = type === 'speech' && adapter?.speechDelivery ? mediaSpeechDelivery(adapter, id) : undefined;
+        const delivery = inheritedDelivery && mediaSpeechDelivery(adapter, id, entry.speechDelivery);
+        const inputFields = fields.filter(([key]) => key !== delivery?.option && !entry.hiddenParams?.includes(key));
+        const groups = { '': [], size: [], quality: [] };
+        for (const field of inputFields) groups[mediaProtocolFieldGroup(field, kind)].push(field);
+        const providerOptions = providerOptionsOf(type);
+        const inputLocked = locked(entry, 'input');
+        const outputLocked = locked(entry, 'output');
+        const outputDisabled = busy || outputLocked;
+        const sectionLock = (section, label, locked, inheritedLock = false) => modelSectionLock(t, {
+          kind: section, label, locked, disabled: busy || inheritedLock, onClick: () => toggleModelLock(id, entry, section),
+          marker: section === 'input' ? { 'data-mo-image-params-lock': '' } :
+            { 'data-lock-key': section === 'output' ? 'operations' : section }
+        });
+        const boxLocked = (key, parent) => inputLocked || locked(entry, key) || Boolean(parent && locked(entry, parent));
+        const boxes = {
+          busy, locked: boxLocked, disabled: (key, parent) => busy || boxLocked(key, parent),
+          action: (key, title, parent) => sectionLock(key, title, boxLocked(key, parent), inputLocked || Boolean(parent && locked(entry, parent))),
+          hasBodyLock: hasBodyLock(entry)
+        };
+        const inputActions = [
+          modelWorkflow ? null : modelConfigureButton(t, () => configureMediaModels([id]), { disabled: saving || !adapter || inputLocked, reveal: true }),
+          sectionLock('input', t('form.inputSettings'), inputLocked)
+        ];
+        const notice = modelNotice?.id === id ? modelNotice : null;
+        const exposed = entry.exposedParams || [];
+        const lockedParams = entry.lockedParams || [];
+        const hiddenParams = entry.hiddenParams || [];
+        const controls = {
+          exposed, locked: lockedParams, hidden: hiddenParams,
+          onExpose: (name, value) => {
+            if (modelOutput || modelWorkflow) {
+              const fields = value ? [...new Set([...exposed, name])] : exposed.filter((key) => key !== name);
+              patchModel(id, { exposedParams: fields });
+              return;
+            }
+            const options = { ...entry.options };
+            if (value) options[name] = null;
+            else delete options[name];
+            patchModel(id, { options });
+          },
+          onLock: (name) => patchModel(id, { lockedParams: lockedParams.includes(name)
+            ? lockedParams.filter((key) => key !== name) : [...lockedParams, name] }),
+          onHide: (name) => {
+            const options = { ...entry.options };
+            delete options[name];
+            patchModel(id, { options, hiddenParams: [...hiddenParams, name],
+              exposedParams: exposed.filter((key) => key !== name), lockedParams: lockedParams.filter((key) => key !== name) });
+          }
+        };
+        const optionControl = (key, spec, disabled) => {
+          const value = entry.options?.[key];
+          const currentSpec = value === null ? { ...spec, default: undefined, defaultLabel: 'seat.auto' }
+            : { ...spec, default: mediaOptionDefault(spec, providerOptions[key]) };
+          return mediaOptionInput(currentSpec, value ?? '', (next) => {
+            setSubmitIssue('');
+            patchModel(id, { options: { ...entry.options, [key]: next } });
+          }, t, disabled, mediaOptionLabel(key, spec, language), false, true);
+        };
+        const enumBox = ([key, spec], parent) => {
+          const box = 'enum:' + key;
+          const title = mediaOptionLabel(key, spec, language);
+          return h(mediaEnumBox, { key, t, model: draft.id + '-' + id, title, field: key, spec,
+            lockAction: boxes.action(box, title, parent),
+            mappings: entry.optionMappings?.[key] || [], value: entry.options?.[key],
+            defaultValue: mediaOptionDefault(mediaMappedSpec(spec, entry.optionMappings?.[key]), providerOptions[key]), disabled: boxes.disabled(box, parent),
+            onUpdate: (rows, replacement) => patchModel(id, { optionMappings: { ...entry.optionMappings, [key]: rows },
+              ...(replacement !== undefined && { options: { ...entry.options, [key]: replacement } }) }),
+            onDefault: (value) => patchModel(id, { options: { ...entry.options, [key]: value } }) });
+        };
+        const speechField = delivery && fields.find(([key]) => key === delivery.option);
+        const voiceSpec = delivery && fields.find(([key]) => key === 'voice')?.[1];
+        const namedOption = ([key, spec], box) => h(React.Fragment, { key },
+          mediaParameterNameLine(t, { name: key, disabled: boxes.disabled(box) }),
+          paramLine(mediaOptionLabel(key, spec, language), optionControl(key, spec, boxes.disabled(box))));
+        const speechGroup = 'speech-delivery';
+        const speechControl = speechField && (mediaEnumField(speechField[1]) ? enumBox(speechField, speechGroup)
+          : namedOption(speechField, speechGroup));
+        const speechBox = delivery && speechDeliveryBox({ t, delivery, inherited: inheritedDelivery, saved: entry.speechDelivery,
+          voiceSpec: voiceSpec && mediaMappedSpec(voiceSpec, entry.optionMappings?.voice),
+          voiceValues: [entry.options?.voice, providerOptions.voice], disabled: boxes.disabled(speechGroup), control: speechControl,
+          lockAction: boxes.action(speechGroup, t('media.speechDelivery')),
+          onChange: (speechDelivery) => patchModel(id, { speechDelivery }) });
+        const typeSelect = canChooseAudioType ? paramLine(t('media.audioType'),
+          h('select', { className: MC.input + ' ' + MC.selectInput, style: PARAM_INPUT_STYLE,
+            'aria-label': t('media.audioType'), value: type, disabled: boxes.disabled('model') || outputDisabled,
+            onChange: (event) => {
+              const audioType = event.target.value;
+              const modes = adapter.audioTypes[audioType]?.returnFormats ?? adapter.returnFormats;
+              const output = entry.output?.responseType && !modes?.includes(entry.output.responseType) ? null : entry.output;
+              patchModel(id, { audioType, options: {}, output });
+            } },
+            audioTypes.map((value) =>
+              h('option', { key: value, value }, t(AUDIO_TYPE_LABELS[value]))))
+        ) : null;
+        const canonical = kind === 'video' ? mediaModelIdOf(adapter, id)
+          ?? (hasOwn(adapter?.imageModes || {}, id) ? id : undefined) : undefined;
+        const customVideo = adapter?.id === 'custom-video';
+        const nativeImage = adapter?.imageInputs?.[canonical];
+        const nativeVideo = adapter?.videoReferences?.[canonical];
+        const imageModes = adapter?.imageModes?.[canonical] || {};
+        const imageInput = entry.imageInput || (customVideo ? 'none'
+          : nativeImage && nativeImage !== 'none' ? nativeImage : entry.referenceFields?.image ? 'url' : 'none');
+        const videoInput = entry.videoInput || (nativeVideo || entry.referenceFields?.video ? 'url' : 'none');
+        const templateFields = (mode, template) => new Set(mode === 'json' && template
+          ? Object.keys(parseMediaParameterValue(template)?.value || {}) : []);
+        const setReference = (next) => { setSubmitIssue(''); patchModel(id, next); };
+        const renderReference = (key, bindings = []) => {
+          const image = key === 'image';
+          const audio = key === 'audio';
+          const native = image ? nativeImage && nativeImage !== 'none' : !audio && nativeVideo;
+          const mode = image ? imageInput : audio ? (entry.referenceFields?.audio ? 'url' : 'none') : videoInput;
+          const enabled = mode !== 'none' && entry.referenceEnabled?.[key] !== false;
+          const supported = audio ? modelOutput || adapter?.audioTypes?.[type]?.audioReferenceField : Boolean(adapter && !modelWorkflow);
+          const disabled = boxes.disabled(key) || !supported;
+          const title = t(image ? 'form.paramImage' : audio ? 'media.referenceAudio' : 'media.videoReference');
+          const label = t(image ? 'form.imageSupported' : audio ? 'media.referenceAudio.enabled' : 'media.videoReference.enabled');
+          const inputKey = key + 'Input';
+          const jsonKey = inputKey + 'Json';
+          const field = entry.referenceFields?.[key];
+          const defaultName = native ? adapter?.referenceNames?.[key] : MEDIA_SIMPLE_REFERENCE_NAMES[key];
+          const updateField = (changes) => setReference({ referenceFields: {
+            ...entry.referenceFields, [key]: native && changes.name === '' ? undefined : { ...(field || { name: defaultName }), ...changes }
+          } });
+          const defaultMode = image && customVideo ? 'data-url' : 'url';
+          const defaultJson = JSON.stringify({ [defaultName]: image ? '{{image_data_url}}' : '{{video_url}}' }, null, 2);
+          const onToggle = (event) => {
+            const checked = event.target.checked;
+            const next = { referenceEnabled: { ...entry.referenceEnabled, [key]: checked ? undefined : false } };
+            if (checked && mode === 'none' && (customVideo || key === 'video')) next[inputKey] = defaultMode;
+            if (checked && !native && !customVideo && !field) next.referenceFields = {
+              ...entry.referenceFields, [key]: { name: defaultName }
+            };
+            setReference(next);
+          };
+          const nameLine = mediaParameterNameLine(t, { name: field?.name, placeholder: defaultName, disabled,
+            onChange: (name) => updateField({ name }) });
+          const encoding = customVideo ? mediaReferenceSelect(t, {
+            label: image ? 'media.referenceInput' : 'media.videoReference.input',
+            value: mode, disabled, choices: image ? { url: MEDIA_REFERENCE_INPUT_LABELS.url, base64: MEDIA_REFERENCE_INPUT_LABELS.base64,
+              'data-url': MEDIA_REFERENCE_INPUT_LABELS['data-url'], json: MEDIA_REFERENCE_INPUT_LABELS.json }
+              : { url: MEDIA_REFERENCE_INPUT_LABELS.url, json: MEDIA_REFERENCE_INPUT_LABELS.json },
+            onChange: (value) => setReference({ [inputKey]: value,
+              ...(value === 'json' && !entry[jsonKey] && { [jsonKey]: defaultJson }) })
+          }) : paramLine(t('form.imageAs'), t('media.referenceInput.url'));
+          const cardinality = mediaReferenceSelect(t, {
+            label: 'media.referenceInput.cardinality', value: field?.multiple ? 'array' : 'single', disabled,
+            choices: { single: 'media.referenceInput.single', array: 'form.imageModeArray' },
+            onChange: (value) => updateField({ multiple: value === 'array' })
+          });
+          let details = [];
+          if (enabled) {
+            if (native) details = [nameLine, ...mediaNativeReferenceDetails(t, {
+              image, encoding: nativeImage, imageModes, capability: nativeVideo
+            })];
+            else if (mode === 'json') {
+              const lines = mediaReferenceJsonLines(t, { kind: key, template: entry[jsonKey] ?? defaultJson,
+                disabled, onChange: (value) => setReference({ [jsonKey]: value }) });
+              details = [...lines.slice(0, -2), encoding, ...lines.slice(-2)];
+            } else details = bindings.length && !field ? [...bindings, encoding] : [nameLine, encoding, cardinality];
+          }
+          return parameterBoxLayout({ name: audio ? 'audio-reference' : key, title, actions: boxes.action(key, title) },
+            paramLine(label, h('input', { type: 'checkbox', checked: enabled, disabled, style: CHOICE_INPUT_STYLE,
+              'aria-label': label, title: supported ? undefined : t('media.referenceInput.none'), onChange: onToggle })),
+            ...details);
+        };
+        const renderReferences = ({ image, video } = {}) => kind === 'audio' ? renderReference('audio')
+          : h(React.Fragment, null, renderReference('image', image), renderReference('video', video));
+        const requestOverride = modelOutput ? h(React.Fragment, null,
+          h(MediaRequestParameterEditor, { request: entry.request || draft.request, t, inherited: !entry.request,
+            controls, boxes, model: id, kind, modelType: typeSelect, renderReferences, referenceInputs: {
+              image: { fields: templateFields(imageInput, entry.imageInputJson), inline: customVideo && imageInput !== 'json' && imageInput !== 'none'
+                && !entry.referenceFields?.image },
+              video: { fields: templateFields(videoInput, entry.videoInputJson), inline: customVideo && videoInput === 'url'
+                && !entry.referenceFields?.video }
+            },
+            onChange: (request, rename) => {
+              setSubmitIssue('');
+              const remap = (fields) => rename?.from ? fields.map((field) => field === rename.from ? rename.to : field).filter(Boolean) : fields;
+              patchModel(id, { request, exposedParams: remap(exposed), lockedParams: remap(lockedParams) });
+            } }),
+          parameterBoxLayout({ name: 'request', title: t('media.requestOverride'), actions: boxes.action('request', t('media.requestOverride')) },
+            inheritedModelSetting({ label: t('media.requestOverride'), overrideLabel: t('form.customProtocol'),
+              value: entry.request, inheritLabel: t('form.outputPreset.inherit'), disabled: boxes.disabled('request') || boxes.locked('common') || boxes.hasBodyLock,
+              onChange: (override) => patchModel(id, { request: override ? copyRequest() : null }) }),
+            entry.request ? paramLine(t('media.requestPath'),
+              requestField(entry.request, (request) => patchModel(id, { request }), 'path', {
+                label: 'media.requestPath', placeholder: '/generate', style: PARAM_INPUT_STYLE, disabled: boxes.disabled('request')
+              })) : null)
+        ) : null;
+        const setOutput = (output) => patchModel(id, { output });
+        const input = modelWorkflow ? h(MediaWorkflowModelInput, {
+          key: id, workflow: entry.workflow || '', params: entry.workflowParams, inherited: draft.workflow, t,
+          boxes, actions: inputActions, notice, controls, kind, model: id, modelType: typeSelect, reference: renderReferences(),
+          analyzeAction: (entry.workflow || draft.workflow)?.trim() ? workflowAnalyzeAction(t, {
+            loading: configuring, disabled: boxes.disabled('common') || boxes.hasBodyLock, onClick: () => analyzeMediaWorkflow(id)
+          }) : null,
+          onChange: (workflow, workflowParams) => {
+            setSubmitIssue(''); setModelNotice(null); patchModel(id, { workflow, workflowParams });
+          }
+        }) : modelOptionSection({ kind: 'input', label: t('form.inputSettings'), actions: inputActions },
+          h(ModelConfigurationNotice, { notice: modelOutput || inputFields.length ? notice : null }),
+          modelOutput ? requestOverride : h(React.Fragment, null,
+            h(MediaProtocolInput, { key: 'common', t, language, fields: groups[''].filter(([, spec]) => !mediaEnumField(spec)),
+               values: entry.options || {}, optionControl, controls, boxes }),
+             mediaInputBindingsBox(t, id, [], typeSelect, boxes),
+             groups.size.length ? parameterBoxLayout({ name: 'size', title: t('form.paramSize'), actions: boxes.action('size', t('form.paramSize')) },
+               ...groups.size.map((field) => mediaEnumField(field[1]) ? enumBox(field, 'size') : namedOption(field, 'size'))) : null,
+             ...groups.quality.map((field) => mediaEnumField(field[1]) ? enumBox(field)
+               : parameterBoxLayout({ name: 'quality', title: t('form.paramQuality'), actions: boxes.action('quality', t('form.paramQuality')) },
+                 namedOption(field, 'quality'))),
+             ...groups[''].filter(([, spec]) => mediaEnumField(spec)).map((field) => enumBox(field)),
+            speechBox, renderReferences()));
+        const output = modelOutput ? [
+          inheritedModelSetting({ label: t('form.outputSettings'), overrideLabel: t('form.customProtocol'),
+            value: entry.output, inheritLabel: t('form.outputPreset.inherit'), marker: kind, disabled: outputDisabled,
+            onChange: (override) => setOutput(override ? {
+              responseType: draft.request.responseType, responsePath: draft.request.responsePath
+            } : null) }),
+          ...(entry.output ? outputFields(entry.output, setOutput, {
+            disabled: outputDisabled, emptyLabel: 'form.protocolUnset', required: true
+          }) : [])
+        ] : outputFields(entry.output, (output) => setOutput(output.responseType ? output : null), {
+          disabled: outputDisabled,
+          returnFormats: adapter?.audioTypes?.[type]?.returnFormats ?? adapter?.returnFormats,
+          emptyLabel: 'form.outputPreset.inherit'
+        });
+        return [input, modelOptionSection({ kind: 'output', label: t('form.outputSettings'), model: id,
+          actions: [sectionLock('output', t('form.outputSettings'), outputLocked)] }, ...output), canvas.render(id)];
+      };
+      const remoteModelPath = (!presetSourced && draft.modelsPath.trim()) || adapter?.modelsPath;
+      const builtInModels = presetSourced && sourceOf(adapter) === 'catalog'
+        ? adapter?.catalogModels || adapter?.models || [] : [];
+      const catalog = useMediaModelDiscovery({
+        kind, t, models: draft.models, names: draft.names, connection: connectionDraft(),
+        builtIn: builtInModels, presetNames: adapter?.catalogNames,
+        onAdopt: replaceModels
+      });
+      const configurableModels = [...new Set(draft.models.filter((id) => id.trim()))];
+      const modelDirectory = useProviderModelCatalog({
+        t, busy, models: draft.models, names: draft.names, optionsFor, setOptionsFor,
+        expandOnNameFocus: modelWorkflow, optionsAvailable: true,
+        moveModel, updateModelId, updateModelName, removeModel: (index) => replaceModels(draft.models.filter((_, at) => at !== index)),
+        addModel: () => patch({ models: [...draft.models, ''] }), renderOptions: renderModelOptions,
+        canFetchModels: Boolean(remoteModelPath) || builtInModels.length > 0,
+        connectionBase: remoteModelPath ? draft.baseUrl.trim() : true,
+        modelFetch: catalog.state,
+        fetchModels: remoteModelPath ? catalog.fetchModels : catalog.openPreset,
+        fetchModelsLabel: remoteModelPath ? undefined : t('form.fetchPresetModels'),
+        feedback: h(React.Fragment, null, canvas.feedback, h(ModelConfigurationNotice, { notice: modelNotice?.id === '' ? modelNotice : null })),
+        configureAllAction: h(React.Fragment, null, adapter && !modelWorkflow ? modelConfigureButton(t, () => configureMediaModels(configurableModels, true), {
+          bulk: true, disabled: saving || !configurableModels.length
+        }) : null, canvas.action),
+        catalogAction: remoteModelPath && builtInModels.length ? h(TipButton, {
+          className: MC.linkButton, disabled: busy || catalog.state.loading, onClick: catalog.openPreset,
+          children: t('form.choosePresetModels')
+        }) : null
+      });
+      const authField = providerAuthField(draft.auth, adapter?.defaultAuth, AUTH_MODES_FALLBACK,
+        (next) => patch({ auth: { ...draft.auth, ...next } }), t);
+      const protocolSpec = MODEL_SETTINGS[kind].protocol;
+      const audioRoutes = Object.entries(adapter?.audioTypes || {});
+      const separateAudioRoutes = !modelOutput && new Set(audioRoutes.map(([, item]) => item.generatePath)).size > 1;
+      const paths = { generate: modelOutput ? draft.request.path : adapter?.generatePath, models: remoteModelPath };
+      const routeBase = draft.baseUrl.trim() || adapter?.baseUrl;
+      const routes = protocolSpec.endpoints.flatMap(({ key, labelKey, placeholder }) => {
+        const label = t(labelKey);
+        if (key === 'generate' && separateAudioRoutes) {
+          return audioRoutes.map(([type, item]) => ({
+            key: type, label: label + ' (' + t(AUDIO_TYPE_LABELS[type]) + ')', path: item.generatePath,
+            displayPath: joinRoute(routeBase, item.generatePath)
+          }));
+        }
+        const path = paths[key];
+        return [{ key, label, path, placeholder,
+          displayPath: adapter ? joinRoute(routeBase, path) : t('form.protocolUnset') }];
+      });
+      const adapters = presets.filter((item) => item.catalogVisible !== false || item.id === draft.protocol)
+        .map((item) => ({ ...item, group: item.source === 'local' ? 'local' : item.id === 'openai-compatible-speech' ? 'general' : 'native' }));
+      const protocolFields = providerProtocolFields({
+        ...protocolSpec, t, value: draft.protocol, adapters, labelOf: protocolLabel, routes, disabled: busy,
+        expansion: protocolExpansion, setExpansion: setProtocolExpansion, onChange: changeProtocol,
+        detect: { disabled: busy || !draft.baseUrl.trim(), onClick: detectProtocol }, note: { text: protocolNote },
+        onRouteChange: (key, value) => {
+          if (key === 'models') patch({ modelsPath: value });
+          else updateRequest({ ...draft.request, path: value });
+        }
+      });
+      const preset = {
+        choices: presetGroups[mode] || [], selected: adapter, value: draft.presetId,
+        onChange: choosePreset, nameOf: protocolLabel,
+        emptyKey: mode === 'local' ? 'form.localPresetsMissing' : 'media.emptyPresets', advanced: [modelDirectory]
+      };
+      const convert = !isNew && presetSourced ? providerConvertControl(t, convertConfirm, setConvertConfirm, () => {
+        patch({ presetId: '' });
+        setJustConverted(true);
+        setConvertConfirm(false);
+      }) : null;
+      return ProviderFormLayout({
+        t, onSubmit: submit, compact: !isNew, presetSourced,
+        entry: isNew ? { kind, mode, switchMode } : null,
+        preset,
+        notice: justConverted ? h('span', { className: MC.rowTag }, t('tag.custom')) : null,
+        fields: { key: keyField, credentials: h(React.Fragment, null, credentialsField, workspaceField),
+          name: nameField, url: urlField },
+        protocolFields: [...protocolFields, authField, ...providerOutputFields],
+        advancedFields: [modelDirectory,
+          draft.workflow ? workflowField(draft.workflow, (workflow) => patch({ workflow })) : null,
+          ...savedProviderOptions],
+        advancedOpen: advanced, onAdvancedToggle, convert, modelPicker: catalog.dialog,
+        actions: providerFormActions(t, { busy, error: submitIssue || error, disabled: !adapter, onClose })
+      });
+    }
+
+    function DshProviderForm({ t, kind, catalog, provider, busy, onSave, onClose, onReload }) {
+      const [sourceId, setSource] = React.useState(provider?.dshProvider || '');
+      const [modelId, setModel] = React.useState(provider?.models?.[0] || '');
+      const request = React.useRef(0);
+      const bound = provider?.dshProvider === sourceId ? (provider.models || []) : [];
+      const initialModels = bound.map(id => ({ id, name: provider?.names?.[id] || id, protocol: provider?.protocol }));
+      const [discovered, setDiscovered] = React.useState(initialModels);
+      const [status, setStatus] = React.useState('');
+      const source = catalog.find(item => item.id === sourceId);
+      const models = [...new Map([...(source?.models || []), ...discovered].map(item => [item.id, item])).values()];
+      const model = source && models.find(item => item.id === modelId);
+      const loading = status === 'loading';
+      const discover = async () => {
+        const current = ++request.current;
+        setStatus('loading');
+        try {
+          const url = '/api/mo-image/dsh-models?kind=' + kind + '&provider=' + encodeURIComponent(source.id);
+          const { response, data } = await fetchTimedJson(url, { cache: 'no-store' }, 15000);
+          if (request.current !== current) return;
+          if (!response.ok || !data?.ok || !Array.isArray(data.models)) {
+            setStatus('error');
+            return;
+          }
+          setDiscovered(data.models);
+          setStatus(data.models.length ? '' : 'empty');
+        } catch {
+          if (request.current === current) setStatus('error');
+        }
+      };
+      const select = (key, label, value, items, change) => providerField(label,
+        h('select', { 'data-mo-dsh-select': key, className: MC.input + ' ' + MC.selectInput,
+          'aria-label': label, value, disabled: busy || !items.length, onChange: event => change(event.target.value) },
+          h('option', { value: '' }, label),
+          items.map(item => h('option', { key: item.id, value: item.id }, item.name && item.name !== item.id ? item.name + ' · ' + item.id : item.id))), key);
+      return h('div', { className: MC.editor, onKeyDown: event => {
+        if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); }
+      } },
+        h('p', { className: MC.intro }, t(catalog.length ? 'dsh.binding' : 'dsh.empty')),
+        select('provider', t('form.provider'), source?.id || '', catalog, id => {
+          ++request.current;
+          setSource(id); setModel(''); setStatus(''); setDiscovered([]);
+        }),
+        source && h('button', { type: 'button', className: MC.secondaryButton, 'data-mo-dsh-discover': '',
+          disabled: busy || loading, 'aria-busy': loading, onClick: discover },
+          t(loading ? 'form.fetching' : status === 'error' ? 'media.retry' : 'form.fetchModels')),
+        status === 'error' && h('p', { role: 'alert', className: MC.error }, t('errors.fetchModelsDetail', { message: t('media.retry') })),
+        status === 'empty' && h('p', { role: 'status', className: MC.intro }, t('picker.noMatches')),
+        select('model', t('seat.menuModel'), model?.id || '', source ? models : [], setModel),
+        h('button', { type: 'button', className: MC.secondaryButton, disabled: busy || loading, onClick: onReload }, t('dsh.refresh')),
+        providerFormActions(t, { busy, disabled: !model || loading, onClose, onSave: () => {
+          if (!model) return;
+          onSave({ id: provider.id, dshProvider: source.id, name: source.name || source.id,
+            models: [model.id], names: { [model.id]: model.name || model.id }, protocol: model.protocol,
+            ...(kind === 'image' ? { adapter: model.protocol } : { baseUrl: 'https://dsh.invalid/v1' }) });
+        } }));
+    }
+
+    function providerSettingsRows({ t, store, edit, busy, canAdd = true, onEdit, onDelete, onAdd, renderForm, statusOf, catalog, dialogAdd }) {
+      return h(React.Fragment, null,
+        h('ul', { className: MC.rows },
+          store.providers.map((provider) => {
+            const boundId = provider.dshProvider && provider.models[0];
+            const boundName = boundId && provider.names?.[boundId];
+            const { ready, optionalKey, tag } = provider.dshProvider ? {
+              tag: 'DSH · ' + (boundName && boundName !== boundId ? boundName + ' · ' : '') + boundId,
+              ready: catalog?.some(item => item.id === provider.dshProvider)
+            } : statusOf(provider);
+            const editing = edit && !edit.isNew && edit.provider.id === provider.id;
+            return h('li', { className: MC.rowCard, key: provider.id },
+              h('div', { className: MC.rowHead },
+                h('span', { className: MC.rowIdentity },
+                  h('span', { className: MC.rowName, 'data-mo-image-provider-name': '' }, provider.name || t('section.unnamedProvider')),
+                  tag ? h('span', { className: MC.rowTag, title: tag }, tag) : null,
+                  h(TipSpan, {
+                    className: MC.credentialDot + ' ' + (ready ? MC.credentialDotConfigured : MC.credentialDotMissing),
+                    tip: ready ? t('status.ready') : (optionalKey ? t('status.missingLocal') : t('status.missingCloud')),
+                    attributes: { 'aria-label': ready ? t('status.ready') : t('status.missingConfig') }
+                  })
+                ),
+                h('span', { className: MC.rowActions },
+                  // DSH bindings stay editable here: switching provider or model
+                  // must not require deleting and recreating the binding.
+                  h('button', {
+                    type: 'button',
+                    className: MC.secondaryButton,
+                    'aria-expanded': !!editing, disabled: busy || undefined,
+                    onClick: () => onEdit(editing ? null : provider.dshProvider
+                      ? { provider, isNew: false, dsh: true } : { provider, isNew: false })
+                  }, t('action.edit')),
+                  h('button', {
+                    type: 'button', className: MC.dangerButton, disabled: busy || undefined,
+                    'data-mo-image-delete-provider': provider.id,
+                    onClick: () => onDelete(provider)
+                  }, t('action.delete'))
+                )
+              ),
+              editing ? renderForm(edit.provider, false) : null
+            );
+          })
+        ),
+        canAdd ? h('div', { className: MC.addBlock },
+          edit && edit.isNew
+            ? dialogAdd
+              ? h(PresetDialog, {
+                title: t(edit.dsh ? 'dsh.add' : 'action.addProvider'),
+                marker: 'data-mo-provider-dialog',
+                onClose: () => onEdit(null)
+              }, renderForm(edit.provider, true))
+              : h('div', { className: MC.addCard }, renderForm(edit.provider, true))
+            : h('div', { className: MC.addActions },
+              h('button', { type: 'button', className: MC.addButton, disabled: busy || undefined,
+                onClick: onAdd }, '+ ' + t('action.addProvider')),
+              catalog && h('button', { type: 'button', className: MC.addButton, disabled: busy,
+                'data-mo-dsh-add': '', onClick: () => onEdit({ dsh: true, isNew: true, provider: { id: makeId() } }) }, '+ ' + t('dsh.add'))
+              )
+        ) : null
+      );
+    }
+
+    function ModelSettingsPage({ kind, t, store, edit, busy, error, loaded = true,
+      onReload, onEdit, newProvider, renderForm, statusOf, remove, catalog, save, dialogAdd }) {
+      const [deleteTarget, setDeleteTarget] = React.useState(null);
+      const [saving, setSaving] = React.useState(false);
+      const editor = edit?.dsh ? provider => h(DshProviderForm, {
+        key: provider.id, kind, t, catalog, provider, busy: busy || saving, onClose: () => onEdit(null), onReload,
+        onSave: async value => {
+          setSaving(true);
+          try { await save(value); }
+          catch { /* The image store reports save errors through the settings alert. */ }
+          finally { setSaving(false); }
+        }
+      }) : renderForm;
+      const section = MODEL_SETTINGS[kind];
+      return h('div', { className: MC.section, 'data-mo-image-settings': '', 'data-mo-media-settings': kind },
+        h('h2', { className: MC.title }, t(section.title)),
+        h('p', { className: MC.intro }, t(section.intro)),
+        error ? h('p', { className: MC.error, role: 'alert' }, error) : null,
+        !loaded && error ? h('button', { type: 'button', className: MC.secondaryButton, onClick: onReload }, t('media.retry'))
+          : (!loaded ? h('p', { className: MC.intro, role: 'status' }, t('media.loading')) : null),
+        providerSettingsRows({ t, store, edit, busy: busy || saving, canAdd: loaded, onEdit, onDelete: setDeleteTarget, renderForm: editor, statusOf, catalog, dialogAdd,
+          onAdd: () => onEdit({ provider: newProvider(), isNew: true }) }),
+        deleteTarget ? h(ConfirmDeleteProvider, {
+          t, name: deleteTarget.name || t('section.unnamedProvider'), onCancel: () => setDeleteTarget(null),
+          onConfirm: () => { setDeleteTarget(null); remove(deleteTarget); }
+        }) : null);
+    }
+
+    function MediaModelSettings({ kind, t = fallbackTranslate, getLanguage, dshEnabled }) {
+      useThemeClassRevision();
+      const media = useMediaConfig(t);
+      const store = media.config[kind] || EMPTY_MEDIA_MODELS;
+      const presets = Object.values(media.presets).filter((preset) => preset.kind === kind);
+      const [edit, setEdit] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const pendingWrite = React.useRef(false);
+      const mutate = async (mapProviders, binding) => {
+        if (pendingWrite.current) return;
+        pendingWrite.current = true;
+        setError('');
+        setBusy(true);
+        try {
+          await updateMediaConfig(kind, (current) => {
+            const providers = mapProviders(current.providers);
+            const active = binding ? { providerId: binding.id, model: binding.models[0] } : mediaActiveAfterEdit(providers, current.active);
+            return { ...current, providers, active };
+          }, t);
+          setEdit(null);
+        } catch (failure) {
+          setError(serverErrorText(t, failure));
+        } finally {
+          pendingWrite.current = false;
+          setBusy(false);
+        }
+      };
+      const save = (provider) => mutate((providers) => edit.isNew
+        ? [...providers, provider]
+        : providers.map((item) => item.id === provider.id ? provider : item), provider.dshProvider && provider);
+      const openEditor = (next) => {
+        setError('');
+        setEdit(next);
+      };
+      const form = (provider, isNew) => h(MediaProviderForm, {
+        key: provider.id, provider, presets, kind, isNew, t, busy, error, language: getLanguage?.() || 'zh',
+        onSave: save, onClose: () => openEditor(null)
+      });
+      return h(ModelSettingsPage, {
+        kind, t, store, edit, busy, loaded: media.loaded, error: media.error || ((!edit || edit.dsh) && error),
+        save, catalog: dshEnabled ? media.dshProviders?.[kind] || [] : null,
+        onReload: () => loadMediaConfig(t), onEdit: openEditor, newProvider: () => ({ id: makeId() }), renderForm: form,
+        remove: (provider) => {
+          setEdit(null);
+          mutate((providers) => providers.filter((item) => item.id !== provider.id));
+        },
+        statusOf: (provider) => {
+          const adapter = media.presets[mediaProtocolOf(provider)];
+          const optionalKey = adapter?.optionalKey;
+          const tag = !provider.presetId || adapter?.source === 'custom' ? t('tag.custom')
+            : adapter?.source === 'local' ? t('tag.local') : '';
+          // 声明了 keyRequired 的预设即使 auth.mode 是 none 也不能算「免 Key」。
+          const keyless = !adapter?.keyRequired && provider.auth?.mode === 'none';
+          const ready = !!(provider.baseUrl && (provider.keyConfigured || optionalKey || keyless) && provider.models.length);
+          return { ready, tag, optionalKey };
+        }
+      });
+    }
+
+    function ImageModelSettings(props) {
+      useThemeClassRevision();
+      const t = props.t || fallbackTranslate;
+      const imageStore = useImageStore({ saved: true, t: t });
+      const store = imageStore.store;
+      const setStore = imageStore.setStore;
+      const saveError = imageStore.error;
+      const setSaveError = imageStore.setError;
+      const [edit, setEdit] = React.useState(null);
+      const save = async (provider) => {
+        setSaveError('');
+        const exists = store.providers.some((p) => p.id === provider.id);
+        const providers = exists ? store.providers.map((p) => p.id === provider.id ? provider : p) : store.providers.concat(provider);
+        const activeModelStillThere = store.active.model === 'auto' || providers.some((p) => p.id === store.active.providerId && p.models.includes(store.active.model));
+        const nextActive = activeModelStillThere && !provider.dshProvider ? store.active : { providerId: provider.id, model: provider.models[0] || '' };
+        const saved = await writeImageStore({ providers: providers, active: nextActive, defaults: store.defaults }, t, true);
+        setStore(saved);
+        setEdit(null);
+      };
+      const remove = (provider) => {
+        const providers = store.providers.filter((p) => p.id !== provider.id);
+        const active = store.active.providerId === provider.id ? { providerId: providers[0] ? providers[0].id : '', model: providers[0] && providers[0].models[0] ? providers[0].models[0] : '' } : store.active;
+        const saved = writeImageStore({ providers: providers, active: active, defaults: store.defaults }, t);
+        setStore(saved);
+      };
+      return h(ModelSettingsPage, {
+        kind: 'image', t, store, edit, loaded: imageStore.loaded, error: saveError, onEdit: setEdit, remove,
+        dialogAdd: props.dialogAdd,
+        save, catalog: props.dshEnabled ? imageCatalog.dshProviders || [] : null,
+        onReload: () => { setSaveError(''); loadImageStore(t); },
+        newProvider: () => ({ id: makeId(), name: '', baseUrl: '', key: '', apiKeyEnv: '', adapter: '',
+          protocol: 'openai-images', optionalKey: false, models: [] }),
+        renderForm: (provider, isNew) => h(ImageProviderForm, { provider, isNew, onSave: save, onClose: () => setEdit(null), t }),
+        statusOf: (provider) => {
+          const ready = !!(provider.baseUrl && (provider.hasKey || provider.key || provider.optionalKey || provider.auth?.mode === 'none') && provider.models.length);
+          const local = isLocalDeployment(provider);
+          const custom = isCustomProvider(provider);
+          // 内置提供商有名字有官网，只在自定义端点时才需要「自定义」标签。
+          const tag = custom ? t('tag.custom') : (local ? t('tag.local') : '');
+          return { ready, tag, optionalKey: provider.optionalKey };
+        }
+      });
+    }
+
+    /**
+     * 即时提示气泡：悬停/键盘聚焦立刻弹出 —— 原生 title 有约 1 秒延迟，这类提示不能用它。
+     * 走 portal + fixed 定位，不被设置面板的滚动/裁剪容器切掉；下面放不下就翻到上面。
+     * 不注入 CSS：整套气泡就是这段内联样式，跟着组件走。
+     * @param {string} text 气泡正文（`\n` 分行，行首行尾的空白由 pre-line 保留）
+     * @param {{ width?: number|null, onlyWhenClipped?: boolean, clipped?: (el: any) => boolean }} [options]
+     *   width 只当上限用（数字 = 该宽度，null / 缺省 = 260）；气泡本身按内容收缩，
+     *   到上限再换行。旧调用点传的数字不再意味着固定宽度——短说明不该被拉成一长条。
+     *   onlyWhenClipped 时只在内容被截断才弹；clipped 可提供自定义的截断判断
+     *   （输入框的 scrollWidth 不可靠，用等宽镜像量）。
+     * @returns {{ ref: object, handlers: object, node: any }} ref/handlers 挂到触发器上，node 是气泡。
+     */
+    function useInstantTip(text, options) {
+      const opts = options || {};
+      const content = String(text || '');
+      // 宽度跟随内容：width:max-content + maxWidth 上限，超过才折行。
+      const cap = typeof opts.width === 'number' ? opts.width : 260;
+      const [pos, setPos] = React.useState(null);
+      const ref = React.useRef(null);
+      const show = () => {
+        const el = ref.current;
+        if (!content || !el || typeof window === 'undefined') return;
+        // 没被截断就不用弹：完整文案本来就在眼前。
+        // 输入框自己不上报文字溢出（scrollWidth 常等于 clientWidth），
+        // 调用方可以用 clipped 提供一个等宽镜像的量法。
+        if (opts.onlyWhenClipped) {
+          const clipped = typeof opts.clipped === 'function'
+            ? opts.clipped(el)
+            : el.scrollWidth > el.clientWidth + 1;
+          if (!clipped) return;
+        }
+        const box = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        if (!box) return;
+        const viewportWidth = Number(window.innerWidth) || (cap + 16);
+        const viewportHeight = Number(window.innerHeight) || 0;
+        // 生图席在输入框上方，气泡往下弹会被视口切掉；下面放不下就翻到上面。
+        const above = viewportHeight - box.bottom < 96;
+        setPos({
+          left: Math.max(8, Math.min(box.left, viewportWidth - cap - 8)),
+          top: above ? box.top - 6 : box.bottom + 6,
+          above: above
+        });
+      };
+      const hide = () => setPos(null);
+      const node = pos && typeof document !== 'undefined'
+        ? createPortal(h('div', {
+            role: 'tooltip',
+            'data-instant-tip': '',
+            style: {
+              position: 'fixed', left: pos.left, top: pos.top, zIndex: 2147483000,
+              transform: pos.above ? 'translateY(-100%)' : undefined,
+              width: 'max-content',
+              maxWidth: cap,
+              boxSizing: 'border-box',
+              padding: '6px 8px', borderRadius: 8,
+              border: '.5px solid var(--dsw-alias-border-l2, #80808033)',
+              background: 'var(--dsw-alias-bg-layer-2, #2b2b2d)',
+              color: 'var(--dsw-alias-label-primary, CanvasText)',
+              fontSize: 12, lineHeight: 1.45, textAlign: 'left', fontWeight: 400,
+              // 一行一条：地址里没有可折的地方，按词断不开时允许断在任意处。
+              whiteSpace: content.includes('\n') ? 'pre-line' : 'normal',
+              wordBreak: 'break-word',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, .24)'
+            }
+          }, content), document.body)
+        : null;
+      return {
+        ref: ref,
+        handlers: { onPointerEnter: show, onPointerLeave: hide, onFocus: show, onBlur: hide },
+        node: node
+      };
+    }
+
+    /**
+     * 参数 label / 方框标题：超宽截断（ellipsis），悬停立刻给全名。
+     * 原生 title 那约 1 秒的延迟对「差一个字就认错键名」的场景不可接受，所以走自绘气泡。
+     */
+    function ParamLabel(props) {
+      const text = String((props && props.text) || '');
+      const tip = useInstantTip(text, { width: null, onlyWhenClipped: true });
+      return h('span', Object.assign({
+        ref: tip.ref,
+        className: props && props.className,
+        style: props && props.style
+      }, props && props.extra, tip.handlers), text, tip.node);
+    }
+
+    /**
+     * 参数表单元格里的文本输入：内容超宽时截断，悬停用即时气泡给全文。
+     * input 是 void 元素，气泡节点不能塞进去，所以外面包一层 span 当网格格子的内容。
+     */
+    function ParamCellInput(props) {
+      const raw = props ? props.value : '';
+      const value = String(raw === undefined || raw === null ? '' : raw);
+      const mirrorRef = React.useRef(null);
+      const tip = useInstantTip(value, {
+        width: 280,
+        onlyWhenClipped: true,
+        clipped: () => {
+          const input = tip.ref.current;
+          const mirror = mirrorRef.current;
+          if (!mirror) return Boolean(input) && input.scrollWidth > input.clientWidth + 1;
+          if (!input) return false;
+          // 镜像跟着输入框的实际字体量，避免 host 的 input 字体和正文不同导致误判。
+          if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            const style = window.getComputedStyle(input);
+            if (style) {
+              mirror.style.font = style.font;
+              mirror.style.letterSpacing = style.letterSpacing;
+            }
+          }
+          return mirror.scrollWidth > Math.max(0, input.clientWidth - 12);
+        }
+      });
+      return h('span', { style: { display: 'block', minWidth: 0, maxWidth: '100%', position: 'relative' } },
+        h('input', Object.assign({}, props && props.attributes, {
+          ref: tip.ref,
+          className: props && props.className,
+          type: props?.type || 'text',
+          spellCheck: false,
+          style: props && props.style,
+          value: props && props.value,
+          disabled: props && props.disabled,
+          onChange: props && props.onChange
+        }, tip.handlers)),
+        h('span', {
+          ref: mirrorRef,
+          'aria-hidden': 'true',
+          style: {
+            position: 'absolute', left: 0, top: 0, visibility: 'hidden',
+            whiteSpace: 'nowrap', fontSize: 12, pointerEvents: 'none'
+          }
+        }, value),
+        tip.node
+      );
+    }
+
+    /** 参数表单元格里的下拉：与文本输入同一套截断 + 气泡。 */
+    function ParamCellSelect(props) {
+      const tip = useInstantTip(String((props && props.value) || ''), { width: 220, onlyWhenClipped: true });
+      const children = props && props.children;
+      return h('span', { style: { display: 'block', minWidth: 0, maxWidth: '100%' } },
+        h('select', Object.assign({}, props && props.attributes, {
+          ref: tip.ref,
+          className: props && props.className,
+          style: props && props.style,
+          value: props && props.value,
+          disabled: props && props.disabled,
+          onChange: props && props.onChange
+        }, tip.handlers), Array.isArray(children) ? children : (children === undefined ? null : children)),
+        tip.node
+      );
+    }
+
+    /**
+     * 操作列的图标字形：暴露 / 锁定 / 删除确认共用一个包装，尺寸、描边、
+     * 基线才对得齐（之前是 👁 🔒 🗑 三个 emoji，字号和基线都不一致）。
+     * 删除本身复用模型列表的垃圾桶图标（IconTrash），不在这里再画一份。
+     */
+    const PARAM_GLYPHS = {
+      // 已暴露：正常睁开的眼睛。
+      eye: [
+        ['path', 'M1.5 8c1.55-2.85 3.9-4.4 6.5-4.4s4.95 1.55 6.5 4.4c-1.55 2.85-3.9 4.4-6.5 4.4S3.05 10.85 1.5 8Z'],
+        ['circle', { cx: 8, cy: 8, r: 2.1 }]
+      ],
+      // 未暴露：同一只眼睛压一道斜线（eye-off）——不靠颜色，形状本身就能分辨。
+      'eye-off': [
+        ['path', 'M1.5 8c1.55-2.85 3.9-4.4 6.5-4.4s4.95 1.55 6.5 4.4c-1.55 2.85-3.9 4.4-6.5 4.4S3.05 10.85 1.5 8Z'],
+        ['circle', { cx: 8, cy: 8, r: 2.1 }],
+        ['path', 'M2.3 2.3 13.7 13.7']
+      ],
+      // 上锁：闭合的锁——锁梁两端都落回锁体，锁体上方是完整的「∩」。
+      lock: [
+        ['rect', { x: 3.3, y: 7.1, width: 9.4, height: 6.3, rx: 1.3 }],
+        ['path', 'M5.4 7.1V4.6a2.6 2.6 0 0 1 5.2 0v2.5'],
+        ['path', 'M8 9.5v1.6']
+      ],
+      // 未锁：开锁——锁梁整体抬起、右端悬空在锁体上方，缺口和高度差都看得见。
+      unlock: [
+        ['rect', { x: 3.3, y: 7.1, width: 9.4, height: 6.3, rx: 1.3 }],
+        ['path', 'M5.4 7.1V4.2a2.6 2.6 0 0 1 4.9-1.4'],
+        ['path', 'M8 9.5v1.6']
+      ],
+      // 删除的二次确认：三角感叹号（同一个按钮换图标，不换文字）。
+      warning: [
+        ['path', 'M8 2.3 14.4 13.2H1.6Z'],
+        ['path', 'M8 6.1v3.2'],
+        ['path', 'M8 11.6v.01']
+      ]
+    };
+
+    function ParamActionGlyph(props) {
+      const name = String((props && props.name) || '');
+      const shapes = PARAM_GLYPHS[name] || [];
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        'data-param-glyph': name || undefined,
+        style: { display: 'block', flex: 'none' }
+      }, shapes.map(([tag, spec], at) => (tag === 'circle'
+        ? h('circle', { key: at, cx: spec.cx, cy: spec.cy, r: spec.r })
+        : tag === 'rect'
+          ? h('rect', { key: at, x: spec.x, y: spec.y, width: spec.width, height: spec.height, rx: spec.rx })
+          : h('path', { key: at, d: spec }))));
+    }
+
+    /** 操作列里的图标按钮：悬停立刻出说明（原生 title 有延迟，不用）。 */
+    function ParamActionButton(props) {
+      const tip = useInstantTip(String((props && props.tip) || ''), { width: 260 });
+      return h(React.Fragment, null,
+        h('button', Object.assign({}, props && props.attributes, {
+          ref: tip.ref,
+          type: 'button',
+          className: props && props.className,
+          style: props && props.style,
+          disabled: props && props.disabled,
+          onClick: props && props.onClick
+        }, tip.handlers), props && props.children),
+        tip.node
+      );
+    }
+
+    /** 方框标题旁的锁按钮样式：锁紧贴标题，占位与标题行其它操作一致。 */
+    const LOCK_BUTTON_STYLE = { flex: 'none', padding: 0, fontSize: 12, lineHeight: '18px' };
+
+    /**
+     * 方框标题旁的锁：闭锁 / 开锁两套形状（形状差异，不靠颜色），
+     * 说明走即时气泡 —— 原生 title 有约 1 秒延迟，和别的按钮不一致。
+     */
+    function BoxLockButton(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), { width: 260 });
+      const button = h('button', Object.assign({}, p.attributes, {
+        ref: tip.ref,
+        type: 'button',
+        className: p.className || MC.iconButton,
+        style: p.style || LOCK_BUTTON_STYLE,
+        disabled: p.disabled,
+        onClick: p.onClick
+      }, tip.handlers), h(ParamActionGlyph, { name: p.locked ? 'lock' : 'unlock' }));
+      // 没弹气泡时直接返回按钮：标题行的最后一个子元素仍是 <button>（结构断言不用改）。
+      return tip.node ? h(React.Fragment, null, button, tip.node) : button;
+    }
+
+    /**
+     * 模型行那个「删除」图标按钮：常规参数表 / enum 选项表 / 质量挡位表的删除按钮
+     * 全部复用它 —— 同一个组件、同一套样式（iconButtonDanger + 垃圾桶图标）。
+     * 二次确认不换文字：confirming 时同一个按钮换成警告图标，再点才真删。
+     */
+    function RowDeleteButton(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), { width: 260 });
+      const button = h('button', Object.assign({}, p.attributes, {
+        ref: tip.ref,
+        type: 'button',
+        className: p.className || (MC.iconButton + ' ' + MC.iconButtonDanger),
+        style: p.style,
+        disabled: p.disabled,
+        onClick: p.onClick
+      }, tip.handlers), p.confirming
+        ? h(ParamActionGlyph, { name: 'warning' })
+        : (IconTrash ? h(IconTrash, { size: 14 }) : '\u00d7'));
+      return tip.node ? h(React.Fragment, null, button, tip.node) : button;
+    }
+
+    /** 行内文本元素 + 即时气泡（元素本身不变，气泡节点跟在后面）。 */
+    function TipSpan(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), p.tipOptions || { width: 260 });
+      const node = h('span', Object.assign({}, p.attributes, {
+        ref: tip.ref,
+        className: p.className,
+        style: p.style
+      }, tip.handlers), p.children);
+      return tip.node ? h(React.Fragment, null, node, tip.node) : node;
+    }
+
+    /** 普通按钮 + 即时气泡（seat 皮肤里的图标按钮用，原生 title 不再出现）。 */
+    function TipButton(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), p.tipOptions || { width: 260 });
+      const node = h('button', Object.assign({}, p.attributes, {
+        ref: tip.ref,
+        type: 'button',
+        className: p.className,
+        style: p.style,
+        disabled: p.disabled,
+        onClick: p.onClick
+      }, tip.handlers), p.children);
+      return tip.node ? h(React.Fragment, null, node, tip.node) : node;
+    }
+
+    /**
+     * 带即时气泡的一行参数（label + 一个控件）。
+     * 控件仍是这一行的第二个子元素（和 paramLine 的结构一致），气泡节点挂在行尾、不占位。
+     */
+    function TipFieldRow(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), p.tipOptions || { width: 300 });
+      const control = p.control === 'select'
+        ? h('select', Object.assign({}, p.attributes, {
+          ref: tip.ref,
+          className: p.controlClassName,
+          style: p.controlStyle,
+          disabled: p.disabled,
+          value: p.value,
+          onChange: p.onChange
+        }, tip.handlers), p.options)
+        : h('input', Object.assign({}, p.attributes, {
+          ref: tip.ref,
+          className: p.controlClassName,
+          type: p.type || 'text',
+          spellCheck: false,
+          style: p.controlStyle,
+          disabled: p.disabled,
+          value: p.value,
+          placeholder: p.placeholder,
+          onChange: p.onChange
+        }, tip.handlers));
+      return h('div', {
+        'data-param-row': p.rowKey || undefined,
+        style: PARAM_ROW_STYLE
+      }, h(ParamLabel, { className: MC.modelFieldLabel, style: p.labelStyle, text: p.label }), control, tip.node);
+    }
+
+    /** 「比例 / 档位另写一个字段」行：输入框 + 可选来源下拉，气泡挂在输入框上。 */
+    function TipSecondRow(props) {
+      const p = props || {};
+      const tip = useInstantTip(String(p.tip || ''), p.tipOptions || { width: 300 });
+      const input = h('input', Object.assign({}, p.attributes, {
+        ref: tip.ref,
+        className: p.controlClassName,
+        type: 'text',
+        spellCheck: false,
+        style: p.controlStyle,
+        disabled: p.disabled,
+        value: p.value,
+        placeholder: p.placeholder,
+        onChange: p.onChange
+      }, tip.handlers));
+      return h('div', {
+        'data-param-row': p.rowKey || undefined,
+        style: PARAM_ROW_STYLE
+      }, h(ParamLabel, { className: MC.modelFieldLabel, style: p.labelStyle, text: p.label }), input, p.secondary || null, tip.node);
+    }
+
+    /**
+     * 「?」帮助按钮的通用外壳：圆形 helpButton + 即时气泡。
+     * 协议地址与鉴权方式共用同一套样式，但各自持有自己的 hover 处理器——
+     * 悬停相邻按钮不会把问号带进 hover 态。
+     */
+    function HelpTip(props) {
+      const text = String((props && props.text) || '');
+      const label = String((props && props.label) || '');
+      const tip = useInstantTip(text, { width: 300 });
+      return h('button', Object.assign({
+        ref: tip.ref,
+        type: 'button',
+        className: (props && props.className) || MC.helpButton,
+        'aria-label': label,
+        // 读屏器同样能拿到完整说明，不必靠悬停。
+        'aria-description': text,
+        onClick: (event) => { if (event && typeof event.preventDefault === 'function') event.preventDefault(); }
+      }, props && props.attributes, tip.handlers), '?', tip.node);
+    }
+
+    /**
+     * 协议 label 右侧的问号：当前协议的地址收进即时气泡，一行一条。
+     * 与 label 全名同一套自绘气泡（原生 title 有约 1 秒延迟）。
+     */
+    function RouteHelp(props) {
+      return h(HelpTip, {
+        text: String((props && props.text) || ''),
+        label: String((props && props.label) || ''),
+        className: (props && props.className) || MC.helpButton,
+        attributes: { 'data-route-help': '' }
+      });
+    }
+
+    function MoHelp({ text }) {
+      if (!text) return null;
+      const glyph = IconInfo ? h(IconInfo, { size: 14, 'aria-hidden': true })
+        : h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          h('circle', { cx: 8, cy: 8, r: 6.4, stroke: 'currentColor', strokeWidth: 1.2 }),
+          h('circle', { cx: 8, cy: 5, r: 0.85, fill: 'currentColor' }),
+          h('path', { d: 'M8 7.4v3.5', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }));
+      const style = { width: 20, height: 20, minWidth: 0, padding: 0, flex: 'none',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-label-secondary, GrayText)' };
+      if (DshTooltip) {
+        return h(DshTooltip, { label: text, side: 'top', gap: 4, maxWidth: 300, portal: true, openOnClick: true },
+          h(DshButton || 'button', { type: 'button', ...(DshButton && { variant: 'ghost', size: 'sm' }),
+            style, 'aria-label': text }, glyph));
+      }
+      return h(TipSpan, { tip: text, style, attributes: { role: 'img', tabIndex: 0, 'aria-label': text }, children: glyph });
+    }
+
+    function AutoOptionRow({ label, ariaLabel, description, help, checked, mixed = false, disabled, onChange, codex }) {
+      const checkbox = h('input', {
+        type: 'checkbox', checked, disabled, 'aria-label': ariaLabel, 'aria-description': description || help,
+        'aria-checked': mixed ? 'mixed' : undefined,
+        ref: (input) => { if (input) input.indeterminate = mixed; },
+        style: { accentColor: 'var(--dsw-alias-state-business-primary, #3989f6)', width: 16, height: 16 },
+        onChange: (event) => onChange(event.target.checked)
+      });
+      const labelStyle = { display: 'inline-flex', alignItems: 'center', gap: 4 };
+      if (codex) return h('div', { className: 'cmes-row', style: STATIC_ROW_STYLE },
+        h('span', { className: 'cmes-rowName', style: labelStyle }, label, h(MoHelp, { text: help })), checkbox);
+      return h('div', { className: MS.option + ' ' + MS.modelOption },
+        h('span', { style: { ...labelStyle, flex: '0 0 auto' } },
+          h('span', { className: MS.optionCopy }, h('span', { className: MS.modelName }, label)),
+          h(MoHelp, { text: help })),
+        h('label', { className: MS.cellValue }, checkbox));
+    }
+
+    // The media picker shares the reference selector's cmes classes and animation.
+    const CODEX_QUALITY_COLORS = {
+      off: ['#8a8a8f', '#707073', '#737378', '#a9a9ae'],
+      minimal: ['#3282ff', '#2b62bd', '#3684ff', '#73a9ff'],
+      low: ['#3a83f7', '#2f6fd0', '#448dff', '#76aafe'],
+      medium: ['#4a72f2', '#3a55b8', '#6e90ff', '#8ba7ff'],
+      high: ['#5f5ce8', '#4a3fc0', '#928fff', '#a4a2ff'],
+      xhigh: ['#7b48e8', '#6a35c8', '#b18dff', '#bc9cff'],
+      max: ['#914ef6', '#8b46ee', '#bd91ff', '#c39bff']
+    };
+    const CODEX_QUALITY_BUCKETS = {
+      off: 'off', turbo: 'low', low: 'low', minimal: 'minimal', speed: 'low',
+      standard: 'medium', medium: 'medium', default: 'medium', high: 'high',
+      hd: 'xhigh', quality: 'xhigh', xhigh: 'xhigh', max: 'max', ultra: 'max'
+    };
+    const CODEX_SPARKLES = Array.from({ length: 22 }, (_, index) => {
+      const hash = (n) => {
+        const value = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+        return value - Math.floor(value);
+      };
+      const stagger = (index * 0.6180339887498949) % 1;
+      return {
+        phase: (100 - 92 * stagger) / 108, duration: 1800 + 1800 * hash(index * 19 + 7),
+        style: { '--sp-top': (8 + 84 * hash(index * 13 + 5)) + '%', '--b': 0.5 + 0.5 * hash(index * 7 + 3),
+          '--dur': (3.2 + 2.4 * hash(index * 3 + 11)) + 's', '--delay': (-stagger * 5.6) + 's' }
+      };
+    });
+
+    // Adapted from dsh-codex-selector 1.2.0 (MIT).
+    function createCodexDustMotion(rail) {
+      const paths = Array.from(rail.querySelectorAll('.cmes-sp-path'));
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+      let animations = [];
+      let state = { active: false, fast: false, peak: false };
+      let rate = 0;
+      let frame = 0;
+
+      function stop() {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        animations.forEach(animation => animation.pause());
+        rail.removeAttribute('data-animating');
+      }
+
+      function setRate(value) {
+        rate = value;
+        const speed = reduced?.matches ? value / 2.6 : value;
+        animations.forEach(animation => {
+          animation.updatePlaybackRate(speed);
+          if (value === 0) animation.pause();
+          else if (animation.playState === 'paused') animation.play();
+        });
+      }
+
+      function refresh() {
+        stop();
+        if (!state.active || document.hidden) return;
+        if (!(state.fast || state.peak || rate > 0)) return;
+        rail.setAttribute('data-animating', '');
+        if (!animations.length) {
+          animations = paths.flatMap((node, i) => {
+            if (typeof node.animate !== 'function') return [];
+            const { duration: travel, phase } = CODEX_SPARKLES[i];
+            const animation = node.animate([
+              { transform: 'translateX(0)', opacity: 0, offset: 0 },
+              { opacity: 1, offset: 0.04 },
+              { opacity: 1, offset: 0.96 },
+              { transform: 'translateX(-108%)', opacity: 0, offset: 1 }
+            ], { duration: travel, iterations: Infinity, easing: 'linear' });
+            animation.pause();
+            animation.currentTime = phase * travel;
+            return [animation];
+          });
+        }
+        setRate(rate);
+        const target = state.fast ? 1 : 0;
+        if (rate === target) return;
+        const from = rate;
+        const started = performance.now();
+        const duration = state.fast ? 1050 : 850;
+        function ramp(now) {
+          const progress = Math.min(1, (now - started) / duration);
+          const eased = progress * progress * (3 - 2 * progress);
+          setRate(from + (target - from) * eased);
+          if (progress < 1) frame = requestAnimationFrame(ramp);
+          else {
+            frame = 0;
+            if (!state.fast && !state.peak) rail.removeAttribute('data-animating');
+          }
+        }
+        frame = requestAnimationFrame(ramp);
+      }
+
+      document.addEventListener('visibilitychange', refresh);
+      reduced?.addEventListener?.('change', refresh);
+      return {
+        setState(next) {
+          /* Ultra hides the decorative tick overlay for this Fast activation.
+           * The real ticks remain under the fill throughout level changes. */
+          if (!next.fast) rail.removeAttribute('data-fast-ticks-hidden');
+          else if (next.peak) rail.setAttribute('data-fast-ticks-hidden', '');
+          state = next;
+          refresh();
+        },
+        destroy() {
+          stop();
+          rail.removeAttribute('data-fast-ticks-hidden');
+          animations.forEach(animation => animation.cancel());
+          document.removeEventListener('visibilitychange', refresh);
+          reduced?.removeEventListener?.('change', refresh);
+        }
+      };
+    }
+
+    function useCodexRailMotion(ref, hasRail, active, fast, peak) {
+      const motion = React.useRef(null);
+      React.useLayoutEffect(() => {
+        if (!hasRail || !ref.current) return undefined;
+        const controller = createCodexDustMotion(ref.current);
+        motion.current = controller;
+        return () => {
+          controller.destroy();
+          motion.current = null;
+        };
+      }, [ref, hasRail]);
+      React.useLayoutEffect(() => {
+        motion.current?.setState({ active, fast, peak });
+      }, [hasRail, active, fast, peak]);
+    }
+
+    const CODEX_ICONS = {
+      chevron: 'm9 18 6-6-6-6',
+      back: 'm15 18-6-6 6-6',
+      down: 'm6 9 6 6 6-6',
+      check: 'm20 6-11 11-5-5',
+      search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20 20l-4-4',
+      settings: 'M4 7h16M4 17h16M8 4v6m8 4v6'
+    };
+    function codexIcon(name, className) {
+      return h('svg', { className, viewBox: '0 0 24 24', 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+      h('path', { d: CODEX_ICONS[name] }));
+    }
+
+    const codexMediaStarIcon = (cls, on) => h('svg', {
+      className: (cls ? cls + ' ' : '') + 'cmes-star', viewBox: '0 0 24 24', 'aria-hidden': true,
+      fill: on ? 'currentColor' : 'none', stroke: 'currentColor',
+      strokeWidth: on ? 0.7 : 1.4, strokeLinejoin: 'round', strokeLinecap: 'round',
+      style: { width: 16, height: 16, display: 'block', flex: 'none' }
+    },
+      // Big centre sparkle plus the two small ones — the familiar AI mark.
+      h('path', {
+        d: 'M12 3.5c.85 5.1 2.45 6.7 7.55 7.55-5.1.85-6.7 2.45-7.55 7.55-.85-5.1-2.45-6.7-7.55-7.55 5.1-.85 6.7-2.45 7.55-7.55Z'
+      }),
+      h('path', {
+        d: 'M19 1.5c.35 2.1 1.05 2.8 3.15 3.15-2.1.35-2.8 1.05-3.15 3.15-.35-2.1-1.05-2.8-3.15-3.15 2.1-.35 2.8-1.05 3.15-3.15Z'
+      }),
+      h('path', {
+        d: 'M5 15.5c.35 2.1 1.05 2.8 3.15 3.15-2.1.35-2.8 1.05-3.15 3.15-.35-2.1-1.05-2.8-3.15-3.15 2.1-.35 2.8-1.05 3.15-3.15Z'
+      }));
+
+    const CODEX_CARD_HEIGHT = 104;
+    const CODEX_ROW_HEIGHT = 41;
+    const CODEX_HEADER_HEIGHT = 36;
+    const CODEX_MENU_WIDTH = 272;
+    const CODEX_PANE_PADDING = 20;
+    const CODEX_LIST_PADDING = 4;
+    const CODEX_LIST_MAX_HEIGHT = 252;
+    const CODEX_SEARCH_HEIGHT = 40;
+    const CODEX_ROWS_PADDING = CODEX_PANE_PADDING + CODEX_LIST_PADDING;
+    const CODEX_LIST_STYLE = {
+      flex: '1 1 auto', minHeight: 0, maxHeight: CODEX_LIST_MAX_HEIGHT,
+      overflowY: 'auto', overscrollBehavior: 'contain', boxSizing: 'border-box'
+    };
+
+    function measureCodexListHeight(list) {
+      const pane = list?.closest('.cmes-models');
+      const content = list?.firstElementChild;
+      if (!pane || !content) return null;
+      const listStyle = getComputedStyle(list);
+      const paneStyle = getComputedStyle(pane);
+      const maxHeight = parseFloat(listStyle.maxHeight);
+      const contentHeight = content.offsetHeight + parseFloat(listStyle.paddingTop) + parseFloat(listStyle.paddingBottom);
+      return Math.ceil(list.offsetTop + Math.min(contentHeight, Number.isFinite(maxHeight) ? maxHeight : Infinity)
+        + parseFloat(paneStyle.paddingTop) + parseFloat(paneStyle.paddingBottom));
+    }
+
+    function useCodexListHeight(listRef, page, open) {
+      const [size, setSize] = React.useState(null);
+      React.useLayoutEffect(() => {
+        if (!open || !listRef.current) return;
+        const list = listRef.current;
+        const measure = () => {
+          const height = measureCodexListHeight(list);
+          if (height !== null) {
+            setSize(previous => previous?.page === page && previous.height === height ? previous : { page, height });
+          }
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(list.firstElementChild);
+        for (let item = list.previousElementSibling; item; item = item.previousElementSibling) observer.observe(item);
+        return () => observer.disconnect();
+      }, [listRef, page, open]);
+      return size?.page === page ? size.height : null;
+    }
+
+    function codexListContent(...children) {
+      return h('div', { className: 'cmes-list-content', style: { display: 'flow-root' } }, ...children);
+    }
+
+    function codexMediaPosition(rect) {
+      const width = Math.min(CODEX_MENU_WIDTH, window.innerWidth - 24);
+      return {
+        left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)),
+        bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 8,
+          window.innerHeight - CODEX_CARD_HEIGHT - 12))
+      };
+    }
+
+    function CodexMediaCard({ t, name, levels, value, fast, busy, open, active, menuRef, style, dialogLabel, children,
+      onQuality, onModel, onSettings, onFast }) {
+      const rail = React.useRef(null);
+      const [preview, setPreview] = React.useState(null);
+      const [hovered, setHovered] = React.useState(-1);
+      const locked = levels.length === 0;
+      const index = Math.max(0, levels.findIndex((level) => level.value === value));
+      // A new selection or refreshed catalog can shorten the rail during a drag.
+      const displayIndex = Math.min(preview?.index ?? index, Math.max(0, levels.length - 1));
+      const peak = locked || (levels.length > 1 && displayIndex === levels.length - 1);
+      const label = locked || (peak && !levels.slice(0, -1).some(({ label, value }) => /^ultra$/i.test(label) || value === 'ultra'))
+        ? 'Ultra' : levels[displayIndex].label;
+      const raw = levels[displayIndex]?.value;
+      const bucket = peak ? 'max' : hasOwn(CODEX_QUALITY_BUCKETS, raw) ? CODEX_QUALITY_BUCKETS[raw] : 'low';
+      const [fill, ink, darkFill, darkInk] = CODEX_QUALITY_COLORS[bucket];
+      const position = locked ? 1 : preview?.position ?? (levels.length > 1 ? displayIndex / (levels.length - 1) : 0);
+      const railStyle = { '--cmes-pos': position };
+      useCodexRailMotion(rail, Boolean(name), open && active, fast, peak);
+
+      React.useLayoutEffect(() => {
+        if (open && active && !locked) return;
+        setPreview(null);
+        setHovered(-1);
+      }, [open, active, locked, name]);
+
+      const positionAt = (event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        return Math.min(1, Math.max(0, (event.clientX - box.left - 15) / Math.max(1, box.width - 30)));
+      };
+      const changeQuality = (next) => {
+        const level = levels[Math.min(levels.length - 1, Math.max(0, next))];
+        if (level && level.value !== value) onQuality(level.value);
+      };
+      const controls = locked || busy ? {} : {
+        tabIndex: 0,
+        onPointerDown(event) {
+          if (event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          event.currentTarget.focus({ preventScroll: true });
+        },
+        onPointerMove(event) {
+          const position = positionAt(event);
+          const nearest = Math.round(position * (levels.length - 1));
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            setPreview({ position, index: nearest });
+          } else {
+            const width = event.currentTarget.getBoundingClientRect().width;
+            const tick = levels.length > 1 ? nearest / (levels.length - 1) : 0;
+            setHovered(Math.abs(position - tick) * (width - 30) < 10 ? nearest : -1);
+          }
+        },
+        onPointerUp(event) {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          event.currentTarget.releasePointerCapture(event.pointerId);
+          setPreview(null);
+          changeQuality(Math.round(positionAt(event) * (levels.length - 1)));
+        },
+        onLostPointerCapture: () => setPreview(null),
+        onPointerLeave: () => setHovered(-1),
+        onKeyDown(event) {
+          const levelsByKey = { Home: 0, End: levels.length - 1, ArrowLeft: index - 1, ArrowDown: index - 1,
+            ArrowRight: index + 1, ArrowUp: index + 1 };
+          if (!hasOwn(levelsByKey, event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          changeQuality(levelsByKey[event.key]);
+        }
+      };
+      const dots = (overlay) => levels.map((level, at) => h('i', { key: level.value,
+        className: 'cmes-dot' + (overlay && at <= displayIndex ? ' passed' : '')
+          + (overlay && at < displayIndex ? ' left-of-knob' : '') + (hovered === at ? ' hovered' : ''),
+        style: { '--cmes-tick': levels.length > 1 ? at / (levels.length - 1) : 0 } }));
+      const classes = ['cmes-popover', open ? 'present' : 'closed',
+        peak && name && active ? 'peak' : '', fast && active ? 'fast-mode' : ''].filter(Boolean).join(' ');
+      const main = h('div', { className: 'cmes-pane cmes-main' + (active ? '' : ' hidden'),
+        inert: active ? undefined : '', 'data-mo-media-codex-card': '' },
+        onFast && open && active ? h(TipButton, { className: 'cmes-tool cmes-fast' + (fast ? ' active' : ''),
+          tip: t('seat.promptSettings'), disabled: busy, onClick: onFast,
+          attributes: { 'aria-label': t('seat.promptSettings'), 'aria-haspopup': 'menu' },
+          children: codexMediaStarIcon('', fast)
+        }) : null,
+        h('button', { type: 'button', role: 'menuitem', className: 'cmes-modelLink', 'aria-label': t('seat.chooseModel'),
+          disabled: busy, onClick: onModel },
+        h('span', { className: 'cmes-heading' }, name ? label : t('seat.chooseModel'), codexIcon('chevron', 'cmes-iconSmall')),
+        name ? h('span', { className: 'cmes-modelName' }, name) : null),
+        onSettings ? h('button', { type: 'button', className: 'cmes-tool cmes-reset', title: t('seat.settings'),
+          'aria-label': t('seat.settings'), 'aria-haspopup': 'menu', disabled: busy, onClick: onSettings }, codexIcon('settings', 'cmes-icon')) : null,
+        name ? h('div', { className: 'cmes-rail' + (!locked && preview ? ' dragging' : ''), ref: rail, role: 'slider',
+          'aria-label': t('seat.menuQuality'), 'aria-valuemin': 0, 'aria-valuemax': locked ? 1 : levels.length - 1,
+          'aria-valuenow': locked ? 1 : displayIndex, 'aria-valuetext': label, 'aria-disabled': locked || busy || undefined,
+          style: locked ? { ...railStyle, cursor: 'default', touchAction: 'auto' } : railStyle,
+          ...(locked && { 'data-mo-locked-ultra': '' }), ...controls },
+        h('div', { className: 'cmes-dots', 'aria-hidden': true }, dots(false)),
+        h('div', { className: 'cmes-fill', 'aria-hidden': true }),
+        h('div', { className: 'cmes-dots cmes-tickOverlay', 'aria-hidden': true }, h('div', { className: 'cmes-tickMotion' }, dots(true))),
+        h('div', { className: 'cmes-sparks', 'aria-hidden': true }, CODEX_SPARKLES.map(({ phase, style }, at) =>
+          h('div', { key: at, className: 'cmes-sp-path', style: { '--phase': phase } }, h('i', { className: 'cmes-sp', style })))),
+        h('div', { className: 'cmes-knob', 'aria-hidden': true })) : null);
+      return h('div', { className: 'cmes-root', style: { display: 'contents' } },
+        h('section', { ref: menuRef, id: 'mo-media-model-menu', className: classes, role: 'dialog',
+          'aria-label': dialogLabel, 'aria-hidden': !open, inert: open ? undefined : '',
+          'data-mo-media-codex-popover': '', style: { ...style, '--mo-codex-fill': fill, '--mo-codex-ink': ink,
+            '--mo-codex-dark-fill': darkFill, '--mo-codex-dark-ink': darkInk } },
+          children, main));
+    }
+
+    function pickerCheckMark(codex, on) {
+      return codex ? codexIcon('check', 'cmes-ck') : (on ? h('span', { className: MS.check },
+        IconCheck ? h(IconCheck, { size: 14 }) : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+          h('path', { d: 'M3.5 8.5L6.5 11.5L12.5 4.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))) : null);
+    }
+
+    function PickerModelRow({ codex, selected, highlighted, index, label, badge, busy, highlight, onChoose }) {
+      const focus = () => highlight(index);
+      return h('button', {
+        type: 'button', role: 'menuitemradio', 'aria-checked': selected, disabled: busy,
+        className: codex ? 'cmes-model' + (selected ? ' sel' : '')
+          : MS.option + ' ' + MS.modelOption + (selected ? ' ' + MS.selected : '') + (highlighted ? ' ' + MS.optionActive : ''),
+        'data-highlighted': highlighted ? '' : undefined, 'data-option-index': index,
+        onMouseMove: focus, onMouseEnter: focus, onFocus: focus, onClick: onChoose
+      }, h('span', { className: codex ? 'cmes-modelName' : MS.optionCopy, ...badge?.labelAttributes },
+        h('span', { className: codex ? undefined : MS.modelName }, label),
+        badge ? h('span', { className: MC.rowTag, ...badge.attributes }, badge.label) : null),
+      pickerCheckMark(codex, selected));
+    }
+
+    // All three model lists use the same search, keyboard highlight and option markup.
+    function PickerModelList({ codex, t, query, setQuery, searchRef, groupsRef, searchLabel, title, busy,
+      autoRow, visible, active, activeIndex, modelName, badgeOf, highlight, choose, emptyHint }) {
+      const Group = codex ? 'div' : DshMenuGroup || 'div';
+      const Search = DshInput || 'input';
+      let optionIndex = autoRow ? 0 : -1;
+      const rows = visible.length ? visible.map((provider) => h(Group, {
+        key: provider.id, label: codex ? undefined : provider.name || t('section.unnamedProvider')
+      },
+        DshMenuGroup || codex ? null : h('div', { className: MS.empty }, provider.name || t('section.unnamedProvider')),
+        provider.models.map((model) => {
+          const index = ++optionIndex;
+          const selected = active.providerId === provider.id && active.model === model;
+          return h(PickerModelRow, {
+            key: model, codex, t, index, selected, highlighted: index === activeIndex, busy,
+            label: modelName(provider, model), badge: badgeOf?.(provider, model),
+            highlight, onChoose: () => choose(provider.id, model)
+          });
+        })
+      )) : (autoRow ? null : h('div', { className: MS.empty }, emptyHint));
+      return [
+        h(codex ? 'label' : 'div', { key: 'search', className: codex ? 'cmes-search' : MS.searchRow },
+          codex ? codexIcon('search', 'cmes-iconSmall') : null,
+          h(codex ? 'input' : Search, {
+            ref: searchRef,
+            className: MS.search + (query ? ' ' + MS.searchWithQuery : ''),
+            type: 'text', role: 'searchbox', 'aria-label': searchLabel,
+            placeholder: t('seat.searchPlaceholder'), value: query,
+            onChange: (event) => setQuery(event.target.value)
+          }),
+          query ? h('button', {
+            type: 'button', className: MS.searchClear, 'aria-label': t('seat.clearSearch'),
+            onClick: () => { setQuery(''); try { searchRef.current?.focus({ preventScroll: true }); } catch { /* ignore */ } }
+          }, IconCloseFill ? h(IconCloseFill, {}) : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+            h('path', { d: 'M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))) : null
+        ),
+        h('div', {
+          key: 'groups', ref: groupsRef, className: codex ? 'cmes-list' : MS.groups + ' scrollable', role: 'menu',
+          style: codex ? CODEX_LIST_STYLE : undefined,
+          'aria-label': title, 'aria-busy': busy
+        },
+          codex ? null : autoRow,
+          codex ? codexListContent(rows) : rows
+        )
+      ];
+    }
+
+    function PickerChoicePage({ title, items, value, onChoose, busy, codex }) {
+      return h('div', { className: MS.groups + ' scrollable', role: 'menu', 'aria-label': title },
+        items.map((item) => h('button', {
+          key: String(item.value), type: 'button', role: 'menuitemradio', 'aria-checked': item.value === value,
+          className: codex ? 'cmes-model' + (item.value === value ? ' sel' : '')
+            : MS.option + (item.value === value ? ' ' + MS.selected : ''),
+          disabled: busy, onClick: () => onChoose(item.value)
+        }, h('span', { className: codex ? 'cmes-modelName' : MS.optionCopy },
+          h('span', { className: codex ? undefined : MS.modelName }, item.label)),
+        pickerCheckMark(codex, item.value === value))));
+    }
+
+    function PromptPresetMenu({ title, t, codex, presets, value, busy, onChoose, onEdit }) {
+      const labelText = (label, icon) => {
+        const text = h('span', { style: { ...COMMON_PARAM_CELL,
+          font: 'var(--dsw-font-xxs-12, 12px/1.5 sans-serif)', color: 'var(--dsw-alias-label-primary, CanvasText)' } }, label);
+        return icon ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+          mediaGlyph({ size: 14 }, icon, { viewBox: '0 0 24 24', strokeWidth: 1.7, style: { flex: 'none' } }), text) : text;
+      };
+      const gear = [
+        h('path', { d: 'm10 3-.7 2.5-1.8 1L5 5.8l-2 3.4 1.8 1.8v2L3 14.8l2 3.4 2.5-.7 1.8 1 .7 2.5h4l.7-2.5 1.8-1 2.5.7 2-3.4-1.8-1.8v-2L21 9.2l-2-3.4-2.5.7-1.8-1L14 3Z' }),
+        h('circle', { cx: 12, cy: 12, r: 3 })
+      ];
+      const row = ({ id, name }) => h('button', {
+        key: id, type: 'button', role: 'menuitemradio', 'aria-checked': value === id, disabled: busy,
+        className: codex ? 'cmes-model' + (value === id ? ' sel' : '')
+          : MS.option + (value === id ? ' ' + MS.selected : ''), onClick: () => onChoose(id)
+      }, labelText(name), pickerCheckMark(codex, value === id));
+      return h('div', { role: 'menu', 'aria-label': title },
+        h('div', { style: { maxHeight: 'min(200px, 32vh)', overflowY: 'auto', overscrollBehavior: 'contain' } },
+          presets.map(row)),
+        h('button', { type: 'button', role: 'menuitem', className: codex ? 'cmes-model' : MS.option,
+          disabled: busy, onClick: onEdit }, labelText(t('seat.editPromptPresets'), gear)));
+    }
+
+    function PresetDialog({ title, onClose, children, marker }) {
+      const ref = React.useRef(null);
+      React.useLayoutEffect(() => {
+        const dialog = ref.current;
+        dialog.showModal();
+        return () => dialog.close();
+      }, []);
+      return createPortal(h('dialog', { ref, 'aria-label': title, ...(marker ? { [marker]: '' } : {}), onCancel: (event) => {
+        event.stopPropagation();
+        event.preventDefault();
+        onClose();
+      }, style: { margin: 'auto', width: 'min(560px, 90vw)', maxHeight: '80vh', overflowY: 'auto',
+        boxSizing: 'border-box', padding: 20, borderRadius: 12, border: '1px solid var(--dsw-alias-border-l3, #80808044)',
+        background: 'var(--dsw-alias-bg-module-platform, Canvas)', color: 'var(--dsw-alias-label-primary, CanvasText)' } }, children), document.body);
+    }
+
+    async function savePromptLibrary(kind, change, t) {
+      if (!imageStoreLoaded) await loadImageStore(t);
+      if (!imageStoreLoaded) throw new Error(t('errors.saveFailed'));
+      const current = readImageStore();
+      const libraries = current.defaults.promptPresets || {};
+      const updated = change(libraries[kind] || []);
+      const next = { ...current.defaults, promptPresets: { ...libraries, [kind]: updated } };
+      if (kind === 'image' && !updated.some((p) => p.id === next.promptPresetId)) delete next.promptPresetId;
+      await writeImageStore({ ...current, defaults: next }, t, true);
+    }
+
+    // Companion views request the same modal without handling provider settings
+    // or relying on a particular composer, theme, or number of mounted editors.
+    function PromptLibraryHost({ t }) {
+      const [kind, setKind] = React.useState(null);
+      const { store, error, setError, loaded } = useImageStore({ t, saved: true });
+      React.useEffect(() => {
+        let live = true;
+        const open = (event) => {
+          const type = event.detail?.kind;
+          if (event.defaultPrevented || !['image', 'video', 'audio'].includes(type)) return;
+          event.preventDefault();
+          setError('');
+          configWriteChain.then(() => loadImageStore(t)).then(() => {
+            if (live) setKind(type);
+          });
+        };
+        window.addEventListener('mo-anything-edit-presets', open);
+        return () => { live = false; window.removeEventListener('mo-anything-edit-presets', open); };
+      }, [t]);
+      if (!kind) return null;
+      const onClose = () => setKind(null);
+      if (!loaded || error) return h(PresetDialog, { title: t('seat.menuPromptPresets'), onClose },
+        h('p', { role: 'alert' }, error || t('errors.loadConfig')),
+        h('button', { type: 'button', onClick: onClose, className: MC.secondaryButton }, t('picker.close')));
+      return h(PromptPresetEditor, {
+        key: kind, t, presets: store.defaults.promptPresets?.[kind] || [],
+        sectionName: mediaSectionName(kind, t), onClose,
+        onSave: (change) => savePromptLibrary(kind, change, t)
+      });
+    }
+
+    function PromptPresetEditor({ presets, sectionName, t, onSave, onClose }) {
+      const [draft, setDraft] = React.useState(null);
+      const [removing, setRemoving] = React.useState(null);
+      const [saving, setSaving] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const dismiss = () => {
+        if (saving) return;
+        setDraft(null);
+        setRemoving(null);
+        setError('');
+      };
+      const persist = async (change) => {
+        setSaving(true);
+        setError('');
+        try {
+          await onSave(change);
+          setDraft(null);
+          setRemoving(null);
+        } catch (cause) {
+          setError(serverErrorText(t, cause));
+        } finally {
+          setSaving(false);
+        }
+      };
+      const failure = error && h('div', { role: 'alert', className: MC.error }, error);
+      const icon = (label, glyph, action) => h('button', { type: 'button', title: label, 'aria-label': label,
+        className: MC.iconButton, style: COMMON_PARAM_ACTION, onClick: action }, mediaGlyph({}, [h('path', { d: glyph })]));
+      const action = (key, fn, disabled) => h('button', { type: 'button', className: MC.secondaryButton,
+        onClick: fn, disabled: disabled || saving }, t(key));
+      const bar = { display: 'flex', alignItems: 'center', gap: 8 };
+      const columns = { gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) 60px' };
+      const valueCell = (value) => h('td', { style: { minWidth: 0, padding: 0 } },
+        h('span', { className: MC.input, title: value,
+          style: { ...COMMON_PARAM_CONTROL, display: 'block', alignContent: 'center' } }, value));
+      const footer = { ...bar, justifyContent: 'flex-end', marginTop: 16 };
+      const save = () => {
+        const entry = { ...draft, name: draft.name.trim() };
+        return persist((items) => items.some((p) => p.id === entry.id)
+          ? items.map((p) => p.id === entry.id ? entry : p) : [...items, entry]);
+      };
+      return h(PresetDialog, { title: t('seat.editPromptPresets'), onClose },
+        h('div', { style: { ...bar, justifyContent: 'space-between' } }, h('strong', null, sectionName + ' · ' + t('seat.menuPromptPresets')),
+          icon(t('seat.addPromptPreset'), 'M8 3v10M3 8h10', () => setDraft({ id: makeId(), name: '', content: '' }))),
+        h('div', { className: 'scrollable', style: { ...SUBTABLE_FRAME, display: 'block', boxSizing: 'border-box',
+          height: 'min(280px, 50vh)', overflowY: 'auto', overscrollBehavior: 'contain', marginTop: 12 } },
+          h('table', { 'aria-label': t('seat.menuPromptPresets'), style: { display: 'block', width: '100%', borderSpacing: 0 } },
+            h('thead', { style: { display: 'block', position: 'sticky', top: 0, zIndex: 1,
+              background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
+              h('tr', { style: { ...COMMON_PARAM_HEAD, ...columns } },
+                ['seat.presetName', 'seat.presetContent', 'form.paramActions'].map((key) =>
+                  h('th', { key, scope: 'col', style: { minWidth: 0, padding: 0, fontWeight: 'inherit' } },
+                    commonHeadCell(t(key), key))))),
+            h('tbody', { style: { display: 'block' } }, presets.map((item, index) =>
+              h('tr', { key: item.id, style: { ...subtableRow(index === 0), ...columns } },
+                valueCell(item.name), valueCell(item.content),
+                h('td', { style: { ...bar, gap: 4, justifyContent: 'center', padding: 0 } },
+                  icon(t('action.edit'), 'M3 10.5 10.5 3l2.5 2.5L5.5 13H3zM9 4.5 11.5 7', () => setDraft({ ...item })),
+                  icon(t('action.delete'), 'M2 4h12M6 4V2h4v2M4 4l.7 10h6.6L12 4M7 7v4M9 7v4', () => setRemoving(item)))))))),
+        h('div', { style: footer }, action('picker.close', onClose)),
+        draft && h(PresetDialog, { title: t('seat.editPromptPresets'), onClose: dismiss },
+          h('label', { style: { display: 'grid', gap: 4 } }, t('seat.presetName'),
+            h('input', { className: MC.input, autoFocus: true, value: draft.name,
+              onChange: (e) => setDraft({ ...draft, name: Array.from(e.target.value).slice(0, 20).join('') }) })),
+          h('label', { style: { display: 'grid', gap: 4, marginTop: 12 } }, t('seat.presetContent'),
+            h('textarea', { className: MC.input, rows: 6, style: { height: 'auto', resize: 'vertical' }, value: draft.content,
+              onChange: (e) => setDraft({ ...draft, content: e.target.value }) })),
+          h('small', { className: MC.advancedHint }, t('seat.presetPlaceholderHelp', { slot: '{prompt}' })),
+          failure, h('div', { style: footer }, action('form.cancel', dismiss),
+            action('form.save', save, !draft.name.trim() || !draft.content.trim()))),
+        removing && h(PresetDialog, { title: t('form.paramConfirmRemove'), onClose: dismiss },
+          h('strong', null, t('delete.title', { name: removing.name })),
+          failure, h('div', { style: footer }, action('form.cancel', dismiss), action('action.delete', () =>
+            persist((items) => items.filter((p) => p.id !== removing.id))))));
+    }
+
+    // Presets supply field names and types. Group only the fields that the selected model actually accepts.
+    function pickerFieldSections(fields, groups = [], language, t) {
+      const byGroup = new Map(groups.map((definition) => [definition.key, {
+        key: 'group-' + definition.key, label: t(definition.label), auto: definition.auto, fields: []
+      }]));
+      const singles = [];
+      for (const field of fields) {
+        const [key, spec] = field;
+        const name = hasOwn(spec, 'group') ? spec.group : groups.find((group) => group.keys?.includes(key))?.key;
+        if (!name) {
+          singles.push({ key: 'field-' + key, label: mediaOptionLabel(key, spec, language), fields: [field] });
+          continue;
+        }
+        if (!byGroup.has(name)) byGroup.set(name, { key: 'group-' + name, label: name, fields: [] });
+        byGroup.get(name).fields.push(field);
+      }
+      const sections = [...byGroup.values()].filter((group) => group.fields.length).concat(singles);
+      return sections;
+    }
+
+    // Both skins read the same available controls, values and actions. Codex maps named controls to its fixed card.
+    function pickerSettingsView({ controls, title, cellRow, openPanel, panel, selecting, codex, t }) {
+      const { provider, model, quality, options, more, promptSettings } = controls;
+      const active = Object.values(controls).find((control) => control?.panel === panel);
+      const controlRow = (control) => cellRow(control.panel, control.label, control.caption, () => openPanel(control.panel));
+      return {
+        menu: codex ? pickerOptionPage(t('seat.settings'), [options, more].filter(Boolean).map(controlRow))
+          : h('div', { className: MS.groups, role: 'menu', 'aria-label': title },
+            Object.values(controls).filter((control) => control && !control.grouped).map(controlRow)),
+        activeLabel: active?.label,
+        choice: active?.page || (active?.choices ? h(PickerChoicePage, {
+          codex, busy: selecting, title: active.label, items: active.choices, value: active.value,
+          onChoose: active.onSelect || active.onChange
+        }) : null),
+        card: {
+          t, busy: selecting, name: model.value, onModel: () => openPanel(model.panel),
+          levels: quality?.choices || [], value: quality?.value, onQuality: quality?.onChange,
+          fast: Boolean(model.value && promptSettings?.value),
+          onFast: model.value && promptSettings ? () => openPanel(promptSettings.panel) : null,
+          onSettings: () => openPanel('settings-menu')
+        }
+      };
+    }
+
+    const PICKER_FIELD_CONTROL = { flex: '1 1 auto', minWidth: 0, width: 'auto' };
+    const DISABLED_PICKER_ROW_STYLE = { cursor: 'default', opacity: 0.5 };
+
+    function pickerFieldLabel(label, style) {
+      return h('span', { className: MS.optionCopy, style: { flex: '0 1 auto', minWidth: 0, whiteSpace: 'nowrap' } },
+        h(ParamLabel, { className: MS.modelName, style: { ...COMMON_PARAM_CELL, ...style }, text: label }));
+    }
+
+    function pickerFieldRow(label, control, { key, labelStyle, disabled } = {}) {
+      return h('div', { key, className: MS.option + ' ' + MS.modelOption,
+        'aria-disabled': disabled || undefined, style: disabled ? DISABLED_PICKER_ROW_STYLE : undefined },
+        pickerFieldLabel(label, labelStyle), control);
+    }
+
+    function pickerOptionPage(title, items, attributes = {}) {
+      return h('div', { role: 'menu', className: MS.groups + ' scrollable', 'aria-label': title, ...attributes }, ...items);
+    }
+
+    function PickerOptionFields({ t, language, setting, options, defaults, saving, onChange, codex }) {
+      const fields = setting.auto ? h(GroupedPickerFields, {
+        autoLabels: setting.auto, fields: setting.fields, values: options, defaults, language, t,
+        disabled: saving, saveOnBlur: true, onChange, codex
+      }) : setting.fields.map(([key, spec]) => h(MediaOptionField, {
+        key, label: mediaOptionLabel(key, spec, language), t, disabled: saving, saveOnBlur: true, inPicker: true, codex,
+        spec: { ...spec, default: mediaOptionDefault(spec, defaults?.[key]) },
+        value: hasOwn(options, key) ? options[key] : '',
+        setValue: (value) => onChange({ [key]: value })
+      }));
+      return pickerOptionPage(setting.label, [].concat(fields), {
+        'data-mo-media-setting': '', role: 'group', 'aria-busy': saving
+      });
+    }
+
+    function ImagePickerSizePanel({ panel, setPanel, seatSizeSpec, defaults, saveDefaults, t, codex, selecting }) {
+      const [widthDraft, setWidthDraft] = React.useState('');
+      const [heightDraft, setHeightDraft] = React.useState('');
+      const sideInput = (key, label, value, onCommit, draft, setDraft) => pickerFieldRow(label,
+        h('input', {
+          className: MC.input + ' ' + MC.modelReasoningValueInput, type: 'text', inputMode: 'numeric',
+          style: PICKER_FIELD_CONTROL,
+          value: draft || String(value), disabled: defaults.auto,
+          'aria-label': label, placeholder: label,
+          onBlur: () => setDraft(''),
+          onChange: (event) => {
+            const text = String(event.target.value).replace(/[^0-9]/g, '');
+            setDraft(text);
+            const number = Number(text);
+            if (number >= IMAGE_MIN_SIDE && number <= IMAGE_MAX_SIDE) onCommit(number);
+          }
+        }), { key, disabled: defaults.auto });
+      // 尺寸面板按所选模型的形态渲染：宽高 / 比例+档位 / 档位下拉 / 写进提示词。
+      const seatControl = sizeControlOf(seatSizeSpec);
+      const seatAspects = seatSizeSpec && Array.isArray(seatSizeSpec.aspects) ? seatSizeSpec.aspects : [];
+      const seatTiers = seatSizeSpec && Array.isArray(seatSizeSpec.tiers) ? seatSizeSpec.tiers : [];
+      const seatPresets = seatTiers.map((tier) => String(tier.value));
+      const seatCustom = !!(seatSizeSpec && seatSizeSpec.custom);
+      // 和选模型一样：这几种取值都改成点开一页、选完回来，不再用原生 select。
+      const optionPage = (key, title, items, value, onPick) => h(PickerChoicePage, {
+        key, codex, title, items, value, busy: selecting || defaults.auto, onChoose: (next) => { onPick(next); setPanel('size'); }
+      });
+      const aspectCurrent = String(defaults.aspect || '') || String(seatAspects[0] || '');
+      const tierCurrent = String(defaults.tier || '') || String(seatPresets[0] || '');
+      const presetInList = seatPresets.includes(String(defaults.preset || ''));
+      const presetCurrent = presetInList
+        ? String(defaults.preset)
+        : (seatCustom ? '__custom' : String(seatPresets[0] || ''));
+      const customMode = seatControl === 'preset' && presetCurrent === '__custom';
+      if (panel === 'size-aspect') return optionPage('size-aspect', t('seat.sizeAspect'),
+        seatAspects.map((value) => ({ value: value, label: value })), aspectCurrent, (value) => saveDefaults({ aspect: value }));
+      if (panel === 'size-tier') return optionPage('size-tier', t('seat.sizeTier'),
+        seatPresets.map((value) => ({ value: value, label: value })), tierCurrent, (value) => saveDefaults({ tier: value }));
+      if (panel === 'size-preset') return optionPage('size-preset', t('seat.sizePreset'),
+        seatPresets.map((value) => ({ value: value, label: value }))
+          .concat(seatCustom ? [{ value: '__custom', label: t('seat.sizeCustom') }] : []),
+        presetCurrent, (value) => saveDefaults({ preset: value }));
+      const sizeRows = [];
+      const sizeChoice = (key, label, value) => pickerNavigationRow({
+        codex, t, key, label, value, settingChoice: true, busy: selecting || defaults.auto,
+        onOpen: () => setPanel('size-' + key)
+      });
+      if (seatControl === 'aspect' && seatAspects.length) {
+        sizeRows.push(sizeChoice('aspect', t('seat.sizeAspect'), aspectCurrent));
+        if (seatTiers.length) {
+          sizeRows.push(sizeChoice('tier', t('seat.sizeTier'), tierCurrent));
+        }
+      } else if (seatControl === 'preset') {
+        sizeRows.push(sizeChoice('preset', t('seat.sizePreset'),
+          presetCurrent === '__custom' ? t('seat.sizeCustom') : presetCurrent));
+        // 档位就是最终尺寸，宽高这两行只在「自定义」下才有意义。
+        if (customMode) {
+          sizeRows.push(sideInput('width', t('seat.width'), defaults.width,
+            (value) => saveDefaults({ width: value, preset: value + 'x' + defaults.height }), widthDraft, setWidthDraft));
+          sizeRows.push(sideInput('height', t('seat.height'), defaults.height,
+            (value) => saveDefaults({ height: value, preset: defaults.width + 'x' + value }), heightDraft, setHeightDraft));
+        }
+      } else {
+        // wh / prompt：两个宽高输入框；prompt 另加一句说明。
+        sizeRows.push(sideInput('width', t('seat.width'), defaults.width,
+          (value) => saveDefaults({ width: value }), widthDraft, setWidthDraft));
+        sizeRows.push(sideInput('height', t('seat.height'), defaults.height,
+          (value) => saveDefaults({ height: value }), heightDraft, setHeightDraft));
+        if (seatControl === 'prompt') {
+          sizeRows.push(pickerFieldRow(t('seat.sizePromptHint'), null, { key: 'promptHint', labelStyle: { opacity: 0.7 } }));
+        }
+      }
+      const sizeHintKey = seatSizeSpec && seatSizeSpec.hint ? 'seat.sizeHint.' + String(seatSizeSpec.hint) : '';
+      if (sizeHintKey) {
+        sizeRows.push(pickerFieldRow(t(sizeHintKey), null, { key: 'sizeHint', labelStyle: { opacity: 0.7 } }));
+      }
+      return pickerOptionPage(t(codex ? 'seat.sizeTitle' : 'seat.menuSize'), [
+        h(AutoOptionRow, {
+          key: 'auto', codex, label: t('seat.sizeAutoValue'), ariaLabel: t('seat.sizeAutoAria'),
+          description: t('seat.sizeAutoHint'), help: t('seat.sizeAutoHelp'), checked: !!defaults.auto,
+          onChange: (auto) => saveDefaults({ auto })
+        }),
+        h(AutoOptionRow, {
+          key: 'strict', codex, label: t('seat.sizeStrict'), ariaLabel: t('seat.sizeStrict'),
+          description: t('seat.sizeStrictHint'), help: t('seat.sizeStrictHelp'), checked: !!defaults.strict,
+          onChange: (strict) => saveDefaults({ strict })
+        }),
+        ...sizeRows
+      ], { key: 'size' });
+    }
+
+    const PICKER_OUTSIDE_CONTROLS = [
+      'button', 'a[href]', 'input', 'textarea', 'select', 'label', 'summary', 'iframe', 'img', 'svg', 'canvas', 'video', 'audio',
+      '[contenteditable]:not([contenteditable="false"])', '[tabindex]:not([tabindex="-1"])',
+      ...['button', 'link', 'tab', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'option', 'checkbox', 'radio',
+        'switch', 'slider', 'combobox', 'listbox', 'textbox', 'searchbox', 'treeitem', 'spinbutton']
+        .map((role) => '[role~="' + role + '"]')
+    ].join(',');
+
+    function isPickerBackgroundPress(event) {
+      if ((event.button ?? 0) !== 0 || event.isPrimary === false) return false;
+      const path = event.composedPath?.();
+      const hit = path?.[0] || event.target;
+      if (!hit || hit.nodeType === 3) return false;
+      // A host control can contain an icon, or live inside a web component.
+      const elements = path || [];
+      if (!path) {
+        for (let node = hit; node; node = node.parentElement) elements.push(node);
+      }
+      for (const node of elements) {
+        if (node === document.body || node === document.documentElement) break;
+        if (node.matches?.(PICKER_OUTSIDE_CONTROLS) || typeof node.onclick === 'function') return false;
+      }
+      if (hit.nodeType === 1 && hit.ownerDocument?.defaultView?.getComputedStyle(hit).cursor === 'pointer') return false;
+      // A paragraph can span the whole chat. Only its painted text counts as content.
+      for (const child of hit.childNodes || []) {
+        if (child.nodeType !== 3 || !child.textContent.trim()) continue;
+        const range = hit.ownerDocument.createRange();
+        range.selectNodeContents(child);
+        for (const rect of range.getClientRects()) {
+          if (event.clientX >= rect.left && event.clientX < rect.right
+            && event.clientY >= rect.top && event.clientY < rect.bottom) return false;
+        }
+      }
+      return true;
+    }
+
+    function pickerNavigationRow({ codex, t, busy, key, label, value, onOpen, showStar, settingChoice }) {
+      const chevronRight = IconChevronRight
+        ? h(IconChevronRight, { className: MS.cellChevron, 'aria-hidden': 'true' })
+        : h('span', { className: MS.cellChevron, 'aria-hidden': 'true' }, '\u203a');
+      const codexChoice = codex && settingChoice;
+      return h('button', {
+        key: key, type: 'button', role: 'menuitem', className: codex ? 'cmes-row' : MS.cell,
+        onClick: settingChoice && busy ? undefined : onOpen,
+        disabled: busy, 'data-mo-media-choice': settingChoice ? '' : undefined,
+        style: settingChoice && busy ? DISABLED_PICKER_ROW_STYLE : undefined,
+        'aria-description': showStar ? t('seat.promptSettings') + ' ' + t('seat.on') : undefined
+      },
+        h('span', { className: codex ? 'cmes-rowName' : MS.cellLabel }, label),
+        codexChoice ? h('span', { className: 'cmes-rowValue', 'data-mo-media-choice-value': '', title: value }, value)
+          : value ? (codex ? h('span', { className: 'cmes-rowValue' },
+          showStar ? codexMediaStarIcon('cmes-rowFast', true) : null,
+          h('span', { className: 'cmes-rowCaption' }, value)) : h('span', { className: MS.cellValue }, value)) : null,
+        codexChoice ? h('span', { style: { display: 'inline-flex', alignItems: 'center', flex: 'none' } }, codexIcon('chevron', 'cmes-iconSmall'))
+          : codex ? codexIcon('chevron', 'cmes-rowChev') : chevronRight
+      );
+    }
+
+    function CodexPickerHeader({ t, title, onBack }) {
+      return h('div', { className: 'cmes-head' },
+        h(TipButton, { className: 'cmes-back', tip: t('seat.back'), onClick: onBack,
+          attributes: { 'aria-label': t('seat.back'), 'data-mo-media-back': '' },
+          children: codexIcon('back', 'cmes-iconSmall') }),
+        h('span', { className: 'cmes-title', title }, title));
+    }
+
+    // These panes and interactions do not depend on model or protocol data.
+    function ModelPickerView({
+      t, codex, inline, embedded, open, refreshing, panel, panelName, categories, providerRows, modelList, card,
+      panelBody, optionsTitle, showingSettings, backPanel, selecting, selectionError, providerTitle,
+      triggerRef, openPanel, closeMenu, onOpen
+    }) {
+      const { searchRef, highlight: setActiveIndex } = modelList;
+      const onModelPanel = panel === 'provider' || (panel === 'model' && !codex);
+      const Menu = inline ? 'div' : (DshMenuSurface || 'div');
+      const [menuPos, setMenuPos] = React.useState(null);
+      const [optionsHeight, setOptionsHeight] = React.useState(CODEX_CARD_HEIGHT);
+      const [categoryHeight, setCategoryHeight] = React.useState(CODEX_PANE_PADDING + categories.length * CODEX_ROW_HEIGHT);
+      const menuRef = React.useRef(null);
+      const optionsContentRef = React.useRef(null);
+      const categoryContentRef = React.useRef(null);
+      const renderRows = (rows) => rows.map((row) => pickerNavigationRow({ codex, t, busy: selecting, ...row }));
+      const categoryPanel = h('div', { className: codex ? undefined : MS.groups, role: 'menu',
+        ref: codex ? categoryContentRef : undefined, 'data-mo-media-codex-categories': codex ? '' : undefined,
+        'aria-label': t('media.models') }, renderRows(categories));
+      const providerListTitle = t('form.provider');
+      const providerListRef = React.useRef(null);
+      const codexProviders = codex ? h('div', {
+        className: 'cmes-rows', style: CODEX_LIST_STYLE, ref: providerListRef, role: 'menu', 'aria-label': providerListTitle
+      }, codexListContent(modelList.autoRow, renderRows(providerRows),
+        providerRows.length ? null : h('div', { className: 'cmes-empty' }, modelList.emptyHint))) : null;
+      const modelPanel = h(PickerModelList, { codex, t, ...modelList });
+      const onMenuKeyDown = (event) => {
+        if (event.target === searchRef.current && (event.key === 'Home' || event.key === 'End')) return;
+        if (event.target !== searchRef.current && event.target?.matches?.('input, select, textarea, [role="slider"]')) return;
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        const root = menuRef.current;
+        if (!root) return;
+        const items = Array.from(root.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'))
+          .filter((item) => !item.disabled && !item.closest('[inert]'));
+        if (!items.length) return;
+        event.preventDefault();
+        const current = items.indexOf(document.activeElement);
+        let next = 0;
+        if (event.key === 'End') next = items.length - 1;
+        else if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
+        else if (event.key === 'ArrowUp') next = current <= 0 ? items.length - 1 : current - 1;
+        try { items[next].focus(); } catch { /* ignore */ }
+        const index = items[next].getAttribute('data-option-index');
+        if (index !== null && index !== '') setActiveIndex(Number(index));
+      };
+      React.useEffect(() => {
+        if (!open) return undefined;
+        const el = menuRef.current;
+        if (!el) return undefined;
+        el.addEventListener('keydown', onMenuKeyDown);
+        return () => el.removeEventListener('keydown', onMenuKeyDown);
+      }, [open, panel]);
+      React.useEffect(() => {
+        if (!open || !onModelPanel || codex) return undefined;
+        const timer = setTimeout(() => { try { searchRef.current?.focus({ preventScroll: true }); } catch { /* ignore */ } }, 30);
+        return () => clearTimeout(timer);
+      }, [open, panel, codex]);
+      React.useEffect(() => {
+        if (!open || onModelPanel || codex) return undefined;
+        const timer = setTimeout(() => {
+          try {
+            const root = menuRef.current;
+            if (!root) return;
+            const first = root.querySelector('[role="menuitem"]:not([data-mo-media-back]), [role="menuitemradio"], input, select');
+            if (first) first.focus();
+          } catch { /* ignore */ }
+        }, 30);
+        return () => clearTimeout(timer);
+      }, [open, panel, codex]);
+      React.useLayoutEffect(() => {
+        if (inline) return undefined;
+        if (!open) {
+          if (!codex) setMenuPos(null);
+          return undefined;
+        }
+        const el = menuRef.current;
+        const trigger = triggerRef.current;
+        if (!el || !trigger) return undefined;
+        const place = () => {
+          const rect = trigger.getBoundingClientRect();
+          if (codex) {
+            const next = codexMediaPosition(rect);
+            setMenuPos((before) => before?.left === next.left && before?.bottom === next.bottom ? before : next);
+            return;
+          }
+          const lw = el.offsetWidth || 0;
+          const lh = el.offsetHeight || 0;
+          const MARGIN = 12;
+          let x = rect.right - lw;
+          const above = rect.top - 8 - lh;
+          const below = rect.bottom + 8;
+          let y = above >= MARGIN ? above : (below + lh <= window.innerHeight - MARGIN ? below : above);
+          if (lw > 0) x = Math.min(Math.max(x, MARGIN), window.innerWidth - lw - MARGIN);
+          if (lh > 0) y = Math.min(Math.max(y, MARGIN), window.innerHeight - lh - MARGIN);
+          setMenuPos({ left: x, top: y });
+        };
+        place();
+        window.addEventListener('scroll', place, true);
+        window.addEventListener('resize', place);
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
+        if (observer) observer.observe(codex ? trigger : el);
+        return () => {
+          if (observer) observer.disconnect();
+          window.removeEventListener('scroll', place, true);
+          window.removeEventListener('resize', place);
+        };
+      }, [open, panel, codex, inline]);
+      const previous = (target) => h('button', {
+        type: 'button', role: 'menuitem', className: MS.cell,
+        style: { flexShrink: 0 },
+        disabled: selecting, 'data-mo-media-back': '', 'aria-label': t('media.back'),
+        onClick: () => openPanel(target)
+      }, h('span', { 'aria-hidden': 'true' }, '\u2039'),
+        h('span', { className: MS.cellLabel }, t('media.back')));
+      const menuStyle = menuPos ? { left: menuPos.left, top: menuPos.top } : { left: 0, top: 0, visibility: 'hidden' };
+      const errorMessage = selectionError ? h('div', { className: codex ? 'cmes-failure' : MS.empty, role: 'alert' }, selectionError) : null;
+      const cardActive = showingSettings;
+      const canReturnOnBackground = codex && cardActive && Boolean(card.name);
+      React.useEffect(() => {
+        if (!open) return undefined;
+        const onPointerDown = (event) => {
+          if (typeof event.target?.closest === 'function' && event.target.closest('[data-mo-provider-dialog]')) return;
+          if (menuRef.current?.contains(event.target)) return;
+          const focused = document.activeElement;
+          if (focused?.hasAttribute('data-mo-media-option-input') && menuRef.current?.contains(focused)) focused.blur();
+          if (triggerRef.current?.contains(event.target)) return;
+          if (canReturnOnBackground && isPickerBackgroundPress(event)) openPanel('categories');
+          else closeMenu();
+        };
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return;
+          if (globalThis.document?.querySelector?.('[data-mo-provider-dialog][open]')) return;
+          event.preventDefault();
+          closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
+        };
+        // Observe clicks even when a host control stops bubbling. Its own action still runs.
+        document.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('keydown', onKey);
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          window.removeEventListener('keydown', onKey);
+        };
+      }, [open, canReturnOnBackground, openPanel, closeMenu]);
+      const categoryActive = panel === 'categories';
+      const browsing = panel === 'model' || panel === 'provider';
+      const providerPage = panel === 'provider';
+      const optionsActive = !categoryActive && !cardActive && !browsing;
+      const measuredHeight = useCodexListHeight(
+        providerPage ? modelList.groupsRef : providerListRef, panel, open && codex && browsing);
+      React.useLayoutEffect(() => {
+        if (!open || !codex || (!categoryActive && !optionsActive)) return undefined;
+        const content = categoryActive ? categoryContentRef.current : optionsContentRef.current;
+        if (!content) return undefined;
+        const measure = categoryActive
+          ? () => setCategoryHeight(content.offsetHeight + CODEX_PANE_PADDING)
+          : () => setOptionsHeight(content.offsetHeight + CODEX_ROWS_PADDING);
+        measure();
+        const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+        if (observer) observer.observe(content, { box: 'border-box' });
+        return () => observer?.disconnect();
+      }, [open, codex, categoryActive, optionsActive, panel]);
+      let menu = null;
+      if (codex) {
+        const providerRowsHeight = (providerRows.length + (modelList.autoRow ? 1 : 0)) * CODEX_ROW_HEIGHT;
+        const modelRowsHeight = (modelList.visible[0]?.models.length || 0) * 39;
+        const rowsHeight = providerPage ? modelRowsHeight : providerRowsHeight;
+        const listHeight = Math.min(CODEX_LIST_MAX_HEIGHT, (rowsHeight || 48) + CODEX_LIST_PADDING);
+        const height = categoryActive ? categoryHeight
+          : cardActive ? (card.name ? CODEX_CARD_HEIGHT : 58)
+          : browsing ? measuredHeight ?? (CODEX_PANE_PADDING + CODEX_HEADER_HEIGHT
+            + (providerPage ? CODEX_SEARCH_HEIGHT : 0) + listHeight)
+          : optionsHeight;
+        const pane = (active, child, key) => h('div', {
+          key, className: 'cmes-pane cmes-models' + (active ? '' : ' hidden'), inert: active ? undefined : ''
+        }, child);
+        menu = h(CodexMediaCard, {
+          ...card, open, active: cardActive, menuRef, dialogLabel: categoryActive ? t('media.models') : optionsActive ? optionsTitle : panelName,
+          style: {
+            '--cmes-left': (menuPos?.left ?? 12) + 'px',
+            '--cmes-bottom': (menuPos?.bottom ?? 40) + 'px',
+            '--cmes-height': height + 'px',
+            visibility: open && !menuPos ? 'hidden' : undefined
+          }
+        },
+        pane(categoryActive, h('div', { className: 'cmes-viewport' },
+          h('div', { className: 'cmes-page slot1' },
+            h('div', { className: 'cmes-rows', 'data-mo-media-codex-categories-scroll': '' }, categoryPanel))), 'categories'),
+        pane(browsing, h('div', { className: 'cmes-viewport' + (providerPage ? ' view2' : '') },
+          h('div', { className: 'cmes-page slot1', inert: providerPage ? '' : undefined },
+            h(CodexPickerHeader, { t, title: providerListTitle, onBack: () => openPanel('settings') }), codexProviders),
+          h('div', { className: 'cmes-page slot2', inert: providerPage ? undefined : '' },
+            providerPage ? h(CodexPickerHeader, { t, title: providerTitle, onBack: () => openPanel(backPanel) }) : null,
+            providerPage ? modelPanel : null)), 'models'),
+        pane(optionsActive, h('div', { className: 'cmes-viewport' },
+          h('div', { className: 'cmes-page slot1' },
+            h('div', { className: 'cmes-rows', 'data-mo-media-codex-options-scroll': '' }, optionsActive
+              ? h('div', { ref: optionsContentRef, 'data-mo-media-codex-options-content': '' },
+                h(CodexPickerHeader, { t, title: optionsTitle, onBack: () => openPanel(backPanel) }), panelBody)
+              : null))), 'options'),
+        errorMessage);
+      } else if (open) {
+        const content = refreshing ? h('div', { className: MS.empty, role: 'status' }, t('media.loading'))
+          : categoryActive ? categoryPanel : onModelPanel ? modelPanel : panelBody;
+        menu = h(Menu, { ref: menuRef, id: 'mo-media-model-menu', className: MS.menu,
+          'data-mo-media-inline-menu': inline ? '' : undefined,
+          style: embedded ? { position: 'static', width: '100%', maxWidth: 'none', boxSizing: 'border-box',
+            maxHeight: 'none', overflow: 'visible' }
+            : inline ? undefined : menuStyle, role: 'group',
+          'aria-label': t('media.models') }, categoryActive ? null : previous(backPanel), errorMessage, content);
+      }
+      if (embedded) return h('div', { className: codex ? 'cmes-root' : MS.root, 'data-mo-media-model-menu': '' }, menu);
+      return h('div', { className: codex ? 'cmes-root' : MS.root, 'data-mo-media-seat': '' },
+        h('button', {
+          type: 'button', ref: triggerRef, className: codex ? 'cmes-trigger' : MS.trigger,
+          'data-mo-media-trigger': '',
+          onClick: () => {
+            if (open) { closeMenu(); return; }
+            onOpen();
+          },
+          onKeyDown: (event) => {
+            if (open || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+            event.preventDefault();
+            onOpen();
+          },
+          'aria-label': t('media.models'),
+          title: t('media.models'),
+          'aria-haspopup': codex ? 'dialog' : 'menu', 'aria-expanded': open,
+          'aria-controls': open ? 'mo-media-model-menu' : undefined
+        }, h(MediaIcon), inline ? t('media.models') : null,
+        codex ? codexIcon('down', 'cmes-chev') : h(ModelSelectChevron, { open })),
+        menu && !inline ? createPortal(menu, document.body) : menu
+      );
+    }
+
+    export function MediaModelPicker(props) {
+      const t = props.t || fallbackTranslate;
+      const store = props.store;
+      const setStore = props.setStore;
+      const media = props.media || mediaSnapshot;
+      const embedded = props.embedded === true;
+      const [open, setOpen] = React.useState(embedded);
+      const [kind, setKind] = React.useState(props.sections[0].kind);
+      const [panel, setPanel] = React.useState('categories');
+      const [editingPresets, setEditingPresets] = React.useState(false);
+      const [providerPageId, setProviderPageId] = React.useState('');
+      const [query, setQuery] = React.useState('');
+      const [activeIndex, setActiveIndex] = React.useState(-1);
+      const [selectionError, setSelectionError] = React.useState('');
+      const [selecting, setSelecting] = React.useState(false);
+      const [refreshing, setRefreshing] = React.useState(false);
+      const searchRef = React.useRef(null);
+      const triggerRef = React.useRef(null);
+      const groupsRef = React.useRef(null);
+      const pickerSpec = MODEL_SETTINGS[kind].picker;
+      const mediaKind = kind === 'image' ? '' : kind;
+      // A DSH Go chat island measures its in-flow content to size its WebView.
+      const inline = embedded || document.documentElement?.getAttribute?.('data-dsh-go-island-form') === 'panel';
+      const codex = codexSelectorActive && !inline;
+      const onModelPanel = panel === 'provider' || (panel === 'model' && !codex);
+      const picker = mediaKind ? (media.config[mediaKind] || EMPTY_MEDIA_MODELS) : store;
+      const pageProvider = picker.providers.find((provider) => provider.id === providerPageId);
+      const needle = query.trim().toLowerCase();
+      const pickerModelName = (provider, model) => mediaKind
+        ? mediaDisplayName(provider, model, t, media.presets[mediaProtocolOf(provider)]) : modelDisplayName(provider, model, t);
+      const typeOfAudioModel = (provider, model) => mediaAudioTypeOf(media.presets[mediaProtocolOf(provider)],
+        model, mediaModelEntryOf(provider, model).audioType);
+      const visible = React.useMemo(() => (codex ? Boolean(pageProvider) : onModelPanel) ? (codex ? [pageProvider] : picker.providers).map((provider) => ({
+        ...provider,
+        models: provider.models.filter((model) => model !== 'auto' && (!needle
+          || model.toLowerCase().includes(needle)
+          || pickerModelName(provider, model).toLowerCase().includes(needle)
+          || (mediaKind === 'audio' && t(AUDIO_TYPE_LABELS[typeOfAudioModel(provider, model)]).toLowerCase().includes(needle))))
+      })).filter((provider) => provider.models.length > 0) : [],
+      [codex, pageProvider, onModelPanel, providerPageId, picker, needle, mediaKind, media.presets, t]);
+      const eligibleProviders = picker.providers.filter((provider) => provider.models.some((model) => model !== 'auto'));
+      const hasPickerModels = eligibleProviders.length > 0;
+      const autoVisible = panel === 'model' && pickerSpec.allowAutoModel && hasPickerModels
+        && (!needle || 'auto'.includes(needle) || t('seat.auto').toLowerCase().includes(needle));
+      const openPanel = React.useCallback((target) => {
+        setPanel(target);
+        setQuery('');
+        setSelectionError('');
+      }, []);
+      const closeMenu = React.useCallback(() => {
+        setOpen(false);
+        if (!codex) setPanel('categories');
+        setQuery('');
+        setSelectionError('');
+        if (embedded) props.onClose?.();
+      }, [codex, embedded, props.onClose]);
+      React.useEffect(() => {
+        if (!open || !onModelPanel || !groupsRef.current || !observeStickyMenuGroups) return undefined;
+        return observeStickyMenuGroups(groupsRef.current);
+      }, [open, panel, query]);
+      React.useEffect(() => {
+        if (!open || !onModelPanel) { setActiveIndex(-1); return; }
+        const flat = visible.flatMap((provider) => provider.models.map((model) => ({ providerId: provider.id, model })));
+        if (autoVisible) flat.unshift({ providerId: picker.active.providerId, model: 'auto' });
+        const selected = flat.findIndex((item) => item.providerId === picker.active.providerId && item.model === picker.active.model);
+        setActiveIndex(selected >= 0 ? selected : (flat.length ? 0 : -1));
+      }, [open, onModelPanel, visible, autoVisible, picker]);
+      const seatView = deriveSeatView(store, t);
+      const {
+        defaults, active, activeProvider,
+        activeModelName, qualitySpec, qualityValue, qualityLabel
+      } = seatView;
+      const seatSizeSpec = sizeSpecFor(active.providerId, active.model);
+      const hasSize = active.model === 'auto'
+        ? activeProvider?.models.some((model) => sizeSpecFor(active.providerId, model)?.control !== 'none')
+        : Boolean(active.model) && seatSizeSpec?.control !== 'none';
+      const imagePanelUnavailable = !mediaKind && (
+        (panel === 'quality' && !qualitySpec) || ((panel === 'size' || panel.startsWith('size-')) && !hasSize)
+      );
+      const saveDefaults = (patch) => commitSeatDefaults(store, defaults, setStore, patch, t);
+      const outputLimit = (mediaKind ? picker.outputLimit : defaults.outputLimit) !== false;
+      const saveOutputLimit = async (checked) => {
+        if (!mediaKind) return saveDefaults({ outputLimit: checked });
+        if (selecting) return;
+        setSelectionError('');
+        setSelecting(true);
+        try {
+          await updateMediaConfig(mediaKind, (current) => ({ ...current, outputLimit: checked }), t);
+        } catch (error) {
+          setSelectionError(serverErrorText(t, error));
+        } finally {
+          setSelecting(false);
+        }
+      };
+      const otherSettingsRows = [
+        h(AutoOptionRow, {
+          key: 'outputLimit', codex, label: t('seat.outputLimit'), ariaLabel: t('seat.outputLimit'),
+          help: t('seat.outputLimitHelp'), checked: outputLimit, onChange: saveOutputLimit, disabled: selecting
+        }),
+        h(AutoOptionRow, {
+          key: 'proactiveRead', codex, label: t('seat.proactiveRead'), ariaLabel: t('seat.proactiveRead'),
+          help: t('seat.proactiveReadHelp'), checked: defaults.proactiveRead === true, disabled: selecting,
+          onChange: (proactiveRead) => saveDefaults({ proactiveRead })
+        })
+      ];
+      const choose = (providerId, model) => {
+        const finish = () => {
+          if (codex) {
+            setPanel((current) => current === 'model' || current === 'provider' ? 'settings' : current);
+            setQuery('');
+            return;
+          }
+          closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
+        };
+        if (!mediaKind) {
+          commitSeatModel(store, defaults, setStore, providerId, model, t);
+          finish();
+          return;
+        }
+        setSelectionError('');
+        setSelecting(true);
+        updateMediaConfig(mediaKind, (current) => ({ ...current, active: { providerId, model } }), t)
+          .then(finish)
+          .catch((error) => setSelectionError(serverErrorText(t, error)))
+          .finally(() => setSelecting(false));
+      };
+      const panelName = mediaSectionName(kind, t);
+      const emptyModelHint = hasPickerModels && needle ? t('seat.noMatches')
+        : mediaKind ? (media.error || (media.loaded ? t('media.empty', { section: panelName }) : t('media.loading')))
+        : t('seat.empty');
+      const cellRow = (key, label, value, onOpen, showStar = false) =>
+        pickerNavigationRow({ codex, t, busy: selecting, key, label, value, onOpen, showStar });
+      const categories = props.sections.map((section) => {
+        const selection = media.config[section.kind] || EMPTY_MEDIA_MODELS;
+        const { providerId, model } = selection.active;
+        const auto = model === 'auto';
+        const provider = selection.providers.find((provider) => provider.id === providerId
+          && (auto ? provider.models.some((id) => id !== 'auto') : provider.models.includes(model)));
+        const isImage = section.kind === 'image';
+        const name = isImage ? activeModelName : provider
+          ? (auto ? t('seat.auto') : mediaDisplayName(provider, model, t, media.presets[mediaProtocolOf(provider)])) : '';
+        const promptSetting = isImage ? defaults : mediaModelEntryOf(provider, model);
+        const optimization = (isImage || !auto) && (promptSetting.promptOptimization !== false
+          || defaults.promptPresets?.[section.kind]?.some((preset) => preset.id === promptSetting.promptPresetId));
+        return { key: section.kind, label: t(section.menu), value: name || t('media.notConfigured'),
+          showStar: codex && Boolean(name) && Boolean(optimization), onOpen: () => {
+            setKind(section.kind);
+            setProviderPageId('');
+            openPanel('settings');
+          } };
+      });
+      const mediaModel = picker.active.model;
+      const mediaAuto = Boolean(mediaKind && mediaModel === 'auto' && eligibleProviders.some((provider) => provider.id === picker.active.providerId));
+      const mediaProvider = mediaKind && !mediaAuto ? eligibleProviders.find((provider) =>
+        provider.id === picker.active.providerId && provider.models.includes(mediaModel)) : null;
+      const mediaPreset = media.presets[mediaProtocolOf(mediaProvider)];
+      const audioType = mediaKind === 'audio' && mediaProvider ? typeOfAudioModel(mediaProvider, mediaModel) : undefined;
+      const mediaEntry = mediaModelEntryOf(mediaProvider, mediaModel);
+      const fields = Object.entries(mediaOptionSpecFor(mediaPreset, mediaModel, audioType))
+        .filter(([key, spec]) => spec.picker !== false && !mediaEntry.hiddenParams?.includes(key))
+        .map(([key, spec]) => [key, mediaMappedSpec(spec, mediaEntry.optionMappings?.[key])]);
+      const providerOptions = !mediaPreset?.defaultAudioType || audioType === mediaPreset.defaultAudioType ? mediaProvider?.options : undefined;
+      const modelOptions = mediaEntry.options || {};
+      const [qualityKey, mediaQuality] = fields.find(([, spec]) => spec.role === 'quality')
+        || fields.find(([key, spec]) => key === 'quality' && !hasOwn(spec, 'role')) || [];
+      const qualityLevels = mediaKind ? (mediaQuality?.choices?.length ? [
+        { value: null, label: t('seat.auto') },
+        ...mediaQuality.choices.map((value) => ({ value, label: mediaOptionChoiceLabel(value, mediaQuality, t) }))
+      ] : []) : qualityRailLevels(qualitySpec).map(({ value }) => ({ value, label: qualityLabelFor(value, qualitySpec, t) }));
+      const settingsFields = codex && mediaQuality?.choices?.length
+        ? fields.filter(([key]) => key !== qualityKey)
+        : fields;
+      const mediaSettings = pickerFieldSections(settingsFields, pickerSpec.fieldGroups, props.language, t);
+      const mediaSetting = mediaSettings.find(({ key }) => panel === 'option-' + key);
+      const mediaOptionParent = 'media-options';
+      const mediaOptionTitle = pickerSpec.optionsTitle ? t(pickerSpec.optionsTitle) : '';
+      const mediaOptionRows = mediaSettings.map(({ key, label, fields }) => cellRow(key, label,
+        fields.every(([field]) => modelOptions[field] === null) ? t('seat.auto') : fields.map(([field, spec]) => {
+          if (modelOptions[field] === null) return t('seat.auto');
+          const value = modelOptions[field] ?? mediaOptionDefault(spec, providerOptions?.[field]);
+          return mediaOptionChoiceLabel(value, spec, t);
+      }).join(' · '), () => openPanel('option-' + key)));
+      const mediaOptionsPanel = mediaKind && mediaOptionRows.length
+        ? pickerOptionPage(mediaOptionTitle, mediaOptionRows)
+        : null;
+      const saveMediaModelChanges = async (change, returnTo = 'settings') => {
+        if (selecting || !mediaProvider) return;
+        setSelectionError('');
+        setSelecting(true);
+        try {
+          await updateMediaConfig(mediaKind, (current) => ({
+            ...current,
+            providers: current.providers.map((provider) => {
+              if (provider.id !== mediaProvider.id || mediaProtocolOf(provider) !== mediaProtocolOf(mediaProvider)
+                || !provider.models.includes(mediaModel)) return provider;
+              if (audioType && audioType !== typeOfAudioModel(provider, mediaModel)) return provider;
+              const entry = change(mediaModelEntryOf(provider, mediaModel));
+              return { ...provider, modelOptions: { ...provider.modelOptions, [mediaModel]: entry } };
+            })
+          }), t);
+          setPanel((current) => current === panel ? returnTo : current);
+        } catch (error) {
+          setSelectionError(serverErrorText(t, error));
+        } finally {
+          setSelecting(false);
+        }
+      };
+      const saveMediaOptions = (changes) => saveMediaModelChanges((entry) => {
+        const options = { ...entry.options };
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === '') delete options[key];
+          else options[key] = value;
+        }
+        return { ...entry, options };
+      }, panel);
+      const selectedQuality = mediaQuality ? hasOwn(modelOptions, qualityKey) ? modelOptions[qualityKey]
+        : mediaOptionDefault(mediaQuality, providerOptions?.[qualityKey]) : qualityValue;
+      const selectedName = mediaKind ? (mediaAuto ? t('seat.auto') : mediaProvider && pickerModelName(mediaProvider, mediaModel)) : activeModelName;
+      const presets = defaults.promptPresets?.[kind] || [];
+      const promptSetting = mediaKind ? mediaEntry : defaults;
+      const activePreset = presets.find((preset) => preset.id === promptSetting.promptPresetId);
+      const fixedPrompt = Boolean(activePreset && !activePreset.content.includes('{prompt}'));
+      // A fixed preset temporarily masks the preference, including after editing a selected template.
+      const optimizePrompt = !fixedPrompt && promptSetting.promptOptimization !== false;
+      const canSetPrompt = !mediaKind || Boolean(mediaProvider);
+      const savePrompt = (patch) => {
+        if (!mediaKind) return saveDefaults(patch);
+        return saveMediaModelChanges((entry) => {
+          const updated = { ...entry, ...patch };
+          if (!updated.promptPresetId) delete updated.promptPresetId;
+          return updated;
+        }, panel);
+      };
+      const setQuality = (quality) => mediaKind
+        ? saveMediaModelChanges((entry) => ({ ...entry, options: { ...entry.options, [qualityKey]: quality } })) : saveDefaults({ quality });
+      const settingsView = pickerSettingsView({
+        title: panelName, cellRow, openPanel, panel, selecting, codex, t,
+        controls: {
+          provider: !mediaKind && { panel: 'provider-settings', label: t('form.provider'),
+            caption: (store.providers || []).find((entry) => entry.id === store.active?.providerId)?.name || t('media.notConfigured') },
+          model: { panel: 'model', label: t('seat.menuModel'), value: selectedName, caption: selectedName || t('seat.notSelected') },
+          quality: qualityLevels.length > 0 && {
+            panel: 'quality', label: t('seat.menuQuality'), caption: qualityLabel, value: selectedQuality, choices: qualityLevels,
+            grouped: Boolean(mediaKind), onChange: setQuality, onSelect: (value) => { setQuality(value); closeMenu(); }
+          },
+          options: mediaKind ? mediaOptionsPanel && { panel: mediaOptionParent, label: mediaOptionTitle }
+            : hasSize && { panel: 'size', label: t(codex ? 'seat.sizeTitle' : 'seat.menuSize'), caption: sizeValueLabel(seatSizeSpec, defaults, t) },
+          more: { panel: 'more', label: t('seat.moreSettings') },
+          promptSettings: canSetPrompt && {
+            panel: 'promptSettings', label: t('seat.promptSettings'),
+            caption: activePreset?.name || t(optimizePrompt ? 'seat.aiOptimize' : 'seat.off'), value: Boolean(activePreset || optimizePrompt),
+            page: pickerOptionPage(t('seat.promptSettings'), [
+              h(AutoOptionRow, {
+                key: 'optimize', codex, label: t('seat.aiOptimize'), ariaLabel: t('seat.aiOptimize'),
+                help: t('seat.promptOptimizationHelp', { slot: '{prompt}' }), checked: optimizePrompt,
+                disabled: selecting || fixedPrompt, onChange: (promptOptimization) => savePrompt({ promptOptimization })
+              }),
+              pickerNavigationRow({
+                codex, t, key: 'presets', label: t('seat.menuPromptPresets'), value: activePreset?.name || t('seat.notSelected'),
+                settingChoice: true, busy: selecting, onOpen: () => openPanel('promptPresets')
+              })
+            ])
+          },
+          promptPresets: canSetPrompt && {
+            panel: 'promptPresets', label: t('seat.menuPromptPresets'), grouped: true,
+            page: h(PromptPresetMenu, { title: t('seat.menuPromptPresets'), t, codex, presets, value: activePreset?.id,
+              busy: selecting, onChoose: (id) => savePrompt({ promptPresetId: id === activePreset?.id ? '' : id }),
+              onEdit: () => { closeMenu(); setEditingPresets(true); } })
+          }
+        }
+      });
+      const mediaOptionPanel = mediaSetting ? h(PickerOptionFields, {
+        key: mediaProvider.id + '/' + mediaModel + '/' + mediaSetting.key,
+        t, language: props.language, setting: mediaSetting, options: modelOptions, defaults: providerOptions,
+        saving: selecting, onChange: saveMediaOptions, codex
+      }) : null;
+      const autoSelected = hasPickerModels && picker.active.model === 'auto';
+      const chooseAuto = () => {
+        const provider = eligibleProviders.find((entry) => entry.id === picker.active.providerId) || eligibleProviders[0];
+        if (provider) choose(provider.id, 'auto');
+      };
+      const autoLabel = t('seat.auto');
+      const autoRow = !autoVisible ? null : codex ? h(TipButton, {
+        key: '__auto', className: 'cmes-row', tip: t('seat.modelAutoHint'), disabled: selecting,
+        attributes: { role: 'menuitem', 'aria-pressed': autoSelected },
+        onClick: chooseAuto,
+        children: [
+          h('span', { key: 'name', className: 'cmes-rowName' }, autoLabel),
+          autoSelected ? h('span', { key: 'selected', className: 'cmes-rowDot', 'aria-hidden': true }) : null
+        ]
+      }) : h(PickerModelRow, {
+        key: '__auto', codex, t, index: 0, selected: autoSelected, highlighted: activeIndex === 0, busy: selecting,
+        label: autoLabel, highlight: setActiveIndex, onChoose: chooseAuto
+      });
+      const providerRows = eligibleProviders.map((provider) => ({
+        key: provider.id, label: provider.name || t('section.unnamedProvider'),
+        onOpen: () => { setProviderPageId(provider.id); openPanel('provider'); }
+      }));
+      const modelList = {
+        query, setQuery, searchRef, groupsRef, visible, activeIndex, autoRow, active: picker.active,
+        title: mediaKind ? panelName : t('seat.menuAria'), searchLabel: t(mediaKind ? 'seat.searchPlaceholder' : 'seat.searchAria'),
+        busy: selecting, modelName: pickerModelName,
+        badgeOf: mediaKind === 'audio' ? (provider, model) => {
+          const type = typeOfAudioModel(provider, model);
+          return { label: t(AUDIO_TYPE_LABELS[type]),
+            labelAttributes: { 'data-mo-audio-model-label': type }, attributes: { 'data-mo-audio-model-type': type } };
+        } : null,
+        highlight: setActiveIndex, choose, emptyHint: emptyModelHint
+      };
+      const panelBody = onModelPanel ? null
+        : panel === 'provider-settings' ? h(ImageModelSettings, {
+          kind: 'image', t, getLanguage: props.getLanguage || (() => props.language || 'zh'),
+          dshEnabled: props.dshEnabled, dialogAdd: props.dialogAdd === true
+        })
+        : panel === 'settings' || panel === 'settings-menu' || imagePanelUnavailable ? settingsView.menu
+        : settingsView.choice ? settingsView.choice
+        : panel === 'more' ? pickerOptionPage(t('seat.moreSettings'), otherSettingsRows)
+        : panel === 'size' || panel.startsWith('size-') ? h(ImagePickerSizePanel, {
+          panel, setPanel, seatSizeSpec, defaults, saveDefaults, t, codex, selecting
+        })
+        : panel === mediaOptionParent ? mediaOptionsPanel || settingsView.menu
+        : mediaOptionPanel;
+      const backPanel = panel === 'provider-settings' ? 'settings'
+        : panel === 'settings' || imagePanelUnavailable ? 'categories'
+        : panel === 'provider' ? 'model'
+        : panel === 'promptPresets' ? 'promptSettings'
+        : panel.startsWith('size-') ? 'size'
+        : mediaSetting ? mediaOptionParent
+        : codex && (panel === 'size' || panel === mediaOptionParent || panel === 'more') ? 'settings-menu' : 'settings';
+      const sizeChoiceLabels = { 'size-aspect': 'seat.sizeAspect', 'size-tier': 'seat.sizeTier', 'size-preset': 'seat.sizePreset' };
+      const optionsTitle = panel === 'settings-menu' ? t('seat.settings')
+        : sizeChoiceLabels[panel] ? t(sizeChoiceLabels[panel])
+        : mediaSetting?.label || settingsView.activeLabel || t('seat.moreSettings');
+      return h('div', { style: { display: 'contents' } }, editingPresets && h(PromptPresetEditor, {
+        t, presets, sectionName: panelName, onClose: () => setEditingPresets(false),
+        onSave: (change) => savePromptLibrary(kind, change, t)
+      }), h(ModelPickerView, {
+        t, open, refreshing, codex, inline, embedded, panel, panelName, categories, providerRows, modelList, card: settingsView.card, panelBody, optionsTitle,
+        showingSettings: panel === 'settings' || imagePanelUnavailable, backPanel, selecting, selectionError,
+        providerTitle: pageProvider?.name || t('section.unnamedProvider'),
+        triggerRef, openPanel, closeMenu, onOpen: () => {
+          if (inline && !refreshing) {
+            // Settings and chat can live in separate WebViews on the same host.
+            setRefreshing(true);
+            Promise.all([configWriteChain.then(() => loadImageStore(t)), mediaWrites.then(() => loadMediaConfig(t))])
+              .finally(() => setRefreshing(false));
+          }
+          openPanel('categories');
+          setOpen(true);
+        }
+      }));
+    }
+
+    function MediaModelDialogHost({ t, sections, getLanguage, dshEnabled }) {
+      const available = Array.isArray(sections) && sections.length ? sections : MEDIA_SECTIONS;
+      const imageStore = useImageStore({ t });
+      const media = useMediaConfig(t);
+      const [request, setRequest] = React.useState(null);
+      React.useEffect(() => {
+        if (!request) return;
+        mediaLoad = undefined;
+        void loadMediaConfig(t);
+      }, [request, t]);
+      React.useEffect(() => {
+        const onOpen = (event) => {
+          const kind = event?.detail?.kind;
+          if (!available.some((section) => section.kind === kind)) return;
+          event.preventDefault?.();
+          setRequest({ kind, id: Date.now() });
+        };
+        window?.addEventListener?.(OPEN_MEDIA_MODEL_EVENT, onOpen);
+        return () => window?.removeEventListener?.(OPEN_MEDIA_MODEL_EVENT, onOpen);
+      }, [available]);
+      if (!request) return null;
+      const section = available.find((entry) => entry.kind === request.kind);
+      if (!section) return null;
+      const close = () => setRequest(null);
+      return h(PresetDialog, { title: mediaSectionName(section.kind, t), onClose: close },
+        h('div', { style: { width: 'min(520px, 86vw)', maxHeight: 'calc(100vh - 96px)',
+          overflowX: 'hidden', overflowY: 'auto', overscrollBehavior: 'contain' } },
+          h(MediaModelPicker, {
+            key: request.id, embedded: true, dialogAdd: true, sections: [section], t,
+            language: getLanguage?.() || 'zh', getLanguage: getLanguage || (() => 'zh'),
+            dshEnabled,
+            store: imageStore.store, setStore: imageStore.setStore,
+            media, onClose: close
+          })));
+    }
+
+    function ModelSelectChevron({ open }) {
+      const className = MS.chevron + (open ? ' ' + MS.chevronOpen : '');
+      return IconChevronDown
+        ? h(IconChevronDown, { className, 'aria-hidden': 'true' })
+        : h('svg', { className, viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
+            h('path', { d: 'M4 6.25L8 10.25L12 6.25', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+    }
+
+    function mediaGlyph(props, children, attributes = {}) {
+      const size = Number(props?.size) || 16;
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true', focusable: 'false', className: props?.className,
+        ...attributes
+      }, ...children);
+    }
+
+    function MediaIcon() {
+      return mediaGlyph({ size: 20 }, [
+        h('path', { d: 'M11 4H4a1.2 1.2 0 0 0-1.2 1.2v15a1.2 1.2 0 0 0 1.2 1.2h15a1.2 1.2 0 0 0 1.2-1.2V13H11V4Zm0 9H2.8M11 13v8.4' }),
+        h('rect', { x: 13.6, y: 3.5, width: 7.5, height: 7.5, rx: 1.1, transform: 'rotate(45 17.35 7.25)' })
+      ], { viewBox: '0 0 24 24', strokeWidth: 1.65, 'data-mo-media-icon': '' });
+    }
+
+    // BEGIN GENERATED LOCALES — source: locale/messages.csv; regenerate with `npm run build:locales`.
+    const MESSAGES = {
+      "zh": {
+        "canvas.retired": "官方接口已于 {date} 停用此型号，请更换模型",
+        "canvas.layout": "MOSS 区域构图提示",
+        "canvas.negative": "允许负向提示词",
+        "canvas.tail": "仅尾帧（1 张）",
+        "canvas.title": "InfCanvas 画布能力",
+        "canvas.inherit": "跟随协议",
+        "canvas.auto": "自动匹配",
+        "canvas.manual": "手动设置",
+        "canvas.batch": "一键配置画布",
+        "canvas.detect": "一键匹配",
+        "canvas.noMatch": "未识别，可手动设置",
+        "canvas.protected": "已手动设置。切换到自动匹配可替换。",
+        "canvas.result": "已匹配 {count} 个，未识别 {unmatched} 个，保留手动设置 {skipped} 个。保存后生效。",
+        "canvas.help": "仅用于 InfCanvas。按模型 ID 和别名在本地匹配，实际入口受输入设置和协议限制。参考数填 0 可关闭，时长留空沿用协议。",
+        "canvas.proposed": "匹配建议（尚未应用）",
+        "canvas.generate": "仅凭文字生成",
+        "canvas.mask": "局部重绘",
+        "canvas.outpaint": "扩图",
+        "canvas.maskHelp": "蒙版需要可用的编辑接口。ComfyUI 需依次绑定原图和名为 Mask 的蒙版。",
+        "canvas.images": "参考图上限",
+        "canvas.videos": "参考视频上限",
+        "canvas.audios": "参考音频上限",
+        "canvas.duration": "生成时长上限（秒）",
+        "canvas.frameDuration": "首尾帧时长上限（秒）",
+        "canvas.multiVideoDuration": "多视频参考时长上限（秒）",
+        "nav": "生图模型",
+        "media.audio": "音频模型",
+        "media.audioType": "音频类型",
+        "media.audioType.speech": "语音",
+        "media.audioType.music": "音乐",
+        "media.audioType.soundEffects": "音效",
+        "media.modelConfigBulk": "已填充 {count} 个模型的输入设置。",
+        "media.modelConfigured": "已填充模型的输入设置。",
+        "media.modelConfigNoChanges": "已保留当前输入设置。",
+        "media.modelConfigNoDefaults": "此模型没有可自动填充的参数。",
+        "media.modelConfigNeedsRequest": "请先在提供商设置中填写有效的请求地址和 JSON 请求体。",
+        "media.modelConfigNeedsWorkflow": "请先粘贴 ComfyUI API 格式的工作流。",
+        "media.requestOverride": "模型请求设置",
+        "media.video": "视频模型",
+        "media.speechDelivery": "语气",
+        "media.speechDeliveryPreset": "语气预设",
+        "media.speechDeliveryDefault": "跟随预设（{mode}）",
+        "media.speechDeliveryMode.none": "仅朗读",
+        "media.speechDeliveryMode.tags": "台词内标签",
+        "media.speechDeliveryMode.separated": "指令和台词分隔",
+        "media.speechDeliveryMode.instructions": "独立语气指令",
+        "media.speechDeliveryMode.emotion": "情绪枚举",
+        "media.speechDeliveryMode.voices": "仅指定音色支持",
+        "media.speechDeliveryVoice": "支持语气",
+        "media.speechDeliveryNoVoices": "请先在音色设置中添加音色。",
+        "media.referenceAudio": "参考音频",
+        "media.referenceAudio.enabled": "支持参考音频",
+        "media.referenceInput.cardinality": "传入数量",
+        "media.referenceInput.single": "单个",
+        "media.referenceInput": "参考图输入",
+        "media.referenceInput.none": "不支持",
+        "media.referenceInput.modes": "参考图用途",
+        "media.referenceInput.firstFrame": "首帧（{count} 张）",
+        "media.referenceInput.firstLastFrames": "首尾帧（{count} 张）",
+        "media.referenceInput.guidance": "画面引导（最多 {count} 张）",
+        "media.referenceInput.url": "HTTP(S) URL",
+        "media.referenceInput.base64": "Base64（无前缀）",
+        "media.referenceInput.dataUrl": "Data URL（含 MIME 类型）",
+        "media.referenceInput.json": "参考图 JSON",
+        "media.referenceInput.jsonHint": "有参考图时将此对象合并到请求体。单张图可用 {single}。图片数组可用独立值 {multiple}。",
+        "media.referenceInput.hint": "在 JSON 请求体中用 {image} 填入第一张图或用独立的 {images} 值填入图片数组。",
+        "media.videoReference": "参考视频",
+        "media.videoReference.input": "参考视频输入",
+        "media.videoReference.enabled": "启用参考视频",
+        "media.videoReference.sources": "可用视频来源",
+        "media.videoReference.local": "本地文件",
+        "media.videoReference.https": "HTTPS URL",
+        "media.videoReference.asset": "素材 ID（{scheme}）",
+        "media.videoReference.maxCount": "最多视频数",
+        "media.videoReference.formats": "支持的格式",
+        "media.videoReference.duration": "单段时长（秒）",
+        "media.videoReference.totalDuration": "总时长上限（秒）",
+        "media.videoReference.imageModes": "可同时使用的参考图用途",
+        "media.videoReference.requiredImages": "所需参考图数量",
+        "media.videoReference.json": "参考视频 JSON",
+        "media.videoReference.jsonHint": "有参考视频时将此对象合并到请求体。首个视频用 {single}，视频数组用独立值 {multiple}。",
+        "media.videoReference.hint": "在 JSON 请求体中用 {single} 填入首个视频链接，或用独立值 {multiple} 填入链接数组。",
+        "media.baseUrlRequired": "请填写 API 地址。",
+        "media.models": "多媒体模型",
+        "media.category.image": "图像",
+        "media.category.audio": "音频",
+        "media.category.video": "视频",
+        "media.audioSettings": "音频配置",
+        "media.videoSettings": "视频配置",
+        "media.baselineValue": "{label}（{value}）",
+        "media.normalSpeed": "正常语速",
+        "media.originalVolume": "原始音量",
+        "media.originalPitch": "原始音高",
+        "media.durationFromPrompt": "按提示词决定",
+        "media.sampleRateByFormat": "随音频格式",
+        "media.optionAutoAria": "自动选择{label}",
+        "media.optionAutoHelp": "启用后由对话模型根据用户要求填写此参数",
+        "media.preview.unavailable": "无法在对话中播放此文件。",
+        "media.preview.duration": "时长 {time}",
+        "media.notConfigured": "未配置",
+        "media.back": "返回",
+        "media.emptyPresets": "暂无第三方提供商预设。",
+        "media.catalogHint": "选择提供商预设，填写 API 密钥和提供商要求的地址。",
+        "media.localHint": "连接本机或局域网里的服务。无鉴权时可留空 API 密钥。",
+        "media.keyOptional": "无鉴权时可留空",
+        "media.customJson": "自定义 JSON",
+        "media.customHint": "连接兼容协议的网关，或配置自己的 JSON POST 接口。",
+        "media.workflowHint": "在 ComfyUI 导出 API 格式的工作流。在文本输入中填入 {prompt}，并使用保存音频或视频的输出节点。",
+        "media.requestPath": "请求地址",
+        "media.requestBody": "JSON 请求体",
+        "media.picker.filtered": "已过滤 {count} 个可能与当前类型不匹配的模型",
+        "media.requestParamsInvalid": "检查参数名是否重复或为空，并确保默认值符合所选类型。",
+        "media.requestTemplateHint": "在 JSON 字符串中使用 {prompt} 和 {model} 插入提示词和模型 ID。",
+        "media.returnFormat": "返回格式",
+        "media.response.binary": "文件二进制",
+        "media.response.url": "JSON 中的下载链接",
+        "media.response.base64": "JSON 中的 Base64",
+        "media.responsePath": "JSON 响应字段路径",
+        "media.clearCredentials": "清除已保存的附加凭据",
+        "media.workspaceId": "Workspace ID",
+        "media.workspaceRequired": "请填写有效的 Workspace ID，或在「自定义设置」中填写完整 API 地址。",
+        "serverError.media.elevenLabsKeyRequired": "请先填写 ElevenLabs API 密钥，再获取模型列表。",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs 拒绝了此 API 密钥。请检查密钥及获取模型列表的权限。",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs 找不到工作空间。请确认 API 密钥属于当前 API 地址对应的工作空间。",
+        "form.fetchPresetModels": "获取预设模型",
+        "form.choosePresetModels": "选择预设模型",
+        "media.customVoice": "自定义音色",
+        "media.voiceId": "音色 ID",
+        "form.unnamedModel": "未命名模型 {index}",
+        "media.credentialEnter": "填写{name}",
+        "media.credentialSaved": "已保存（留空则沿用）",
+        "media.credentialDocs": "前往获取",
+        "media.sectionIntro": "填入云平台密钥，或连接本机、局域网里的生成服务。",
+        "media.protocolUnknown": "该地址没有匹配到唯一预设，请选择服务支持的 API 协议。",
+        "media.empty": "还没有模型，去“设置 → {section}”添加",
+        "media.loading": "正在加载模型…",
+        "media.retry": "重试",
+        "media.configHttp": "多媒体配置请求失败（HTTP {status}）",
+        "section.title": "生图模型",
+        "section.intro": "填入云平台密钥，或连接本机、局域网里的生图服务。",
+        "section.unnamedProvider": "未命名提供商",
+        "tag.local": "本地",
+        "tag.custom": "自定义",
+        "status.ready": "可用",
+        "status.missingLocal": "缺少 API 地址或模型",
+        "status.missingCloud": "缺少 API 地址、密钥或模型",
+        "status.missingConfig": "缺少配置",
+        "action.edit": "编辑",
+        "action.delete": "删除",
+        "action.addProvider": "添加模型提供商",
+        "delete.title": "删除 {name}？",
+        "delete.description": "删除 {name} 会移除它在这份配置里的提供商信息与模型，并清掉已保存的 API 密钥。",
+        "delete.confirm": "删除 {name}",
+        "form.displayName": "显示名称",
+        "form.baseUrl": "API 地址",
+        "form.protocol": "API 协议",
+        "form.protocolUnset": "未选择",
+        "form.protocolRequired": "还没有选择 API 协议：先选一条，或用「识别协议」自动识别。",
+        "form.convertToCustom": "切换为自定义API",
+        "form.convertToCustomHint": "切换后可编辑提供商的协议、鉴权和默认返回格式。预设中的地址、字段模板和模型会保留。",
+        "form.convertToCustomConfirm": "确认切换",
+        "form.convertToCustomWarning": "注意：切换为自定义API为单向操作，要回到预设需要重新从目录添加。",
+        "form.convertedHint": "已切换为自定义 API，保存后生效",
+        "form.protocolRoutes": "协议地址说明",
+        "form.protocolSettings": "协议设置",
+        "form.protocolOption.edit": "图生图端点",
+        "form.protocolOption.edit.edits": "单独的 /images/edits",
+        "form.protocolOption.edit.same": "同一个 /images/generations",
+        "form.protocolOption.edit.none": "不支持图生图",
+        "form.protocolOption.editHint": "编辑请求发到哪个地址：上游只有 /images/generations 时选「同一个」，完全不支持图生图时选「不支持」。",
+        "form.auth": "鉴权方式",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "自定义请求头",
+        "form.auth.none": "无鉴权",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "查询参数",
+        "form.authQueryName": "查询参数名",
+        "form.authBasicCredential": "用户名与密码（username:password）",
+        "form.operationOutput": "{operation}返回格式",
+        "form.outputPreset.inherit": "继承提供商设置",
+        "form.outputPreset.protocol": "跟随协议",
+        "form.outputPreset.customJson": "自定义 JSON",
+        "form.outputPreset.jsonExample": "以 OpenAI Images 为例。请按接口实际响应填写图片字段的路径（path）和类型（as）。",
+        "form.outputPreset.required": "请选择{operation}返回格式。",
+        "form.outputPreset.invalidJson": "{operation}的返回配置需要一个有效的 JSON 对象或非空数组。",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "二进制图片",
+        "form.outputPreset.image-url": "图片 URL",
+        "form.outputPreset.image-base64": "Base64 图片",
+        "form.outputPreset.task-location": "异步任务（Location）",
+        "form.outputPreset.task-json": "异步任务（JSON ID）",
+        "form.outputPreset.customLegacy": "自定义（来自旧配置）",
+        "form.outputPreset.customLegacyHint": "当前值是以前手写的返回配置，原样保留；上面的预设选一个即可覆盖它。",
+        "form.saving": "正在保存…",
+        "serverError.provider.invalidAuth": "请检查鉴权方式及其字段。",
+        "serverError.provider.invalidOperations": "请检查操作配置。{message}",
+        "form.authHint": "密钥放在哪个请求头里：多数服务用 Authorization: Bearer，Azure 一类用 api-key；自定义可以填任意头名与前缀。",
+        "form.authHeader": "请求头名称",
+        "form.authPrefix": "前缀",
+        "form.route.generate": "文生图",
+        "form.route.edit": "图生图",
+        "form.route.models": "获取模型列表",
+        "form.routeUnsupported": "不支持",
+        "form.customProtocol": "自定义",
+        "form.hostModel": "调度模型",
+        "form.hostModelHint": "Responses API 需要一个能调用生图工具的主模型。",
+        "form.apiKey": "API 密钥",
+        "form.keyLocalOptional": "本地无鉴权可留空",
+        "form.keyEnter": "输入 API 密钥",
+        "form.keyEnvSaved": "使用环境变量中的已保存密钥",
+        "form.keySaved": "留空使用已保存凭证",
+        "form.modelDirectory": "模型目录",
+        "form.modelDirectoryCustom": "已自定义模型目录",
+        "form.modelDirectoryDefault": "正在使用适配器默认模型",
+        "form.fetchNeedsBaseUrl": "先填写 API 地址",
+        "form.fetching": "获取中…",
+        "form.fetchModels": "获取可用模型",
+        "form.modelId": "模型 ID",
+        "form.reorderModel": "调整模型顺序",
+        "form.reorderModelHelp": "拖动排序，或使用上下方向键调整顺序。",
+        "form.deleteModel": "删除模型",
+        "form.modelOptions": "模型选项",
+        "form.modelOptionsUnsupported": "自定义工作流仅在 ComfyUI 部署器下可用",
+        "form.modelWorkflow": "自定义工作流（ComfyUI API 格式）",
+        "form.modelWorkflowPlaceholder": "在 ComfyUI 里用「导出（API）」保存，把 JSON 粘到这里 · 留空则按模型类型自动选择内置工作流",
+        "form.modelOptionsDone": "收起",
+        "form.modelWorkflowSample": "插入示例模板",
+        "form.modelEmpty": "模型选择器中将不显示任何模型；请先在模型目录里添加模型 ID。",
+        "form.addModel": "添加模型",
+        "form.advanced": "自定义设置",
+        "form.addMode": "添加方式",
+        "form.modeCatalog": "第三方模型提供商",
+        "form.modeCustom": "自定义模型 API",
+        "form.modeLocal": "本地模型",
+        "form.modeCatalogHint": "从内置目录中选择 OpenAI、火山方舟、阿里云百炼等官方或大型平台，填入 API 密钥即可使用。",
+        "form.modeCustomHint": "接入第三方或本地 HTTP 生图服务，可自定义请求地址、鉴权、参数和返回格式。",
+        "form.modeLocalHint": "连接本机或局域网里的生图服务；无鉴权的本地服务可以留空 API 密钥。",
+        "form.provider": "提供商",
+        "form.providerWebsite": "获取 API Key",
+        "form.providerDocs": "部署文档",
+        "form.localDeployer": "本地部署器",
+        "form.localPresetsMissing": "宿主没有下发本地部署器列表，请刷新页面后重试。",
+        "form.providerUnrecognized": "未识别出提供商预设：请确认 API 协议，或从「第三方模型提供商」里选一个，零配置即用。",
+        "form.save": "保存",
+        "form.cancel": "取消",
+        "picker.title": "选择模型",
+        "picker.close": "关闭",
+        "picker.description": "以下是模型提供商的可用模型，勾选的模型即为模型列表。",
+        "picker.search": "搜索模型",
+        "picker.selectAll": "全选",
+        "picker.deselectAll": "取消全选",
+        "picker.showAll": "显示全部模型",
+        "picker.filtered": "已过滤 {count} 个可能非生图的模型",
+        "picker.noMatches": "没有匹配的模型",
+        "picker.adopt": "更新列表",
+        "picker.keepOne": "至少保留一个模型。",
+        "seat.noMatches": "没有匹配的模型",
+        "seat.empty": "还没有模型，去“设置 → 生图模型”添加",
+        "seat.auto": "自动",
+        "seat.fallback": "生图模型",
+        "seat.menuModel": "模型",
+        "seat.chooseModel": "切换模型",
+        "seat.menuQuality": "质量",
+        "seat.menuSize": "尺寸",
+        "seat.promptSettings": "提示词设置",
+        "seat.menuPromptPresets": "提示词预设",
+        "seat.aiOptimize": "AI 提示词优化",
+        "seat.promptOptimizationHelp": "AI 会根据当前模型优化提示词。使用预设时只优化 {slot} 的填入内容。没有占位符的预设会原样使用，优化暂时关闭。",
+        "seat.editPromptPresets": "编辑提示词预设",
+        "seat.addPromptPreset": "新增预设",
+        "seat.presetName": "预设名",
+        "seat.presetPlaceholderHelp": "用 {slot} 标记需要模型填写的位置。不含占位符时直接使用预设全文。",
+        "seat.presetContent": "预设内容",
+        "seat.promptOptimizationUsage": "用量更多",
+        "seat.notSelected": "未选择",
+        "seat.on": "开",
+        "seat.off": "关",
+        "seat.sizeAutoValue": "自动",
+        "seat.sizeAutoHint": "自动尺寸，交给模型决定",
+        "seat.sizeAutoAria": "自动尺寸",
+        "seat.width": "宽",
+        "seat.height": "高",
+        "seat.searchAria": "搜索生图模型",
+        "seat.searchPlaceholder": "搜索模型",
+        "seat.clearSearch": "清除搜索",
+        "seat.menuAria": "生图模型",
+        "seat.choose": "选择生图模型",
+        "seat.triggerAria": "生图模型：{model}",
+        "seat.triggerAriaQuality": "生图模型：{model}，质量 {quality}",
+        "seat.settingsAria": "生图设置",
+        "seat.settings": "设置",
+        "seat.moreSettings": "其他设置",
+        "seat.outputLimit": "限制生成数量",
+        "seat.outputLimitHelp": "按用户要求的份数生成或编辑。每份明确失败后可调整输入，最多重试 3 次。",
+        "seat.proactiveRead": "主动读取",
+        "seat.proactiveReadHelp": "允许模型按需读取你上传的素材。",
+        "seat.qualityWarning": "更快消耗使用额度",
+        "seat.levelsCount": "{count} 档",
+        "seat.levelsNone": "不支持",
+        "seat.sizeTitle": "尺寸设置",
+        "seat.back": "返回",
+        "seat.modelAutoHint": "让模型自己挑一个",
+        "errors.loadConfig": "读取生图配置失败：HTTP {status}",
+        "errors.loadConfigDetail": "读取生图配置失败：{message}",
+        "errors.saveConfig": "保存生图配置失败：HTTP {status}",
+        "errors.saveConfigDetail": "保存生图配置失败：{message}",
+        "errors.saveFailed": "生图配置保存失败",
+        "errors.fetchModels": "获取模型列表失败：HTTP {status}",
+        "errors.fetchModelsDetail": "获取模型列表失败：{message}",
+        "errors.noModels": "服务没有返回模型，请手动填写模型 ID。",
+        "errors.localUnreachable": "无法连接插件的本地服务，请确认 DSH 宿主仍在运行。",
+        "errors.localTimeout": "本地服务响应超时，请稍后重试。",
+        "serverError.network.format": "网络请求失败：{host} {cause}，{via}。{hint}",
+        "serverError.network.viaDirect": "直连",
+        "serverError.network.viaIndirect": "经系统网络配置",
+        "serverError.network.hint.timeout": "TCP 连接超时。",
+        "serverError.network.hint.dns": "DNS 解析失败：域名可能拼写错误，或当前 DNS 不可用。",
+        "serverError.network.hint.connection": "连接被拒绝或重置：目标端口可能未监听，或服务已断开。",
+        "serverError.network.hint.tls": "TLS 证书校验失败：证书可能过期或自签名。",
+        "serverError.network.timeout": "请求 {host} 超时。",
+        "serverError.network.routeInvalid": "网络连接配置无效，请检查宿主或系统的网络设置。",
+        "serverError.upstream.http": "生图服务返回 HTTP {status}：{detail}",
+        "serverError.upstream.httpNoDetail": "生图服务返回 HTTP {status}",
+        "serverError.upstream.invalidJson": "生图服务返回的不是 JSON",
+        "serverError.upstream.invalidResponse": "{service} 的响应缺少 {field}",
+        "serverError.upstream.tooLarge": "生图服务的响应体超过大小限制",
+        "serverError.provider.notFound": "找不到指定的生图提供商",
+        "serverError.provider.missingBaseUrl": "请先填写 API 地址",
+        "serverError.provider.missingKey": "生图提供商「{provider}」缺少 API Key",
+        "serverError.provider.missingKeyWithRef": "生图提供商「{provider}」缺少 API Key（凭据 {ref}）",
+        "serverError.provider.invalidProbe": "识别请求里的探测路径不在这个地址的计划里",
+        "serverError.models.unsupported": "该部署方式不支持获取模型列表",
+        "serverError.models.notFound": "该地址没有模型列表接口（HTTP 404），请手动填写模型 ID",
+        "serverError.adapter.unknownProtocol": "暂不支持该生图协议：{protocol}（可用：{available}）",
+        "serverError.adapter.notFound": "找不到生图适配器：{adapter}（可用：{available}）",
+        "serverError.adapter.noProtocol": "提供商 {provider} 还没有选择 API 协议：请到设置 → 生图模型里选一条，或点「识别协议」。",
+        "serverError.config.credentialsUnavailable": "凭据服务未挂载，无法安全保存 API Key",
+        "serverError.config.credentialSaveFailed": "保存 API Key 失败：{message}",
+        "serverError.config.legacyKeyMigrationFailed": "旧 API Key 迁移失败：{message}",
+        "serverError.config.writeFailed": "保存生图配置失败：{message}",
+        "serverError.request.methodNotAllowed": "请求方法不被允许",
+        "serverError.request.bodyTooLarge": "请求体过大",
+        "serverError.request.invalidJson": "请求体不是有效的 JSON",
+        "quality.off": "关闭",
+        "quality.low": "低",
+        "quality.medium": "中",
+        "quality.high": "高",
+        "quality.xhigh": "极高",
+        "quality.max": "最高",
+        "quality.auto": "自动",
+        "quality.standard": "标准",
+        "quality.hd": "高清",
+        "quality.default": "默认",
+        "quality.quality": "高质量",
+        "quality.turbo": "极速",
+        "form.modelMappingParse": "解析工作流",
+        "form.modelMappingParsing": "解析中…",
+        "form.modelMappingFailed": "解析失败",
+        "form.modelMappingFormatApi": "API 格式",
+        "form.modelMappingFormatUi": "UI 格式",
+        "form.modelMappingSampler": "采样器",
+        "form.modelMappingAmbiguousImage": "检测到多个图像输入。用 {{image}} 标记一张参考图，或用 {{image_1}}、{{image_2}} 连续编号。",
+        "form.modelAutoInjectHint": "提示词自动写入工作流。尺寸和支持的质量档位在模型选择器里调整。",
+        "param.steps": "步数",
+        "param.cfg": "提示词强度",
+        "param.sampler_name": "采样器",
+        "param.scheduler": "调度器",
+        "param.denoise": "重绘幅度",
+        "param.batch_size": "批量张数",
+        "param.guidance": "引导强度",
+        "param.cfg.desc": "提示词对画面的约束强度；过高画面僵硬，过低容易跑题",
+        "param.sampler_name.desc": "采样算法，决定收敛方式和画面质感",
+        "param.scheduler.desc": "噪声调度曲线，和采样器配合决定去噪节奏",
+        "param.denoise.desc": "图生图时保留原图的程度；1 表示完全重绘",
+        "param.batch_size.desc": "一次生成的图片数量，越大越占显存",
+        "param.guidance.desc": "蒸馏模型的引导系数，通常固定在 1 附近",
+        "param.steps.desc": "采样步数；越高细节越多，耗时也越长",
+        "param.seed.desc": "随机种子；同一个种子加同样的参数会得到同一张图",
+        "seat.sizeAspect": "比例",
+        "seat.sizeTier": "档位",
+        "seat.sizePreset": "预设",
+        "seat.sizeCustom": "自定义",
+        "seat.sizeStrict": "严格",
+        "seat.sizeStrictHint": "成品尺寸一定等于设置值；会话里没指定尺寸时不生效",
+        "seat.sizePromptHint": "该模型不接收尺寸参数；尺寸会写进提示词",
+        "seat.sizeHint.ratioOnly": "分辨率由模型按比例决定",
+        "seat.sizeHint.fixedPixels": "分辨率由平台固定：core 1.5MP，sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "该模型不接收尺寸参数",
+        "seat.sizeHint.modelDecides": "不传尺寸时由模型自选",
+        "form.sizeParamsHint": "该模型的尺寸参数怎么发由适配器决定；这里可以覆盖，留空即跟随默认。",
+        "form.sizeMode": "编码方式",
+        "form.sizeModeDefault": "跟随默认",
+        "form.sizeModeWhString": "size = 宽x高",
+        "form.sizeModeWhFields": "width + height 两个字段",
+        "form.sizeModeAspect": "宽高比（aspect_ratio）",
+        "form.sizeModeTier": "档位名（1K / 2K）",
+        "form.sizeModePrompt": "写进提示词",
+        "form.sizeField": "参数名",
+        "form.sizeFieldHint": "留空用默认；支持 a.b.c 这种嵌套路径。",
+        "form.sizeSeparator": "分隔符",
+        "form.sizeSeparatorCustom": "自定义",
+        "form.sizeSecond": "第二个字段",
+        "form.sizeSecondHint": "可选：把比例或档位另写一个字段，留空表示不发。",
+        "form.sizeFieldWidth": "参数名：宽",
+        "form.sizeFieldHeight": "参数名：高",
+        "form.sizeFieldAspect": "参数名：比例",
+        "form.sizeFieldResolution": "参数名：分辨率",
+        "seat.sizeAutoHelp": "启用后模型根据用户要求自行调整尺寸",
+        "seat.sizeStrictHelp": "启用后强制将图片缩放至设置大小（原图会保留）",
+        "form.paramSize": "尺寸",
+        "form.paramQuality": "质量",
+        "form.paramPrompt": "提示词",
+        "form.paramNegative": "负面词",
+        "form.paramModel": "模型",
+        "form.paramN": "张数",
+        "form.paramImage": "参考图",
+        "form.paramLock": "锁定该键",
+        "form.lockOn": "已上锁：一键配置会跳过",
+        "form.lockOff": "未上锁：会被一键配置覆盖",
+        "form.inputSettings": "输入设置",
+        "form.outputSettings": "输出设置",
+        "form.paramsCommon": "常规",
+        "form.paramName": "参数名",
+        "form.paramType": "类型",
+        "form.paramDefault": "默认值",
+        "form.paramDescription": "描述",
+        "form.paramExpose": "暴露",
+        "form.paramOptions": "选项",
+        "form.paramNameHint": "发到请求体里的字段名；提示词行只能改名",
+        "form.paramDescriptionHint": "给对话模型看的说明",
+        "form.paramExposeHint": "勾上后对话模型才能用 params 改这个值",
+        "form.paramOptionLabel": "选项名",
+        "form.paramOptionValue": "值",
+        "form.paramOptionDefault": "是否默认",
+        "form.paramAddOption": "添加选项",
+        "form.paramRemoveOption": "删除该选项",
+        "form.paramActions": "操作",
+        "form.paramRowLockHint": "锁定后不会被一键配置改掉",
+        "form.paramAdd": "添加参数",
+        "form.paramRemove": "删除参数",
+        "form.paramConfirmRemove": "确认删除？",
+        "form.paramDescPrompt": "生图提示词",
+        "form.paramDescNegative": "不想出现的内容",
+        "form.paramDescModel": "请求里发送的模型名",
+        "form.paramDescN": "一次生成的张数",
+        "form.paramNameHintWorkflow": "工作流参数的名字只是给对话模型看的键",
+        "form.paramNameRequired": "参数名不能为空；留空的话请求里没有模型名，这个模型就发不出去",
+        "form.paramWorkflowTableHint": "开启「暴露」后，对话模型可以调整对应的工作流参数。",
+        "form.paramsEmptyWorkflow": "还没解析出参数。先粘贴工作流，再点「解析工作流」。",
+        "form.paramsEmpty": "这个模型还没有可调参数，点「添加参数」自己加。",
+        "form.a1111ParamRowsHint": "默认值会随请求发送；清空某一行的默认值就沿用 WebUI 里的设置",
+        "form.qualitySupported": "支持质量参数",
+        "form.qualityField": "参数名",
+        "form.qualityOptionLabel": "挡位名",
+        "form.qualityOptionValue": "值",
+        "form.qualityOptionDefault": "是否默认",
+        "form.qualityAddOption": "添加挡位",
+        "form.qualityRemoveOption": "删除该挡位",
+        "form.imageAs": "传法",
+        "form.imageField": "字段名",
+        "form.imageSupported": "支持参考图",
+        "form.imageMode": "多图策略",
+        "form.imageModeSingle": "单张",
+        "form.imageModeArray": "数组",
+        "form.imageModeNumbered": "按序号",
+        "form.imageModeHint": "单张写同一个字段；数组把所有图塞进这个字段；按序号展开成 name / name_2 / name_3 …",
+        "form.detectNeedsModels": "先添加模型",
+        "form.bulkConfigureAll": "一键配置所有模型",
+        "form.bulkConfiguring": "配置中…",
+        "form.configureOne": "一键配置",
+        "form.lockAll": "全部上锁：锁住这些输入，一键配置不会改它们",
+        "form.unlockAll": "全部解锁：可以手改这些输入",
+        "form.bulkConfigDone": "已配置 {count} 个模型；{unmatched} 个没有专门规则，按协议默认发送（未写入、未上锁）",
+        "form.bulkConfigNone": "这些模型没有专门规则：按协议默认发送，没有写入也没有上锁",
+        "form.bulkConfigSkipped": "这些键都上锁了，一键配置没有写入任何值",
+        "errors.detectRule": "规则检测失败",
+        "form.protocolMore": "更多协议…",
+        "form.detectProtocol": "识别协议",
+        "form.detectProtocolBusy": "识别中…",
+        "form.detectProtocolTrying": "正在尝试访问 {path}…",
+        "form.detectProtocolLastTried": "；最后尝试 {path}",
+        "form.detectProtocolMatched": "已识别为 {protocol}",
+        "form.detectProtocolCompatible": "地址可用，已设为 {protocol}",
+        "form.detectProtocolCustom": "没认出协议，已切到自定义并预填地址",
+        "form.detectProtocolProbe": "已识别为 {protocol}（{probe} 返回 {shape}）",
+        "form.detectProtocolVerified": "地址匹配 {protocol} 预设",
+        "form.detectProtocolVerifiedProbe": "模型列表可访问（{probe} 返回 {shape}）",
+        "form.detectProtocolMismatch": "地址不像 {protocol}，未改动当前选择",
+        "form.detectProtocolMismatchSuggested": "地址不像 {protocol}；看起来像 {suggested}，未改动当前选择",
+        "form.detectProtocolNoKey": "没有可用的 API Key（未填写或凭据解析失败），{probe} 无法鉴权",
+        "form.detectProtocolAuthFailed": "鉴权失败（{probe} 返回 {status}）：Key 无效、未填写或没有权限",
+        "form.detectProtocolNoEndpoint": "这个地址没有该接口（{probe} 返回 {status}）",
+        "form.detectProtocolUnreachable": "无法连接到 {url}，请确保服务已经启动后再重试。",
+        "form.detectProtocolTimeout": "连接 {url} 超时，请检查网络或代理后重试。",
+        "form.detectProtocolHttpError": "服务端返回 {status}（{probe}）",
+        "form.detectProtocolIssueSuffix": "；{issue}",
+        "form.detectProtocolSwitchedToCustom": "；已切到自定义并预填地址",
+        "form.probeShape.openai-data": "data 列表",
+        "form.probeShape.gemini-models": "models 列表",
+        "form.probeShape.array": "数组",
+        "form.probeShape.object": "JSON 对象",
+        "errors.detectProtocol": "识别协议失败",
+        "protocolGroup.general": "通用",
+        "protocolGroup.gateway": "兼容网关",
+        "protocolGroup.native": "各家原生",
+        "protocolGroup.local": "本地部署",
+        "protocolGroup.async": "异步任务",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "百炼 Qwen-Image",
+        "protocol.dashscope-wanx": "百炼 通义万相",
+        "protocol.tokenhub-hy-image": "腾讯云 混元生图",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "魔搭 ModelScope",
+      },
+      "en": {
+        "canvas.retired": "Retired by this provider on {date}. Choose another model.",
+        "canvas.layout": "MOSS layout prompts",
+        "canvas.negative": "Allow negative prompts",
+        "canvas.tail": "Last frame only (1)",
+        "canvas.title": "InfCanvas features",
+        "canvas.inherit": "Use protocol",
+        "canvas.auto": "Auto-match",
+        "canvas.manual": "Manual",
+        "canvas.batch": "Match canvas models",
+        "canvas.detect": "Match model",
+        "canvas.noMatch": "No match. Set manually if needed.",
+        "canvas.protected": "Manual values are protected. Switch to auto-match to replace them.",
+        "canvas.result": "Matched {count}, unknown {unmatched}, kept {skipped} manual. Save to apply.",
+        "canvas.help": "InfCanvas only. Local ID and alias matching. Input settings and protocol still apply. Set a count to 0 to disable it. Blank durations use protocol limits.",
+        "canvas.proposed": "Suggestion (not applied)",
+        "canvas.generate": "Text-only generation",
+        "canvas.mask": "Inpainting",
+        "canvas.outpaint": "Outpainting",
+        "canvas.maskHelp": "Masks require an edit endpoint. ComfyUI needs the original first and a second slot named Mask.",
+        "canvas.images": "Max reference images",
+        "canvas.videos": "Max reference videos",
+        "canvas.audios": "Max reference clips",
+        "canvas.duration": "Max duration (s)",
+        "canvas.frameDuration": "First + last max (s)",
+        "canvas.multiVideoDuration": "Multiple videos max (s)",
+        "nav": "Image models",
+        "media.audio": "Audio models",
+        "media.audioType": "Audio type",
+        "media.audioType.speech": "Speech",
+        "media.audioType.music": "Music",
+        "media.audioType.soundEffects": "Sound effects",
+        "media.modelConfigBulk": "Filled input settings for {count} model(s).",
+        "media.modelConfigured": "Model input settings filled in.",
+        "media.modelConfigNoChanges": "Current input settings were kept.",
+        "media.modelConfigNoDefaults": "This model has no parameters to fill automatically.",
+        "media.modelConfigNeedsRequest": "Enter a valid request path and JSON body in the provider settings first.",
+        "media.modelConfigNeedsWorkflow": "Paste a ComfyUI workflow in API format first.",
+        "media.requestOverride": "Model request settings",
+        "media.video": "Video models",
+        "media.speechDelivery": "Speech delivery",
+        "media.speechDeliveryPreset": "Delivery preset",
+        "media.speechDeliveryDefault": "Preset default ({mode})",
+        "media.speechDeliveryMode.none": "Transcript only",
+        "media.speechDeliveryMode.tags": "Inline tags",
+        "media.speechDeliveryMode.separated": "Delimited instruction",
+        "media.speechDeliveryMode.instructions": "Separate delivery instruction",
+        "media.speechDeliveryMode.emotion": "Emotion choices",
+        "media.speechDeliveryMode.voices": "Selected voices only",
+        "media.speechDeliveryVoice": "Supports delivery",
+        "media.speechDeliveryNoVoices": "Add voices in the voice settings first.",
+        "media.referenceAudio": "Reference audio",
+        "media.referenceAudio.enabled": "Supports reference audio",
+        "media.referenceInput.cardinality": "Value shape",
+        "media.referenceInput.single": "Single",
+        "media.referenceInput": "Reference image input",
+        "media.referenceInput.none": "Unsupported",
+        "media.referenceInput.modes": "Reference image roles",
+        "media.referenceInput.firstFrame": "First frame ({count} image)",
+        "media.referenceInput.firstLastFrames": "First and last frames ({count} images)",
+        "media.referenceInput.guidance": "Visual guidance (up to {count} images)",
+        "media.referenceInput.url": "HTTP(S) URL",
+        "media.referenceInput.base64": "Base64 (no prefix)",
+        "media.referenceInput.dataUrl": "Data URL (with MIME type)",
+        "media.referenceInput.json": "Reference image JSON",
+        "media.referenceInput.jsonHint": "This object is merged into the request body when reference images are present. Use {single} for one image or a standalone {multiple} value for an array.",
+        "media.referenceInput.hint": "Use {image} for the first image or a standalone {images} value for an array in the JSON request body.",
+        "media.videoReference": "Reference video",
+        "media.videoReference.input": "Reference video input",
+        "media.videoReference.enabled": "Enable reference video",
+        "media.videoReference.sources": "Supported video sources",
+        "media.videoReference.local": "Local file",
+        "media.videoReference.https": "HTTPS URL",
+        "media.videoReference.asset": "Asset ID ({scheme})",
+        "media.videoReference.maxCount": "Maximum videos",
+        "media.videoReference.formats": "Supported formats",
+        "media.videoReference.duration": "Duration per clip (seconds)",
+        "media.videoReference.totalDuration": "Maximum total duration (seconds)",
+        "media.videoReference.imageModes": "Compatible reference image roles",
+        "media.videoReference.requiredImages": "Required reference images",
+        "media.videoReference.json": "Reference video JSON",
+        "media.videoReference.jsonHint": "This object is merged into the request body when reference videos are present. Use {single} for the first video or a standalone {multiple} value for an array.",
+        "media.videoReference.hint": "Use {single} for the first video URL or a standalone {multiple} value for an array in the JSON request body.",
+        "media.baseUrlRequired": "Enter the API address.",
+        "media.models": "Media models",
+        "media.category.image": "Image",
+        "media.category.audio": "Audio",
+        "media.category.video": "Video",
+        "media.audioSettings": "Audio settings",
+        "media.videoSettings": "Video settings",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Normal speed",
+        "media.originalVolume": "Original volume",
+        "media.originalPitch": "Original pitch",
+        "media.durationFromPrompt": "Based on prompt",
+        "media.sampleRateByFormat": "Based on audio format",
+        "media.optionAutoAria": "Choose {label} automatically",
+        "media.optionAutoHelp": "Let the chat model choose this setting based on the user's request.",
+        "media.preview.unavailable": "This file could not be played in chat.",
+        "media.preview.duration": "Duration {time}",
+        "media.notConfigured": "Not configured",
+        "media.back": "Back",
+        "media.emptyPresets": "No provider presets available.",
+        "media.catalogHint": "Choose a provider preset, then enter its API key and any required API address.",
+        "media.localHint": "Connect to a service on this machine or local network. Leave the API key blank if it requires no authentication.",
+        "media.keyOptional": "Leave blank if authentication is unnecessary",
+        "media.customJson": "Custom JSON",
+        "media.customHint": "Connect a compatible gateway or configure your own JSON POST endpoint.",
+        "media.workflowHint": "Export the workflow in ComfyUI API format. Put {prompt} in a text input and use an output node that saves audio or video.",
+        "media.requestPath": "Request endpoint",
+        "media.requestBody": "JSON request body",
+        "media.picker.filtered": "Filtered {count} models that may not match this media type",
+        "media.requestParamsInvalid": "Check for missing or duplicate parameter names and make sure each value matches its type.",
+        "media.requestTemplateHint": "Use {prompt} and {model} in JSON strings to insert the prompt and model ID.",
+        "media.returnFormat": "Response format",
+        "media.response.binary": "Binary file",
+        "media.response.url": "Download URL in JSON",
+        "media.response.base64": "Base64 in JSON",
+        "media.responsePath": "JSON response field path",
+        "media.clearCredentials": "Clear the saved extra credentials",
+        "media.workspaceId": "Workspace ID",
+        "media.workspaceRequired": "Enter a valid Workspace ID or enter the full API URL in Custom settings.",
+        "serverError.media.elevenLabsKeyRequired": "Enter an ElevenLabs API key to fetch the model list.",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs rejected the API key. Check the key and its model-list permissions.",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs could not find the workspace. Check that the API key belongs to the workspace at this API address.",
+        "form.fetchPresetModels": "Get preset models",
+        "form.choosePresetModels": "Choose preset models",
+        "media.customVoice": "Custom voice",
+        "media.voiceId": "Voice ID",
+        "form.unnamedModel": "Unnamed model {index}",
+        "media.credentialEnter": "Enter {name}",
+        "media.credentialSaved": "Saved (leave blank to keep)",
+        "media.credentialDocs": "Get it",
+        "media.sectionIntro": "Add a cloud API key, or connect to a generation service on this machine or your local network.",
+        "media.protocolUnknown": "This address does not match a single preset. Select the API protocol the service supports.",
+        "media.empty": "No models yet. Add one in Settings → {section}.",
+        "media.loading": "Loading models…",
+        "media.retry": "Retry",
+        "media.configHttp": "Media settings request failed (HTTP {status})",
+        "section.title": "Image models",
+        "section.intro": "Add a cloud API key, or connect to an image service on this machine or your local network.",
+        "section.unnamedProvider": "Unnamed provider",
+        "tag.local": "Local",
+        "tag.custom": "Custom",
+        "status.ready": "Ready",
+        "status.missingLocal": "Missing API URL or model",
+        "status.missingCloud": "Missing API URL, key, or model",
+        "status.missingConfig": "Not configured",
+        "action.edit": "Edit",
+        "action.delete": "Delete",
+        "action.addProvider": "Add provider",
+        "delete.title": "Delete {name}?",
+        "delete.description": "Deleting {name} removes this provider and its models from the configuration, and clears the stored API key.",
+        "delete.confirm": "Delete {name}",
+        "form.displayName": "Display name",
+        "form.baseUrl": "API URL",
+        "form.protocol": "API protocol",
+        "form.protocolUnset": "Not selected",
+        "form.protocolRequired": "No API protocol selected yet — pick one, or use “Detect protocol”.",
+        "form.convertToCustom": "Switch to Custom API",
+        "form.convertToCustomHint": "Switch to edit the provider’s protocol, authentication, and default response formats. The preset’s address, field templates, and models are kept.",
+        "form.convertToCustomConfirm": "Switch anyway",
+        "form.convertToCustomWarning": "Note: switching to a Custom API is one-way — to return to the preset, re-add it from the catalog.",
+        "form.convertedHint": "Switched to a custom API — save to apply",
+        "form.protocolRoutes": "Protocol endpoints",
+        "form.protocolSettings": "Protocol settings",
+        "form.protocolOption.edit": "Image-to-image endpoint",
+        "form.protocolOption.edit.edits": "Separate /images/edits",
+        "form.protocolOption.edit.same": "Same /images/generations",
+        "form.protocolOption.edit.none": "No image editing",
+        "form.protocolOption.editHint": "Where edit requests go: pick Same if the provider only exposes /images/generations, or No image editing if it has none.",
+        "form.auth": "Authentication",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "Custom header",
+        "form.auth.none": "No authentication",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Query parameter",
+        "form.authQueryName": "Query parameter name",
+        "form.authBasicCredential": "Credentials (username:password)",
+        "form.operationOutput": "Response format for {operation}",
+        "form.outputPreset.inherit": "Inherit provider setting",
+        "form.outputPreset.protocol": "Protocol default",
+        "form.outputPreset.customJson": "Custom JSON",
+        "form.outputPreset.jsonExample": "The example uses OpenAI Images. Set path and as to match the image field and its type in your API response.",
+        "form.outputPreset.required": "Choose a response format for {operation}.",
+        "form.outputPreset.invalidJson": "Enter a valid JSON object or nonempty array for the {operation} response.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Binary image",
+        "form.outputPreset.image-url": "Image URL",
+        "form.outputPreset.image-base64": "Base64 image",
+        "form.outputPreset.task-location": "Async job (Location)",
+        "form.outputPreset.task-json": "Async job (JSON ID)",
+        "form.outputPreset.customLegacy": "Custom (from legacy config)",
+        "form.outputPreset.customLegacyHint": "This value was hand-written earlier and is kept as is. Pick a preset above to override it.",
+        "form.saving": "Saving…",
+        "serverError.provider.invalidAuth": "Check the authentication method and its fields.",
+        "serverError.provider.invalidOperations": "Check the operation configuration. {message}",
+        "form.authHint": "Which header carries the key: most services use Authorization: Bearer, Azure-style ones use api-key; Custom takes any header name and prefix.",
+        "form.authHeader": "Header name",
+        "form.authPrefix": "Prefix",
+        "form.route.generate": "Text-to-image",
+        "form.route.edit": "Image-to-image",
+        "form.route.models": "List models",
+        "form.routeUnsupported": "Not supported",
+        "form.customProtocol": "Custom",
+        "form.hostModel": "Host model",
+        "form.hostModelHint": "The Responses API needs a main model that can call the image tool.",
+        "form.apiKey": "API key",
+        "form.keyLocalOptional": "Optional for local services without auth",
+        "form.keyEnter": "Enter API key",
+        "form.keyEnvSaved": "Using the saved key from the environment",
+        "form.keySaved": "Leave blank to use the saved credential",
+        "form.modelDirectory": "Model catalog",
+        "form.modelDirectoryCustom": "Custom model catalog",
+        "form.modelDirectoryDefault": "Using the adapter's default models",
+        "form.fetchNeedsBaseUrl": "Enter the API URL first",
+        "form.fetching": "Fetching…",
+        "form.fetchModels": "Fetch available models",
+        "form.modelId": "Model ID",
+        "form.reorderModel": "Reorder model",
+        "form.reorderModelHelp": "Drag to reorder, or use the up and down arrow keys.",
+        "form.deleteModel": "Remove model",
+        "form.modelOptions": "Model options",
+        "form.modelOptionsUnsupported": "Custom workflows are only available with the ComfyUI deployment",
+        "form.modelWorkflow": "Custom workflow (ComfyUI API format)",
+        "form.modelWorkflowPlaceholder": "In ComfyUI use Export (API), then paste the JSON here · Leave blank to use the builtin workflow picked from the model type.",
+        "form.modelOptionsDone": "Done",
+        "form.modelWorkflowSample": "Insert sample template",
+        "form.modelEmpty": "The model picker will be empty. Add at least one model ID to the catalog first.",
+        "form.addModel": "Add model",
+        "form.advanced": "Advanced settings",
+        "form.addMode": "Add method",
+        "form.modeCatalog": "Model provider",
+        "form.modeCustom": "Custom API",
+        "form.modeLocal": "Local model",
+        "form.modeCatalogHint": "Pick an official or major platform from the built-in list—OpenAI, Volcengine Ark, Alibaba Cloud Bailian, and others—then add its API key.",
+        "form.modeCustomHint": "Connect a third-party or local image API with configurable endpoints, authentication, parameters, and response formats.",
+        "form.modeLocalHint": "Connect to an image service on this machine or your local network. Local services without auth can leave the API key blank.",
+        "form.provider": "Provider",
+        "form.providerWebsite": "Get API key",
+        "form.providerDocs": "Setup docs",
+        "form.localDeployer": "Local deployment",
+        "form.localPresetsMissing": "The host did not provide the local deployment list. Refresh the page and try again.",
+        "form.providerUnrecognized": "No provider preset recognized: check the API protocol, or pick one under “Model provider” for a zero-config setup.",
+        "form.save": "Save",
+        "form.cancel": "Cancel",
+        "picker.title": "Choose models",
+        "picker.close": "Close",
+        "picker.description": "These are the models this provider has available. Checked models make up the list.",
+        "picker.search": "Search models",
+        "picker.selectAll": "Select all",
+        "picker.deselectAll": "Deselect all",
+        "picker.showAll": "Show all models",
+        "picker.filtered": "Filtered as likely non-image: {count}",
+        "picker.noMatches": "No matching models",
+        "picker.adopt": "Update list",
+        "picker.keepOne": "Keep at least one model checked.",
+        "seat.noMatches": "No matching models",
+        "seat.empty": "No models yet. Add one in Settings → Image models.",
+        "seat.auto": "Auto",
+        "seat.fallback": "Image model",
+        "seat.menuModel": "Model",
+        "seat.chooseModel": "Switch model",
+        "seat.menuQuality": "Quality",
+        "seat.menuSize": "Size",
+        "seat.promptSettings": "Prompt settings",
+        "seat.menuPromptPresets": "Prompt presets",
+        "seat.aiOptimize": "AI prompt optimization",
+        "seat.promptOptimizationHelp": "AI optimizes the prompt for the current model. With a preset it optimizes only the text inserted at {slot}. Presets without this placeholder temporarily disable optimization.",
+        "seat.editPromptPresets": "Edit prompt presets",
+        "seat.addPromptPreset": "Add preset",
+        "seat.presetName": "Preset name",
+        "seat.presetPlaceholderHelp": "Use {slot} where the model should add text. Without it the preset is used as written.",
+        "seat.presetContent": "Preset content",
+        "seat.promptOptimizationUsage": "Uses more quota",
+        "seat.notSelected": "Not selected",
+        "seat.on": "On",
+        "seat.off": "Off",
+        "seat.sizeAutoValue": "Auto",
+        "seat.sizeAutoHint": "Let the model choose the size",
+        "seat.sizeAutoAria": "Automatic size",
+        "seat.width": "Width",
+        "seat.height": "Height",
+        "seat.searchAria": "Search image models",
+        "seat.searchPlaceholder": "Search models",
+        "seat.clearSearch": "Clear search",
+        "seat.menuAria": "Image models",
+        "seat.choose": "Choose an image model",
+        "seat.triggerAria": "Image model: {model}",
+        "seat.triggerAriaQuality": "Image model: {model}, quality {quality}",
+        "seat.settingsAria": "Image settings",
+        "seat.settings": "Settings",
+        "seat.moreSettings": "More settings",
+        "seat.outputLimit": "Limit output count",
+        "seat.outputLimitHelp": "Limit outputs to the requested count. After a confirmed failure, the model can adjust inputs and retry up to 3 times per output.",
+        "seat.proactiveRead": "Proactive reading",
+        "seat.proactiveReadHelp": "Allow the model to inspect your uploads when needed.",
+        "seat.qualityWarning": "Consumes usage quota faster",
+        "seat.levelsCount": "{count} levels",
+        "seat.levelsNone": "Unsupported",
+        "seat.sizeTitle": "Size settings",
+        "seat.back": "Back",
+        "seat.modelAutoHint": "Let the model pick one",
+        "errors.loadConfig": "Could not load image settings: HTTP {status}",
+        "errors.loadConfigDetail": "Could not load image settings: {message}",
+        "errors.saveConfig": "Could not save image settings: HTTP {status}",
+        "errors.saveConfigDetail": "Could not save image settings: {message}",
+        "errors.saveFailed": "Could not save image settings",
+        "errors.fetchModels": "Could not fetch the model list: HTTP {status}",
+        "errors.fetchModelsDetail": "Could not fetch the model list: {message}",
+        "errors.noModels": "The service returned no models. Enter a model ID manually.",
+        "errors.localUnreachable": "Could not reach the plugin's local service. Check that the DSH host is running.",
+        "errors.localTimeout": "The local service timed out. Try again.",
+        "serverError.network.format": "Network request failed: {host} {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "direct",
+        "serverError.network.viaIndirect": "via the system network configuration",
+        "serverError.network.hint.timeout": "TCP connection timed out.",
+        "serverError.network.hint.dns": "DNS lookup failed. Check the domain spelling or your DNS.",
+        "serverError.network.hint.connection": "Connection refused or reset. The port may be closed, or the service dropped the connection.",
+        "serverError.network.hint.tls": "TLS certificate verification failed. The certificate may be expired or self-signed.",
+        "serverError.network.timeout": "The request to {host} timed out.",
+        "serverError.network.routeInvalid": "The network connection configuration is invalid. Check the network settings of the host or system.",
+        "serverError.upstream.http": "The image service returned HTTP {status}: {detail}",
+        "serverError.upstream.httpNoDetail": "The image service returned HTTP {status}.",
+        "serverError.upstream.invalidJson": "The image service returned a non-JSON response.",
+        "serverError.upstream.invalidResponse": "The {service} response is missing {field}.",
+        "serverError.upstream.tooLarge": "The image service response exceeded the size limit.",
+        "serverError.provider.notFound": "The selected image provider was not found.",
+        "serverError.provider.missingBaseUrl": "Enter the API URL first.",
+        "serverError.provider.missingKey": "The image provider “{provider}” has no API key.",
+        "serverError.provider.missingKeyWithRef": "The image provider “{provider}” has no API key (credential {ref}).",
+        "serverError.provider.invalidProbe": "That probe path is not part of this address's detection plan.",
+        "serverError.models.unsupported": "This provider does not expose a model list.",
+        "serverError.models.notFound": "This address has no model list endpoint (HTTP 404). Type the model ID manually.",
+        "serverError.adapter.unknownProtocol": "Unsupported image protocol: {protocol}. Available: {available}.",
+        "serverError.adapter.notFound": "Image adapter not found: {adapter}. Available: {available}.",
+        "serverError.adapter.noProtocol": "Provider {provider} has no API protocol selected yet: pick one in Settings → Image models, or use “Detect protocol”.",
+        "serverError.config.credentialsUnavailable": "The credentials service is unavailable, so the API key cannot be stored securely.",
+        "serverError.config.credentialSaveFailed": "Could not save the API key: {message}",
+        "serverError.config.legacyKeyMigrationFailed": "Could not migrate the old API key: {message}",
+        "serverError.config.writeFailed": "Could not save image settings: {message}",
+        "serverError.request.methodNotAllowed": "That request method is not allowed.",
+        "serverError.request.bodyTooLarge": "The request body is too large.",
+        "serverError.request.invalidJson": "The request body is not valid JSON.",
+        "quality.off": "Off",
+        "quality.low": "Low",
+        "quality.medium": "Medium",
+        "quality.high": "High",
+        "quality.xhigh": "XHigh",
+        "quality.max": "Max",
+        "quality.auto": "Auto",
+        "quality.standard": "Standard",
+        "quality.hd": "HD",
+        "quality.default": "Default",
+        "quality.quality": "Quality",
+        "quality.turbo": "Turbo",
+        "form.modelMappingParse": "Parse workflow",
+        "form.modelMappingParsing": "Parsing…",
+        "form.modelMappingFailed": "Parsing failed",
+        "form.modelMappingFormatApi": "API format",
+        "form.modelMappingFormatUi": "UI format",
+        "form.modelMappingSampler": "Sampler",
+        "form.modelMappingAmbiguousImage": "Multiple image inputs found. Use {{image}} for one reference or number them with {{image_1}}, {{image_2}}, and so on.",
+        "form.modelAutoInjectHint": "Prompts are inserted automatically. Adjust size and supported quality levels in the model picker.",
+        "param.steps": "Steps",
+        "param.cfg": "CFG scale",
+        "param.sampler_name": "Sampler",
+        "param.scheduler": "Scheduler",
+        "param.denoise": "Denoise",
+        "param.batch_size": "Batch size",
+        "param.guidance": "Guidance",
+        "param.cfg.desc": "How strongly the prompt constrains the image; too high looks stiff, too low drifts off topic",
+        "param.sampler_name.desc": "Sampling algorithm that decides convergence and texture",
+        "param.scheduler.desc": "Noise schedule; with the sampler it sets the denoising rhythm",
+        "param.denoise.desc": "How much of the source image is kept in image-to-image; 1 redraws it completely",
+        "param.batch_size.desc": "Images generated per run; larger values use more VRAM",
+        "param.guidance.desc": "Guidance scale for distilled models, usually close to 1",
+        "param.steps.desc": "Sampling steps; more steps add detail and cost time",
+        "param.seed.desc": "Random seed; the same seed with the same settings reproduces the image",
+        "seat.sizeAspect": "Ratio",
+        "seat.sizeTier": "Tier",
+        "seat.sizePreset": "Preset",
+        "seat.sizeCustom": "Custom",
+        "seat.sizeStrict": "Strict",
+        "seat.sizeStrictHint": "The result is forced to the configured size; no effect when the request carries no size",
+        "seat.sizePromptHint": "This model takes no size field; the size is written into the prompt",
+        "seat.sizeHint.ratioOnly": "Resolution follows the ratio",
+        "seat.sizeHint.fixedPixels": "Resolution is fixed by the platform: core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "This model takes no size field",
+        "seat.sizeHint.modelDecides": "The model picks when no size is sent",
+        "form.sizeParamsHint": "The adapter decides how this model takes its size; override it here, leave blank to keep the default.",
+        "form.sizeMode": "Encoding",
+        "form.sizeModeDefault": "Follow default",
+        "form.sizeModeWhString": "size = WxH",
+        "form.sizeModeWhFields": "width + height fields",
+        "form.sizeModeAspect": "Aspect ratio",
+        "form.sizeModeTier": "Tier name",
+        "form.sizeModePrompt": "Append to prompt",
+        "form.sizeField": "Parameter name",
+        "form.sizeFieldHint": "Leave blank for the default; dotted paths like a.b.c are supported.",
+        "form.sizeSeparator": "Separator",
+        "form.sizeSeparatorCustom": "Custom",
+        "form.sizeSecond": "Second field",
+        "form.sizeSecondHint": "Optional: send the ratio or tier to another field; leave blank to skip.",
+        "form.sizeFieldWidth": "Parameter name: width",
+        "form.sizeFieldHeight": "Parameter name: height",
+        "form.sizeFieldAspect": "Parameter name: ratio",
+        "form.sizeFieldResolution": "Parameter name: resolution",
+        "seat.sizeAutoHelp": "When enabled the model picks the size from the user's request.",
+        "seat.sizeStrictHelp": "Forces the output to the configured size (the original is kept).",
+        "form.paramSize": "Size",
+        "form.paramQuality": "Quality",
+        "form.paramPrompt": "Prompt",
+        "form.paramNegative": "Negative prompt",
+        "form.paramModel": "Model",
+        "form.paramN": "Count",
+        "form.paramImage": "Reference image",
+        "form.paramLock": "Lock this key",
+        "form.lockOn": "Locked: bulk configure skips it",
+        "form.lockOff": "Unlocked: bulk configure overwrites it",
+        "form.inputSettings": "Input settings",
+        "form.outputSettings": "Output settings",
+        "form.paramsCommon": "General",
+        "form.paramName": "Parameter name",
+        "form.paramType": "Type",
+        "form.paramDefault": "Default",
+        "form.paramDescription": "Description",
+        "form.paramExpose": "Expose",
+        "form.paramOptions": "Options",
+        "form.paramNameHint": "Field name sent in the request body; the prompt row can only be renamed",
+        "form.paramDescriptionHint": "Shown to the chat model",
+        "form.paramExposeHint": "Only exposed rows can be tuned through params",
+        "form.paramOptionLabel": "Option name",
+        "form.paramOptionValue": "Value",
+        "form.paramOptionDefault": "Default",
+        "form.paramAddOption": "Add option",
+        "form.paramRemoveOption": "Remove option",
+        "form.paramActions": "Actions",
+        "form.paramRowLockHint": "Locked keys are not overwritten by bulk configure",
+        "form.paramAdd": "Add parameter",
+        "form.paramRemove": "Remove parameter",
+        "form.paramConfirmRemove": "Confirm delete?",
+        "form.paramDescPrompt": "Image prompt",
+        "form.paramDescNegative": "What to avoid",
+        "form.paramDescModel": "Model name sent in the request",
+        "form.paramDescN": "Images per request",
+        "form.paramNameHintWorkflow": "A workflow parameter name is only the key the chat model sees",
+        "form.paramNameRequired": "Parameter name cannot be empty; without it the request carries no model name and this model cannot be sent",
+        "form.paramWorkflowTableHint": "Expose a workflow parameter to let the chat model adjust it.",
+        "form.paramsEmptyWorkflow": "No parameters parsed yet. Paste a workflow, then click “Parse workflow”.",
+        "form.paramsEmpty": "This model has no tunable parameters yet. Click “Add parameter” to add one.",
+        "form.a1111ParamRowsHint": "Defaults are sent with the request; clear a default to fall back to the WebUI setting",
+        "form.qualitySupported": "Supports quality",
+        "form.qualityField": "Parameter name",
+        "form.qualityOptionLabel": "Level name",
+        "form.qualityOptionValue": "Value",
+        "form.qualityOptionDefault": "Default",
+        "form.qualityAddOption": "Add level",
+        "form.qualityRemoveOption": "Remove level",
+        "form.imageAs": "Encoding",
+        "form.imageField": "Field name",
+        "form.imageSupported": "Supports reference image",
+        "form.imageMode": "Multiple images",
+        "form.imageModeSingle": "Single",
+        "form.imageModeArray": "Array",
+        "form.imageModeNumbered": "Numbered",
+        "form.imageModeHint": "Single uses one field; array puts every image in that field; numbered expands to name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Add a model first",
+        "form.bulkConfigureAll": "Configure every model",
+        "form.bulkConfiguring": "Configuring…",
+        "form.configureOne": "Configure",
+        "form.lockAll": "Lock all inputs",
+        "form.unlockAll": "Unlock all inputs",
+        "form.bulkConfigDone": "Configured {count} model(s); {unmatched} have no specific rule and use protocol defaults (not written, not locked)",
+        "form.bulkConfigNone": "No specific rule for these models — protocol defaults apply, nothing written or locked",
+        "form.bulkConfigSkipped": "Every key is locked — bulk configuration wrote nothing",
+        "errors.detectRule": "Rule detection failed",
+        "form.protocolMore": "More protocols…",
+        "form.detectProtocol": "Detect protocol",
+        "form.detectProtocolBusy": "Detecting…",
+        "form.detectProtocolTrying": "Trying {path}…",
+        "form.detectProtocolLastTried": "; last tried {path}",
+        "form.detectProtocolMatched": "Detected {protocol}",
+        "form.detectProtocolCompatible": "Endpoint works — set to {protocol}",
+        "form.detectProtocolCustom": "Protocol not recognized — switched to Custom with prefilled URLs",
+        "form.detectProtocolProbe": "Detected {protocol} ({probe} returned {shape})",
+        "form.detectProtocolVerified": "URL matches the {protocol} preset",
+        "form.detectProtocolVerifiedProbe": "Model list reachable ({probe} returned {shape})",
+        "form.detectProtocolMismatch": "This address does not look like {protocol} — selection unchanged",
+        "form.detectProtocolMismatchSuggested": "This address does not look like {protocol} — it looks like {suggested}. Selection unchanged.",
+        "form.detectProtocolNoKey": "No usable API key (not filled in or could not be resolved) — {probe} cannot authenticate",
+        "form.detectProtocolAuthFailed": "Authentication failed ({probe} returned {status}): the key is invalid, missing, or lacks permission",
+        "form.detectProtocolNoEndpoint": "This address has no such endpoint ({probe} returned {status})",
+        "form.detectProtocolUnreachable": "Cannot connect to {url}. Make sure the service is running, then try again.",
+        "form.detectProtocolTimeout": "Timed out connecting to {url}. Check your network or proxy, then try again.",
+        "form.detectProtocolHttpError": "Server returned {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; switched to Custom with URLs prefilled",
+        "form.probeShape.openai-data": "a data list",
+        "form.probeShape.gemini-models": "a models list",
+        "form.probeShape.array": "an array",
+        "form.probeShape.object": "a JSON object",
+        "errors.detectProtocol": "Protocol detection failed",
+        "protocolGroup.general": "General",
+        "protocolGroup.gateway": "Gateways",
+        "protocolGroup.native": "Vendor APIs",
+        "protocolGroup.local": "Local",
+        "protocolGroup.async": "Async",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "ja": {
+        "canvas.retired": "{date} に提供終了。別のモデルを選択してください。",
+        "canvas.layout": "MOSS レイアウトプロンプト",
+        "canvas.negative": "ネガティブプロンプトを許可",
+        "canvas.tail": "最終フレームのみ (1 枚)",
+        "canvas.title": "InfCanvas 機能",
+        "canvas.inherit": "プロトコルに従う",
+        "canvas.auto": "自動判定",
+        "canvas.manual": "手動設定",
+        "canvas.batch": "キャンバス機能を一括検出",
+        "canvas.detect": "機能を検出",
+        "canvas.noMatch": "未検出。手動で設定できます",
+        "canvas.protected": "手動設定は保護されています。自動判定に変更すると置き換わります。",
+        "canvas.result": "検出 {count} 件、未検出 {unmatched} 件、手動設定を維持 {skipped} 件。保存すると反映されます。",
+        "canvas.help": "InfCanvas 専用。ID と別名でローカル判定します。入力設定とプロトコルの制約は有効です。参照数 0 で無効、時間が空欄なら既定値です。",
+        "canvas.proposed": "候補（未適用）",
+        "canvas.generate": "テキストのみで生成",
+        "canvas.mask": "部分再描画",
+        "canvas.outpaint": "画像拡張",
+        "canvas.maskHelp": "マスクには編集 API が必要です。ComfyUI の最初の入力は元画像、2 番目は Mask にします。",
+        "canvas.images": "参照画像の上限",
+        "canvas.videos": "参照動画の上限",
+        "canvas.audios": "参照音声の上限",
+        "canvas.duration": "最大秒数",
+        "canvas.frameDuration": "開始・終了時の上限（秒）",
+        "canvas.multiVideoDuration": "複数動画参照時の上限（秒）",
+        "nav": "画像生成モデル",
+        "media.audio": "音声生成モデル",
+        "media.audioType": "音声の種類",
+        "media.audioType.speech": "音声",
+        "media.audioType.music": "音楽",
+        "media.audioType.soundEffects": "効果音",
+        "media.modelConfigBulk": "モデル {count} 件の入力設定を入力しました。",
+        "media.modelConfigured": "モデルの入力設定を入力しました。",
+        "media.modelConfigNoChanges": "現在の入力設定を維持しました。",
+        "media.modelConfigNoDefaults": "このモデルには自動入力できるパラメーターがありません。",
+        "media.modelConfigNeedsRequest": "最初にプロバイダー設定で有効なリクエスト先と JSON 本文を入力してください。",
+        "media.modelConfigNeedsWorkflow": "最初に ComfyUI の API 形式のワークフローを貼り付けてください。",
+        "media.requestOverride": "モデルのリクエスト設定",
+        "media.video": "動画生成モデル",
+        "media.speechDelivery": "話し方",
+        "media.speechDeliveryPreset": "話し方のプリセット",
+        "media.speechDeliveryDefault": "プリセット既定（{mode}）",
+        "media.speechDeliveryMode.none": "読み上げのみ",
+        "media.speechDeliveryMode.tags": "文中タグ",
+        "media.speechDeliveryMode.separated": "指示と台詞を分離",
+        "media.speechDeliveryMode.instructions": "独立した話し方の指示",
+        "media.speechDeliveryMode.emotion": "感情の選択肢",
+        "media.speechDeliveryMode.voices": "選択した音声のみ",
+        "media.speechDeliveryVoice": "話し方の指定に対応",
+        "media.speechDeliveryNoVoices": "先に音声設定で音声を追加してください。",
+        "media.referenceAudio": "参照音声",
+        "media.referenceAudio.enabled": "参照音声対応",
+        "media.referenceInput.cardinality": "値の形式",
+        "media.referenceInput.single": "単一",
+        "media.referenceInput": "参照画像の入力",
+        "media.referenceInput.none": "非対応",
+        "media.referenceInput.modes": "参照画像の用途",
+        "media.referenceInput.firstFrame": "開始フレーム（{count} 枚）",
+        "media.referenceInput.firstLastFrames": "開始・終了フレーム（{count} 枚）",
+        "media.referenceInput.guidance": "映像のガイド（最大 {count} 枚）",
+        "media.referenceInput.url": "HTTP(S) URL",
+        "media.referenceInput.base64": "Base64（接頭辞なし）",
+        "media.referenceInput.dataUrl": "データ URL（MIME タイプ付き）",
+        "media.referenceInput.json": "参照画像 JSON",
+        "media.referenceInput.jsonHint": "参照画像がある場合はこのオブジェクトをリクエスト本文と結合します。単一画像には {single} を使用し、配列には独立した値 {multiple} を使用します。",
+        "media.referenceInput.hint": "JSON リクエスト本文で {image} を最初の画像に使用するか、独立した値 {images} を画像配列に使用します。",
+        "media.videoReference": "参照動画",
+        "media.videoReference.input": "参照動画の入力",
+        "media.videoReference.enabled": "参照動画を有効にする",
+        "media.videoReference.sources": "対応する動画の種類",
+        "media.videoReference.local": "ローカルファイル",
+        "media.videoReference.https": "HTTPS URL",
+        "media.videoReference.asset": "アセット ID（{scheme}）",
+        "media.videoReference.maxCount": "動画の最大数",
+        "media.videoReference.formats": "対応形式",
+        "media.videoReference.duration": "動画ごとの長さ（秒）",
+        "media.videoReference.totalDuration": "合計の最大長（秒）",
+        "media.videoReference.imageModes": "併用できる参照画像の用途",
+        "media.videoReference.requiredImages": "必要な参照画像の数",
+        "media.videoReference.json": "参照動画 JSON",
+        "media.videoReference.jsonHint": "参照動画がある場合はこのオブジェクトをリクエスト本文に結合します。先頭の動画には {single} を使い、動画の配列には独立した値 {multiple} を使います。",
+        "media.videoReference.hint": "JSON リクエスト本文で最初の動画 URL に {single} を使うか、配列に独立した値 {multiple} を使います。",
+        "media.baseUrlRequired": "API アドレスを入力してください。",
+        "media.models": "メディアモデル",
+        "media.category.image": "画像",
+        "media.category.audio": "音声",
+        "media.category.video": "動画",
+        "media.audioSettings": "音声設定",
+        "media.videoSettings": "動画設定",
+        "media.baselineValue": "{label}（{value}）",
+        "media.normalSpeed": "標準の話速",
+        "media.originalVolume": "元の音量",
+        "media.originalPitch": "元の音の高さ",
+        "media.durationFromPrompt": "プロンプトに合わせる",
+        "media.sampleRateByFormat": "音声形式に合わせる",
+        "media.optionAutoAria": "{label}を自動で選ぶ",
+        "media.optionAutoHelp": "有効にするとユーザーの要望に応じて対話モデルがこの設定を選びます。",
+        "media.preview.unavailable": "このファイルはチャット内で再生できません。",
+        "media.preview.duration": "長さ {time}",
+        "media.notConfigured": "未設定",
+        "media.back": "戻る",
+        "media.emptyPresets": "プロバイダーのプリセットはありません。",
+        "media.catalogHint": "プロバイダーのプリセットを選び、API キーと必要な API アドレスを入力します。",
+        "media.localHint": "この PC または LAN 上のサービスに接続します。認証が不要なら API キーは空欄にします。",
+        "media.keyOptional": "認証が不要なら空欄",
+        "media.customJson": "カスタム JSON",
+        "media.customHint": "互換ゲートウェイに接続するか、独自の JSON POST エンドポイントを設定します。",
+        "media.workflowHint": "ComfyUI API 形式でワークフローをエクスポートします。テキスト入力に {prompt} を入れ、音声または動画を保存する出力ノードを使います。",
+        "media.requestPath": "リクエスト先",
+        "media.requestBody": "JSON リクエスト本文",
+        "media.picker.filtered": "このメディアの種類に合わない可能性があるモデルを {count} 件除外しました",
+        "media.requestParamsInvalid": "パラメーター名が空欄または重複していないか確認し、値が選択した型に合っていることを確認してください。",
+        "media.requestTemplateHint": "JSON 文字列内の {prompt} と {model} にプロンプトとモデル ID が入ります。",
+        "media.returnFormat": "レスポンス形式",
+        "media.response.binary": "バイナリファイル",
+        "media.response.url": "JSON 内のダウンロード URL",
+        "media.response.base64": "JSON 内の Base64",
+        "media.responsePath": "JSON 応答フィールドのパス",
+        "media.clearCredentials": "保存済みの追加認証情報を消去",
+        "media.workspaceId": "ワークスペース ID",
+        "media.workspaceRequired": "有効なワークスペース ID を入力するか、カスタム設定で完全な API URL を入力してください。",
+        "serverError.media.elevenLabsKeyRequired": "モデル一覧を取得するには ElevenLabs の API キーを入力してください。",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs が API キーを拒否しました。キーとモデル一覧の取得権限を確認してください。",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs がワークスペースを見つけられませんでした。API キーがこの API URL のワークスペースに属することを確認してください。",
+        "form.fetchPresetModels": "プリセットモデルを取得",
+        "form.choosePresetModels": "プリセットのモデルを選択",
+        "media.customVoice": "カスタムボイス",
+        "media.voiceId": "ボイス ID",
+        "form.unnamedModel": "名前のないモデル {index}",
+        "media.credentialEnter": "{name}を入力",
+        "media.credentialSaved": "保存済み（空欄なら据え置き）",
+        "media.credentialDocs": "取得する",
+        "media.sectionIntro": "クラウドの API キーを入力するか、この PC または LAN 上の生成サービスに接続します。",
+        "media.protocolUnknown": "このアドレスに一致するプリセットを一意に特定できません。サービスが対応する API プロトコルを選択してください。",
+        "media.empty": "モデルがまだありません。「設定 → {section}」で追加してください。",
+        "media.loading": "モデルを読み込み中…",
+        "media.retry": "再試行",
+        "media.configHttp": "メディア設定のリクエストに失敗しました（HTTP {status}）",
+        "section.title": "画像生成モデル",
+        "section.intro": "クラウドの API キーを入力するか、この PC または LAN 上の画像生成サービスに接続します。",
+        "section.unnamedProvider": "名称未設定のプロバイダー",
+        "tag.local": "ローカル",
+        "tag.custom": "カスタム",
+        "status.ready": "使用可能",
+        "status.missingLocal": "API URL またはモデルが未設定",
+        "status.missingCloud": "API URL、キー、モデルが未設定",
+        "status.missingConfig": "設定が不足しています",
+        "action.edit": "編集",
+        "action.delete": "削除",
+        "action.addProvider": "モデルプロバイダーを追加",
+        "delete.title": "{name} を削除しますか？",
+        "delete.description": "{name} を削除すると、この設定からプロバイダーとモデルが削除され、保存済みの API キーも消去されます。",
+        "delete.confirm": "{name} を削除",
+        "form.displayName": "表示名",
+        "form.baseUrl": "API URL",
+        "form.protocol": "API プロトコル",
+        "form.protocolUnset": "未選択",
+        "form.protocolRequired": "API プロトコルが未選択です。1 つ選ぶか「プロトコルを識別」で自動判別してください。",
+        "form.convertToCustom": "カスタム API に切り替え",
+        "form.convertToCustomHint": "切り替えると、プロバイダーのプロトコル、認証、既定のレスポンス形式を編集できます。プリセットのアドレス、フィールドテンプレート、モデルは保持されます。",
+        "form.convertToCustomConfirm": "切り替える",
+        "form.convertToCustomWarning": "注意：カスタム API への切り替えは一方通行です。プリセットに戻すにはカタログから追加し直してください。",
+        "form.convertedHint": "カスタム API に切り替えました。保存すると反映されます",
+        "form.protocolRoutes": "プロトコルの接続先",
+        "form.protocolSettings": "プロトコル設定",
+        "form.protocolOption.edit": "画像から画像のエンドポイント",
+        "form.protocolOption.edit.edits": "別の /images/edits",
+        "form.protocolOption.edit.same": "同じ /images/generations",
+        "form.protocolOption.edit.none": "画像編集なし",
+        "form.protocolOption.editHint": "編集リクエストの送信先です。提供側が /images/generations しか持たない場合は「同じ」、画像編集が一切ない場合は「画像編集なし」を選びます。",
+        "form.auth": "認証方式",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "カスタムヘッダー",
+        "form.auth.none": "認証なし",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "クエリパラメータ",
+        "form.authQueryName": "クエリパラメータ名",
+        "form.authBasicCredential": "認証情報（username:password）",
+        "form.operationOutput": "{operation}のレスポンス形式",
+        "form.outputPreset.inherit": "プロバイダー設定を継承",
+        "form.outputPreset.protocol": "プロトコルの既定値",
+        "form.outputPreset.customJson": "カスタム JSON",
+        "form.outputPreset.jsonExample": "OpenAI Images の例です。API レスポンスの画像フィールドのパス（path）と種類（as）に合わせてください。",
+        "form.outputPreset.required": "{operation}のレスポンス形式を選択してください。",
+        "form.outputPreset.invalidJson": "{operation}のレスポンスに有効な JSON オブジェクトか空でない配列を入力してください。",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "バイナリ画像",
+        "form.outputPreset.image-url": "画像 URL",
+        "form.outputPreset.image-base64": "Base64 画像",
+        "form.outputPreset.task-location": "非同期ジョブ（Location）",
+        "form.outputPreset.task-json": "非同期ジョブ（JSON ID）",
+        "form.outputPreset.customLegacy": "カスタム（旧設定から）",
+        "form.outputPreset.customLegacyHint": "この値は以前手書きされた設定で、そのまま保持されます。上でプリセットを選ぶと上書きされます。",
+        "form.saving": "保存中…",
+        "serverError.provider.invalidAuth": "認証方式と入力欄を確認してください。",
+        "serverError.provider.invalidOperations": "操作設定を確認してください。{message}",
+        "form.authHint": "キーをどのヘッダーで送るか：多くのサービスは Authorization: Bearer、Azure 系は api-key。カスタムでは任意のヘッダー名と接頭辞を指定できます。",
+        "form.authHeader": "ヘッダー名",
+        "form.authPrefix": "接頭辞",
+        "form.route.generate": "テキストから生成",
+        "form.route.edit": "画像から生成",
+        "form.route.models": "モデル一覧",
+        "form.routeUnsupported": "非対応",
+        "form.customProtocol": "カスタム",
+        "form.hostModel": "ホストモデル",
+        "form.hostModelHint": "Responses API では画像ツールを呼び出せるメインモデルが必要です。",
+        "form.apiKey": "API キー",
+        "form.keyLocalOptional": "認証なしのローカルサービスでは空欄可",
+        "form.keyEnter": "API キーを入力",
+        "form.keyEnvSaved": "環境変数の保存済みキーを使用中",
+        "form.keySaved": "空欄のままにすると保存済みの認証情報を使用",
+        "form.modelDirectory": "モデルカタログ",
+        "form.modelDirectoryCustom": "カスタムモデルカタログ",
+        "form.modelDirectoryDefault": "アダプターのデフォルトモデルを使用中",
+        "form.fetchNeedsBaseUrl": "先に API URL を入力してください",
+        "form.fetching": "取得中…",
+        "form.fetchModels": "利用可能なモデルを取得",
+        "form.modelId": "モデル ID",
+        "form.reorderModel": "モデルの順序を変更",
+        "form.reorderModelHelp": "ドラッグ、または上下の矢印キーで順序を変更できます。",
+        "form.deleteModel": "モデルを削除",
+        "form.modelOptions": "モデルオプション",
+        "form.modelOptionsUnsupported": "カスタムワークフローは ComfyUI デプロイ時のみ利用できます",
+        "form.modelWorkflow": "カスタムワークフロー（ComfyUI API 形式）",
+        "form.modelWorkflowPlaceholder": "ComfyUI で「エクスポート（API）」して JSON をここに貼り付け · 空欄ならモデル種別に応じた組み込みワークフローを使います。",
+        "form.modelOptionsDone": "閉じる",
+        "form.modelWorkflowSample": "サンプルを挿入",
+        "form.modelEmpty": "モデル選択には何も表示されません。先にモデルカタログへモデル ID を追加してください。",
+        "form.addModel": "モデルを追加",
+        "form.advanced": "詳細設定",
+        "form.addMode": "追加方法",
+        "form.modeCatalog": "モデルプロバイダー",
+        "form.modeCustom": "カスタム API",
+        "form.modeLocal": "ローカルモデル",
+        "form.modeCatalogHint": "組み込みリストから OpenAI、Volcengine Ark、Alibaba Cloud Bailian などの公式・大手プラットフォームを選び、API キーを入力します。",
+        "form.modeCustomHint": "外部またはローカルの画像生成 API に接続し、エンドポイント、認証、パラメーター、レスポンス形式を設定できます。",
+        "form.modeLocalHint": "この PC または LAN 上の画像生成サービスに接続します。認証なしのローカルサービスなら API キーは空欄で構いません。",
+        "form.provider": "プロバイダー",
+        "form.providerWebsite": "API キーを取得",
+        "form.providerDocs": "セットアップ手順",
+        "form.localDeployer": "ローカルデプロイ",
+        "form.localPresetsMissing": "ホストからローカルデプロイの一覧が届いていません。ページを再読み込みしてください。",
+        "form.providerUnrecognized": "プロバイダーのプリセットを認識できませんでした。API プロトコルを確認するか、ゼロ設定で使いたい場合は「モデルプロバイダー」から選択してください。",
+        "form.save": "保存",
+        "form.cancel": "キャンセル",
+        "picker.title": "モデルを選択",
+        "picker.close": "閉じる",
+        "picker.description": "プロバイダーが利用可能なモデルです。チェックしたモデルがリストになります。",
+        "picker.search": "モデルを検索",
+        "picker.selectAll": "すべて選択",
+        "picker.deselectAll": "選択を解除",
+        "picker.showAll": "すべてのモデルを表示",
+        "picker.filtered": "画像生成向けではない可能性があるモデルを {count} 件除外しました",
+        "picker.noMatches": "一致するモデルがありません",
+        "picker.adopt": "リストを更新",
+        "picker.keepOne": "少なくとも 1 つのモデルをチェックしたままにしてください。",
+        "seat.noMatches": "一致するモデルがありません",
+        "seat.empty": "モデルがまだありません。「設定 → 画像生成モデル」で追加してください。",
+        "seat.auto": "自動",
+        "seat.fallback": "画像生成モデル",
+        "seat.menuModel": "モデル",
+        "seat.chooseModel": "モデルを切り替え",
+        "seat.menuQuality": "画質",
+        "seat.menuSize": "サイズ",
+        "seat.promptSettings": "プロンプト設定",
+        "seat.menuPromptPresets": "プロンプトプリセット",
+        "seat.aiOptimize": "AIプロンプト最適化",
+        "seat.promptOptimizationHelp": "現在のモデルに合わせて AI がプロンプトを最適化します。プリセットでは {slot} に入る内容だけが対象です。プレースホルダーがない場合は一時的に無効になります。",
+        "seat.editPromptPresets": "プリセットを編集",
+        "seat.addPromptPreset": "プリセットを追加",
+        "seat.presetName": "プリセット名",
+        "seat.presetPlaceholderHelp": "モデルが記入する位置に {slot} を入れてください。省略するとプリセットをそのまま使います。",
+        "seat.presetContent": "プリセット内容",
+        "seat.promptOptimizationUsage": "使用量が増えます",
+        "seat.notSelected": "未選択",
+        "seat.on": "オン",
+        "seat.off": "オフ",
+        "seat.sizeAutoValue": "自動",
+        "seat.sizeAutoHint": "サイズはモデルに任せます",
+        "seat.sizeAutoAria": "自動サイズ",
+        "seat.width": "幅",
+        "seat.height": "高さ",
+        "seat.searchAria": "画像生成モデルを検索",
+        "seat.searchPlaceholder": "モデルを検索",
+        "seat.clearSearch": "検索をクリア",
+        "seat.menuAria": "画像生成モデル",
+        "seat.choose": "画像生成モデルを選択",
+        "seat.triggerAria": "画像生成モデル：{model}",
+        "seat.triggerAriaQuality": "画像生成モデル：{model}、画質 {quality}",
+        "seat.settingsAria": "画像生成設定",
+        "seat.settings": "設定",
+        "seat.moreSettings": "その他の設定",
+        "seat.outputLimit": "生成数を制限",
+        "seat.outputLimitHelp": "生成・編集は指定された点数に制限します。失敗が確定した場合は入力を調整し、1 点につき最大 3 回再試行できます。",
+        "seat.proactiveRead": "必要に応じて読み取る",
+        "seat.proactiveReadHelp": "ユーザーがアップロードした素材を、モデルが必要に応じて読み取れるようにします。",
+        "seat.qualityWarning": "使用量を早く消費します",
+        "seat.levelsCount": "{count} 段階",
+        "seat.levelsNone": "非対応",
+        "seat.sizeTitle": "サイズ設定",
+        "seat.back": "戻る",
+        "seat.modelAutoHint": "モデルに任せる",
+        "errors.loadConfig": "画像設定を読み込めませんでした：HTTP {status}",
+        "errors.loadConfigDetail": "画像設定を読み込めませんでした：{message}",
+        "errors.saveConfig": "画像設定を保存できませんでした：HTTP {status}",
+        "errors.saveConfigDetail": "画像設定を保存できませんでした：{message}",
+        "errors.saveFailed": "画像設定を保存できませんでした",
+        "errors.fetchModels": "モデル一覧を取得できませんでした：HTTP {status}",
+        "errors.fetchModelsDetail": "モデル一覧を取得できませんでした：{message}",
+        "errors.noModels": "サービスがモデルを返しませんでした。モデル ID を手動で入力してください。",
+        "errors.localUnreachable": "プラグインのローカルサービスに接続できません。DSH ホストが実行中か確認してください。",
+        "errors.localTimeout": "ローカルサービスの応答がタイムアウトしました。しばらくしてから再試行してください。",
+        "serverError.network.format": "ネットワークリクエストに失敗しました：{host} {cause}（{via}）。{hint}",
+        "serverError.network.viaDirect": "直接接続",
+        "serverError.network.viaIndirect": "システムのネットワーク設定経由",
+        "serverError.network.hint.timeout": "TCP 接続がタイムアウトしました。",
+        "serverError.network.hint.dns": "DNS 解決に失敗しました。ドメイン名の誤り、または DNS の不調が考えられます。",
+        "serverError.network.hint.connection": "接続が拒否またはリセットされました。ポートが閉じているか、サービスが切断した可能性があります。",
+        "serverError.network.hint.tls": "TLS 証明書の検証に失敗しました。証明書が期限切れか自己署名の可能性があります。",
+        "serverError.network.timeout": "{host} へのリクエストがタイムアウトしました。",
+        "serverError.network.routeInvalid": "ネットワーク接続の設定が無効です。ホストまたはシステムのネットワーク設定を確認してください。",
+        "serverError.upstream.http": "画像サービスが HTTP {status} を返しました：{detail}",
+        "serverError.upstream.httpNoDetail": "画像サービスが HTTP {status} を返しました。",
+        "serverError.upstream.invalidJson": "画像サービスが JSON 以外の応答を返しました。",
+        "serverError.upstream.invalidResponse": "{service} の応答に {field} がありません。",
+        "serverError.upstream.tooLarge": "画像サービスの応答がサイズ上限を超えました。",
+        "serverError.provider.notFound": "指定された画像プロバイダーが見つかりません。",
+        "serverError.provider.missingBaseUrl": "先に API URL を入力してください。",
+        "serverError.provider.missingKey": "画像プロバイダー「{provider}」に API キーがありません。",
+        "serverError.provider.missingKeyWithRef": "画像プロバイダー「{provider}」に API キーがありません（認証情報 {ref}）。",
+        "serverError.provider.invalidProbe": "このアドレスの検出計画にないプローブパスです。",
+        "serverError.models.unsupported": "このデプロイ方法ではモデル一覧を取得できません。",
+        "serverError.models.notFound": "このアドレスにはモデル一覧の API がありません（HTTP 404）。モデル ID を手動で入力してください。",
+        "serverError.adapter.unknownProtocol": "未対応の画像プロトコルです：{protocol}（利用可能：{available}）",
+        "serverError.adapter.notFound": "画像アダプターが見つかりません：{adapter}（利用可能：{available}）",
+        "serverError.adapter.noProtocol": "プロバイダー {provider} は API プロトコルが未選択です。設定 → 画像モデルで 1 つ選ぶか、「プロトコルを識別」を押してください。",
+        "serverError.config.credentialsUnavailable": "認証情報サービスが利用できないため、API キーを安全に保存できません。",
+        "serverError.config.credentialSaveFailed": "API キーを保存できませんでした：{message}",
+        "serverError.config.legacyKeyMigrationFailed": "古い API キーの移行に失敗しました：{message}",
+        "serverError.config.writeFailed": "画像設定を保存できませんでした：{message}",
+        "serverError.request.methodNotAllowed": "そのリクエストメソッドは許可されていません。",
+        "serverError.request.bodyTooLarge": "リクエスト本文が大きすぎます。",
+        "serverError.request.invalidJson": "リクエスト本文が有効な JSON ではありません。",
+        "quality.off": "オフ",
+        "quality.low": "低",
+        "quality.medium": "中",
+        "quality.high": "高",
+        "quality.xhigh": "極高",
+        "quality.max": "最大",
+        "quality.auto": "自動",
+        "quality.standard": "標準",
+        "quality.hd": "HD",
+        "quality.default": "デフォルト",
+        "quality.quality": "高品質",
+        "quality.turbo": "ターボ",
+        "form.modelMappingParse": "ワークフローを解析",
+        "form.modelMappingParsing": "解析中…",
+        "form.modelMappingFailed": "解析に失敗しました",
+        "form.modelMappingFormatApi": "API 形式",
+        "form.modelMappingFormatUi": "UI 形式",
+        "form.modelMappingSampler": "サンプラー",
+        "form.modelMappingAmbiguousImage": "画像入力が複数見つかりました。参照画像が1枚なら {{image}}、複数なら {{image_1}}、{{image_2}} のように指定してください。",
+        "form.modelAutoInjectHint": "プロンプトは自動で入力されます。サイズと対応する品質レベルはモデル選択メニューで調整できます。",
+        "param.steps": "ステップ数",
+        "param.cfg": "プロンプト強度",
+        "param.sampler_name": "サンプラー",
+        "param.scheduler": "スケジューラー",
+        "param.denoise": "再描画量",
+        "param.batch_size": "バッチ数",
+        "param.guidance": "ガイダンス強度",
+        "param.cfg.desc": "プロンプトが画像を拘束する強さ。高すぎると硬く、低すぎると意図から外れる",
+        "param.sampler_name.desc": "収束の仕方と質感を決めるサンプリングアルゴリズム",
+        "param.scheduler.desc": "ノイズのスケジュール。サンプラーと組で除去のリズムを決める",
+        "param.denoise.desc": "画像から画像で元画像を残す度合い。1 は完全な再描画",
+        "param.batch_size.desc": "一度に生成する枚数。大きいほど VRAM を使う",
+        "param.guidance.desc": "蒸留モデルのガイダンス係数。通常は 1 付近",
+        "param.steps.desc": "サンプリング回数。増やすと細部が増え、時間もかかります",
+        "param.seed.desc": "乱数シード。同じシードと同じ設定なら同じ画像になります",
+        "seat.sizeAspect": "比率",
+        "seat.sizeTier": "解像度",
+        "seat.sizePreset": "プリセット",
+        "seat.sizeCustom": "カスタム",
+        "seat.sizeStrict": "厳密",
+        "seat.sizeStrictHint": "出力サイズを設定値に揃えます。指定がない場合は無効です",
+        "seat.sizePromptHint": "このモデルはサイズ指定を受け取らないためプロンプトに書き込みます",
+        "seat.sizeHint.ratioOnly": "解像度は比率に応じて決まります",
+        "seat.sizeHint.fixedPixels": "解像度は固定です：core 1.5MP、sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "このモデルはサイズ指定を受け取りません",
+        "seat.sizeHint.modelDecides": "未指定ならモデルが選びます",
+        "form.sizeParamsHint": "サイズの渡し方はアダプタが決めます。ここで上書きでき、空欄なら既定のままです。",
+        "form.sizeMode": "エンコード方式",
+        "form.sizeModeDefault": "既定に従う",
+        "form.sizeModeWhString": "size = 幅x高さ",
+        "form.sizeModeWhFields": "width + height の2項目",
+        "form.sizeModeAspect": "アスペクト比",
+        "form.sizeModeTier": "段階名（1K / 2K）",
+        "form.sizeModePrompt": "プロンプトに追記",
+        "form.sizeField": "パラメータ名",
+        "form.sizeFieldHint": "空欄で既定値。a.b.c のような入れ子パスも可。",
+        "form.sizeSeparator": "区切り文字",
+        "form.sizeSeparatorCustom": "カスタム",
+        "form.sizeSecond": "2つ目の項目",
+        "form.sizeSecondHint": "任意：比率や段階を別の項目にも送れます。空欄なら送りません。",
+        "form.sizeFieldWidth": "パラメータ名：幅",
+        "form.sizeFieldHeight": "パラメータ名：高さ",
+        "form.sizeFieldAspect": "パラメータ名：比率",
+        "form.sizeFieldResolution": "パラメータ名：解像度",
+        "seat.sizeAutoHelp": "有効にすると、モデルがユーザーの要望に応じてサイズを調整します。",
+        "seat.sizeStrictHelp": "有効にすると出力を設定サイズに縮小・拡大します（元画像は保存されます）。",
+        "form.paramSize": "サイズ",
+        "form.paramQuality": "品質",
+        "form.paramPrompt": "プロンプト",
+        "form.paramNegative": "ネガティブプロンプト",
+        "form.paramModel": "モデル",
+        "form.paramN": "枚数",
+        "form.paramImage": "参照画像",
+        "form.paramLock": "この項目をロック",
+        "form.lockOn": "ロック中：一括設定では変更されません",
+        "form.lockOff": "未ロック：一括設定で上書きされます",
+        "form.inputSettings": "入力設定",
+        "form.outputSettings": "出力設定",
+        "form.paramsCommon": "一般",
+        "form.paramName": "パラメータ名",
+        "form.paramType": "型",
+        "form.paramDefault": "既定値",
+        "form.paramDescription": "説明",
+        "form.paramExpose": "公開",
+        "form.paramOptions": "選択肢",
+        "form.paramNameHint": "リクエスト本文に送る項目名。プロンプト行は名前だけ変更できます",
+        "form.paramDescriptionHint": "対話モデルに表示される説明",
+        "form.paramExposeHint": "オンにすると対話モデルが params でこの値を変更できます",
+        "form.paramOptionLabel": "選択肢名",
+        "form.paramOptionValue": "値",
+        "form.paramOptionDefault": "既定",
+        "form.paramAddOption": "選択肢を追加",
+        "form.paramRemoveOption": "この選択肢を削除",
+        "form.paramActions": "操作",
+        "form.paramRowLockHint": "ロックすると一括設定で変更されません",
+        "form.paramAdd": "パラメータを追加",
+        "form.paramRemove": "パラメータを削除",
+        "form.paramConfirmRemove": "削除しますか？",
+        "form.paramDescPrompt": "画像生成プロンプト",
+        "form.paramDescNegative": "避けたい内容",
+        "form.paramDescModel": "リクエストで送るモデル名",
+        "form.paramDescN": "1回に生成する枚数",
+        "form.paramNameHintWorkflow": "ワークフローパラメータの名前は対話モデルが見るキーです",
+        "form.paramNameRequired": "パラメータ名は必須です。空欄だとリクエストにモデル名が入らず、このモデルは送信できません",
+        "form.paramWorkflowTableHint": "ワークフローのパラメータを公開するとチャットモデルが調整できます。",
+        "form.paramsEmptyWorkflow": "まだパラメータを解析していません。先にワークフローを貼り付け、「ワークフローを解析」をクリックしてください。",
+        "form.paramsEmpty": "このモデルにはまだ調整できるパラメータがありません。「パラメータを追加」から追加してください。",
+        "form.a1111ParamRowsHint": "既定値はリクエストと一緒に送信されます。空にすると WebUI の設定に従います",
+        "form.qualitySupported": "品質パラメータ対応",
+        "form.qualityField": "パラメータ名",
+        "form.qualityOptionLabel": "段階名",
+        "form.qualityOptionValue": "値",
+        "form.qualityOptionDefault": "既定",
+        "form.qualityAddOption": "段階を追加",
+        "form.qualityRemoveOption": "この段階を削除",
+        "form.imageAs": "送信形式",
+        "form.imageField": "フィールド名",
+        "form.imageSupported": "参照画像対応",
+        "form.imageMode": "複数画像の扱い",
+        "form.imageModeSingle": "単枚",
+        "form.imageModeArray": "配列",
+        "form.imageModeNumbered": "連番",
+        "form.imageModeHint": "単枚は同じ項目に 1 つ、配列はすべての画像をその項目に入れ、連番は name / name_2 / name_3 … に展開します",
+        "form.detectNeedsModels": "先にモデルを追加してください",
+        "form.bulkConfigureAll": "すべてのモデルを一括設定",
+        "form.bulkConfiguring": "設定中…",
+        "form.configureOne": "一括設定",
+        "form.lockAll": "すべてロック",
+        "form.unlockAll": "すべてロック解除",
+        "form.bulkConfigDone": "モデル {count} 件を設定しました。{unmatched} 件は専用ルールがなく、プロトコルの既定値で送信します（書き込み・ロックなし）",
+        "form.bulkConfigNone": "これらのモデルには専用ルールがありません。プロトコルの既定値で送信し、書き込みもロックもしません",
+        "form.bulkConfigSkipped": "すべての項目がロックされているため一括設定は何も書きませんでした",
+        "errors.detectRule": "ルール検出に失敗しました",
+        "form.protocolMore": "その他のプロトコル…",
+        "form.detectProtocol": "プロトコル識別",
+        "form.detectProtocolBusy": "識別中…",
+        "form.detectProtocolTrying": "{path} を試しています…",
+        "form.detectProtocolLastTried": "（最後に試したのは {path}）",
+        "form.detectProtocolMatched": "{protocol} として識別しました",
+        "form.detectProtocolCompatible": "接続を確認し、{protocol} に設定しました",
+        "form.detectProtocolCustom": "プロトコルを識別できません。「カスタム」に切り替えて URL を埋めました",
+        "form.detectProtocolProbe": "{protocol} として識別しました（{probe} が {shape} を返しました）",
+        "form.detectProtocolVerified": "URL が {protocol} のプリセットに一致しました",
+        "form.detectProtocolVerifiedProbe": "モデル一覧に接続できました（{probe} が {shape} を返しました）",
+        "form.detectProtocolMismatch": "このアドレスは {protocol} ではないようです（選択は変更していません）",
+        "form.detectProtocolMismatchSuggested": "このアドレスは {protocol} ではなく {suggested} のようです（選択は変更していません）",
+        "form.detectProtocolNoKey": "使用できる API キーがありません（未入力または認証情報を解決できません）。{probe} は認証できません",
+        "form.detectProtocolAuthFailed": "認証に失敗しました（{probe} が {status} を返しました）：キーが無効・未入力、または権限がありません",
+        "form.detectProtocolNoEndpoint": "このアドレスにそのエンドポイントはありません（{probe} が {status} を返しました）",
+        "form.detectProtocolUnreachable": "{url} に接続できません。サービスが起動しているか確認してから再試行してください。",
+        "form.detectProtocolTimeout": "{url} への接続がタイムアウトしました。ネットワークまたはプロキシを確認してから再試行してください。",
+        "form.detectProtocolHttpError": "サーバーが {status} を返しました（{probe}）",
+        "form.detectProtocolIssueSuffix": "；{issue}",
+        "form.detectProtocolSwitchedToCustom": "；カスタムに切り替えて URL を埋めました",
+        "form.probeShape.openai-data": "data リスト",
+        "form.probeShape.gemini-models": "models リスト",
+        "form.probeShape.array": "配列",
+        "form.probeShape.object": "JSON オブジェクト",
+        "errors.detectProtocol": "プロトコル識別に失敗しました",
+        "protocolGroup.general": "汎用",
+        "protocolGroup.gateway": "互換ゲートウェイ",
+        "protocolGroup.native": "各社ネイティブ",
+        "protocolGroup.local": "ローカル",
+        "protocolGroup.async": "非同期",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "es": {
+        "canvas.retired": "El proveedor retiró este modelo el {date}. Elige otro.",
+        "canvas.layout": "Diseño de zonas MOSS",
+        "canvas.negative": "Permitir indicaciones negativas",
+        "canvas.tail": "Solo fotograma final (1)",
+        "canvas.title": "Funciones de InfCanvas",
+        "canvas.inherit": "Seguir protocolo",
+        "canvas.auto": "Detección automática",
+        "canvas.manual": "Manual",
+        "canvas.batch": "Detectar para InfCanvas",
+        "canvas.detect": "Detectar modelo",
+        "canvas.noMatch": "Sin coincidencia. Configura manualmente.",
+        "canvas.protected": "Ajustes manuales protegidos. Cambia a detección automática para sustituirlos.",
+        "canvas.result": "Detectados {count}, desconocidos {unmatched}, manuales conservados {skipped}. Guarda para aplicar.",
+        "canvas.help": "Solo InfCanvas. Detección local por ID y alias. Se aplican los límites del protocolo y las entradas. 0 desactiva referencias. Duración vacía usa el protocolo.",
+        "canvas.proposed": "Sugerencia sin aplicar",
+        "canvas.generate": "Generar solo con texto",
+        "canvas.mask": "Retoque con máscara",
+        "canvas.outpaint": "Ampliar imagen",
+        "canvas.maskHelp": "Se necesita edición. En ComfyUI usa primero la imagen y luego una entrada llamada Mask.",
+        "canvas.images": "Máx. imágenes de referencia",
+        "canvas.videos": "Máx. vídeos de referencia",
+        "canvas.audios": "Máx. audios de referencia",
+        "canvas.duration": "Duración máx. (s)",
+        "canvas.frameDuration": "Inicio y fin máx. (s)",
+        "canvas.multiVideoDuration": "Con varios vídeos máx. (s)",
+        "nav": "Modelos de imagen",
+        "media.audio": "Modelos de audio",
+        "media.audioType": "Tipo de audio",
+        "media.audioType.speech": "Voz",
+        "media.audioType.music": "Música",
+        "media.audioType.soundEffects": "Efectos de sonido",
+        "media.modelConfigBulk": "Se completaron los ajustes de entrada de {count} modelos.",
+        "media.modelConfigured": "Se completaron los ajustes de entrada del modelo.",
+        "media.modelConfigNoChanges": "Se conservaron los ajustes de entrada actuales.",
+        "media.modelConfigNoDefaults": "Este modelo no tiene parámetros que se puedan completar automáticamente.",
+        "media.modelConfigNeedsRequest": "Introduce primero una ruta de solicitud y un cuerpo JSON válidos en los ajustes del proveedor.",
+        "media.modelConfigNeedsWorkflow": "Pega primero un flujo de trabajo de ComfyUI en formato API.",
+        "media.requestOverride": "Ajustes de solicitud del modelo",
+        "media.video": "Modelos de vídeo",
+        "media.speechDelivery": "Expresión vocal",
+        "media.speechDeliveryPreset": "Preajuste de expresión",
+        "media.speechDeliveryDefault": "Valor del preajuste ({mode})",
+        "media.speechDeliveryMode.none": "Solo lectura",
+        "media.speechDeliveryMode.tags": "Etiquetas en el texto",
+        "media.speechDeliveryMode.separated": "Instrucción delimitada",
+        "media.speechDeliveryMode.instructions": "Instrucción de expresión separada",
+        "media.speechDeliveryMode.emotion": "Opciones de emoción",
+        "media.speechDeliveryMode.voices": "Solo voces seleccionadas",
+        "media.speechDeliveryVoice": "Admite expresión",
+        "media.speechDeliveryNoVoices": "Primero añade voces en los ajustes de voz.",
+        "media.referenceAudio": "Audio de referencia",
+        "media.referenceAudio.enabled": "Admite audio de referencia",
+        "media.referenceInput.cardinality": "Forma del valor",
+        "media.referenceInput.single": "Individual",
+        "media.referenceInput": "Entrada de imágenes de referencia",
+        "media.referenceInput.none": "No compatible",
+        "media.referenceInput.modes": "Usos de las imágenes de referencia",
+        "media.referenceInput.firstFrame": "Fotograma inicial ({count} imagen)",
+        "media.referenceInput.firstLastFrames": "Fotogramas inicial y final ({count} imágenes)",
+        "media.referenceInput.guidance": "Guía visual (hasta {count} imágenes)",
+        "media.referenceInput.url": "URL HTTP(S)",
+        "media.referenceInput.base64": "Base64 (sin prefijo)",
+        "media.referenceInput.dataUrl": "URL de datos (con tipo MIME)",
+        "media.referenceInput.json": "JSON de imágenes de referencia",
+        "media.referenceInput.jsonHint": "El objeto se combina con el cuerpo de la solicitud cuando hay referencias. Usa {single} para una imagen o {multiple} como valor independiente para una lista.",
+        "media.referenceInput.hint": "Usa {image} para la primera imagen o {images} como valor independiente para una matriz en el cuerpo JSON.",
+        "media.videoReference": "Vídeo de referencia",
+        "media.videoReference.input": "Entrada de vídeo de referencia",
+        "media.videoReference.enabled": "Activar vídeo de referencia",
+        "media.videoReference.sources": "Orígenes de vídeo compatibles",
+        "media.videoReference.local": "Archivo local",
+        "media.videoReference.https": "URL HTTPS",
+        "media.videoReference.asset": "ID de recurso ({scheme})",
+        "media.videoReference.maxCount": "Cantidad máxima de vídeos",
+        "media.videoReference.formats": "Formatos compatibles",
+        "media.videoReference.duration": "Duración por clip (segundos)",
+        "media.videoReference.totalDuration": "Duración total máxima (segundos)",
+        "media.videoReference.imageModes": "Usos compatibles de las imágenes de referencia",
+        "media.videoReference.requiredImages": "Imágenes de referencia necesarias",
+        "media.videoReference.json": "JSON del vídeo de referencia",
+        "media.videoReference.jsonHint": "El objeto se combina con el cuerpo de la solicitud cuando hay vídeos de referencia. Usa {single} para el primer vídeo o {multiple} como valor independiente para una lista.",
+        "media.videoReference.hint": "Usa {single} para la primera URL de vídeo o {multiple} como valor independiente para una lista en el cuerpo JSON.",
+        "media.baseUrlRequired": "Introduce la dirección de la API.",
+        "media.models": "Modelos multimedia",
+        "media.category.image": "Imagen",
+        "media.category.audio": "Audio",
+        "media.category.video": "Vídeo",
+        "media.audioSettings": "Configuración de audio",
+        "media.videoSettings": "Configuración de vídeo",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Velocidad normal",
+        "media.originalVolume": "Volumen original",
+        "media.originalPitch": "Tono original",
+        "media.durationFromPrompt": "Según la instrucción",
+        "media.sampleRateByFormat": "Según el formato de audio",
+        "media.optionAutoAria": "Elegir {label} automáticamente",
+        "media.optionAutoHelp": "El modelo de chat elige este valor según la solicitud del usuario.",
+        "media.preview.unavailable": "No se pudo reproducir este archivo en el chat.",
+        "media.preview.duration": "Duración {time}",
+        "media.notConfigured": "Sin configurar",
+        "media.back": "Atrás",
+        "media.emptyPresets": "No hay preajustes de proveedores.",
+        "media.catalogHint": "Elige un preajuste de proveedor e introduce su clave API y la dirección necesaria.",
+        "media.localHint": "Conecta un servicio de este equipo o de la red local. Deja la clave vacía si no requiere autenticación.",
+        "media.keyOptional": "Déjala en blanco si no requiere autenticación",
+        "media.customJson": "JSON personalizado",
+        "media.customHint": "Conecta una pasarela compatible o configura tu propio endpoint JSON POST.",
+        "media.workflowHint": "Exporta el flujo en formato API de ComfyUI. Pon {prompt} en un campo de texto y usa un nodo que guarde audio o vídeo.",
+        "media.requestPath": "Dirección de solicitud",
+        "media.requestBody": "Cuerpo de solicitud JSON",
+        "media.picker.filtered": "Se filtraron {count} modelos que podrían no coincidir con este tipo de medio",
+        "media.requestParamsInvalid": "Comprueba que los nombres no estén vacíos ni repetidos y que cada valor corresponda a su tipo.",
+        "media.requestTemplateHint": "Usa {prompt} y {model} en cadenas JSON para insertar la indicación y el ID de modelo.",
+        "media.returnFormat": "Formato de respuesta",
+        "media.response.binary": "Archivo binario",
+        "media.response.url": "URL de descarga en JSON",
+        "media.response.base64": "Base64 en JSON",
+        "media.responsePath": "Ruta del campo de respuesta JSON",
+        "media.clearCredentials": "Borrar las credenciales adicionales guardadas",
+        "media.workspaceId": "ID del espacio de trabajo",
+        "media.workspaceRequired": "Introduce un ID de espacio de trabajo válido o la URL de la API completa en los ajustes personalizados.",
+        "serverError.media.elevenLabsKeyRequired": "Introduce una clave de API de ElevenLabs para obtener la lista de modelos.",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs rechazó la clave de API. Comprueba la clave y sus permisos para listar modelos.",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs no encontró el espacio de trabajo. Comprueba que la clave de API pertenezca al espacio asociado a esta URL.",
+        "form.fetchPresetModels": "Obtener modelos predefinidos",
+        "form.choosePresetModels": "Elegir modelos predefinidos",
+        "media.customVoice": "Voz personalizada",
+        "media.voiceId": "ID de voz",
+        "form.unnamedModel": "Modelo sin nombre {index}",
+        "media.credentialEnter": "Introduce {name}",
+        "media.credentialSaved": "Guardado (déjalo vacío para conservarlo)",
+        "media.credentialDocs": "Obtener",
+        "media.sectionIntro": "Añade una clave de API en la nube o conéctate a un servicio de generación local.",
+        "media.protocolUnknown": "No hay un único preajuste para esta dirección. Selecciona el protocolo API compatible con el servicio.",
+        "media.empty": "Aún no hay modelos. Añade uno en Ajustes → {section}.",
+        "media.loading": "Cargando modelos…",
+        "media.retry": "Reintentar",
+        "media.configHttp": "Error en la solicitud de configuración multimedia (HTTP {status})",
+        "section.title": "Modelos de imagen",
+        "section.intro": "Añade una clave de API en la nube o conéctate a un servicio de imágenes en este equipo o en tu red local.",
+        "section.unnamedProvider": "Proveedor sin nombre",
+        "tag.local": "Local",
+        "tag.custom": "Personalizado",
+        "status.ready": "Listo",
+        "status.missingLocal": "Falta la URL de la API o el modelo",
+        "status.missingCloud": "Falta la URL de la API, la clave o el modelo",
+        "status.missingConfig": "Sin configurar",
+        "action.edit": "Editar",
+        "action.delete": "Eliminar",
+        "action.addProvider": "Añadir proveedor",
+        "delete.title": "¿Eliminar {name}?",
+        "delete.description": "Eliminar {name} quita este proveedor y sus modelos de la configuración, y borra la clave de API guardada.",
+        "delete.confirm": "Eliminar {name}",
+        "form.displayName": "Nombre visible",
+        "form.baseUrl": "URL de la API",
+        "form.protocol": "Protocolo de API",
+        "form.protocolUnset": "Sin seleccionar",
+        "form.protocolRequired": "Aún no hay protocolo de API seleccionado: elige uno o usa «Detectar protocolo».",
+        "form.convertToCustom": "Cambiar a API personalizada",
+        "form.convertToCustomHint": "Cambia para editar el protocolo, la autenticación y los formatos de respuesta predeterminados del proveedor. Se conservan la dirección, las plantillas de campos y los modelos del preset.",
+        "form.convertToCustomConfirm": "Cambiar igualmente",
+        "form.convertToCustomWarning": "Atención: cambiar a API personalizada es irreversible; para volver al preset, vuelve a añadirlo desde el catálogo.",
+        "form.convertedHint": "Cambiado a API personalizada: guarda para aplicar",
+        "form.protocolRoutes": "Direcciones del protocolo",
+        "form.protocolSettings": "Ajustes del protocolo",
+        "form.protocolOption.edit": "Endpoint de imagen a imagen",
+        "form.protocolOption.edit.edits": "/images/edits aparte",
+        "form.protocolOption.edit.same": "El mismo /images/generations",
+        "form.protocolOption.edit.none": "Sin edición de imágenes",
+        "form.protocolOption.editHint": "A dónde van las peticiones de edición: elige El mismo si el proveedor solo expone /images/generations o Sin edición de imágenes si no admite edición.",
+        "form.auth": "Autenticación",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "Cabecera personalizada",
+        "form.auth.none": "Sin autenticación",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Parámetro de consulta",
+        "form.authQueryName": "Nombre del parámetro",
+        "form.authBasicCredential": "Credenciales (username:password)",
+        "form.operationOutput": "Formato de respuesta de {operation}",
+        "form.outputPreset.inherit": "Heredar del proveedor",
+        "form.outputPreset.protocol": "Predeterminado del protocolo",
+        "form.outputPreset.customJson": "JSON personalizado",
+        "form.outputPreset.jsonExample": "El ejemplo usa OpenAI Images. Ajusta path y as al campo de imagen y a su tipo en la respuesta de tu API.",
+        "form.outputPreset.required": "Elige un formato de respuesta para {operation}.",
+        "form.outputPreset.invalidJson": "Introduce un objeto JSON válido o una lista no vacía para la respuesta de {operation}.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Imagen binaria",
+        "form.outputPreset.image-url": "URL de imagen",
+        "form.outputPreset.image-base64": "Imagen Base64",
+        "form.outputPreset.task-location": "Tarea asíncrona (Location)",
+        "form.outputPreset.task-json": "Tarea asíncrona (ID JSON)",
+        "form.outputPreset.customLegacy": "Personalizado (de configuración antigua)",
+        "form.outputPreset.customLegacyHint": "Este valor se escribió a mano anteriormente y se conserva tal cual. Elige un ajuste arriba para sobrescribirlo.",
+        "form.saving": "Guardando…",
+        "serverError.provider.invalidAuth": "Revisa el método de autenticación y sus campos.",
+        "serverError.provider.invalidOperations": "Revisa la configuración de la operación. {message}",
+        "form.authHint": "Qué cabecera lleva la clave: la mayoría de los servicios usan Authorization: Bearer, los de estilo Azure usan api-key; Personalizado acepta cualquier nombre de cabecera y prefijo.",
+        "form.authHeader": "Nombre de la cabecera",
+        "form.authPrefix": "Prefijo",
+        "form.route.generate": "Texto a imagen",
+        "form.route.edit": "Imagen a imagen",
+        "form.route.models": "Listar modelos",
+        "form.routeUnsupported": "No compatible",
+        "form.customProtocol": "Personalizado",
+        "form.hostModel": "Modelo anfitrión",
+        "form.hostModelHint": "La API Responses necesita un modelo principal que pueda llamar a la herramienta de imagen.",
+        "form.apiKey": "Clave de API",
+        "form.keyLocalOptional": "Opcional para servicios locales sin autenticación",
+        "form.keyEnter": "Introduce la clave de API",
+        "form.keyEnvSaved": "Usando la clave guardada en el entorno",
+        "form.keySaved": "Déjalo vacío para usar la credencial guardada",
+        "form.modelDirectory": "Catálogo de modelos",
+        "form.modelDirectoryCustom": "Catálogo de modelos personalizado",
+        "form.modelDirectoryDefault": "Usando los modelos predeterminados del adaptador",
+        "form.fetchNeedsBaseUrl": "Introduce primero la URL de la API",
+        "form.fetching": "Obteniendo…",
+        "form.fetchModels": "Obtener modelos disponibles",
+        "form.modelId": "ID del modelo",
+        "form.reorderModel": "Reordenar modelo",
+        "form.reorderModelHelp": "Arrastre para reordenar o use las teclas de flecha hacia arriba y hacia abajo.",
+        "form.deleteModel": "Eliminar modelo",
+        "form.modelOptions": "Opciones del modelo",
+        "form.modelOptionsUnsupported": "Los flujos personalizados solo están disponibles con el despliegue ComfyUI",
+        "form.modelWorkflow": "Flujo de trabajo personalizado (formato API de ComfyUI)",
+        "form.modelWorkflowPlaceholder": "En ComfyUI usa Exportar (API) y pega el JSON aquí · Déjalo vacío para usar el flujo integrado según el tipo de modelo.",
+        "form.modelOptionsDone": "Listo",
+        "form.modelWorkflowSample": "Insertar plantilla de ejemplo",
+        "form.modelEmpty": "El selector de modelos estará vacío. Añade primero al menos un ID de modelo al catálogo.",
+        "form.addModel": "Añadir modelo",
+        "form.advanced": "Ajustes avanzados",
+        "form.addMode": "Forma de añadir",
+        "form.modeCatalog": "Proveedor de modelos",
+        "form.modeCustom": "API personalizada",
+        "form.modeLocal": "Modelo local",
+        "form.modeCatalogHint": "Elige una plataforma oficial o importante de la lista integrada (OpenAI, Volcengine Ark, Alibaba Cloud Bailian y otras) y añade su clave de API.",
+        "form.modeCustomHint": "Conecta una API de imágenes externa o local y configura sus endpoints, autenticación, parámetros y formatos de respuesta.",
+        "form.modeLocalHint": "Conecta un servicio de imágenes en este equipo o en tu red local. Los servicios locales sin autenticación pueden dejar la clave de API vacía.",
+        "form.provider": "Proveedor",
+        "form.providerWebsite": "Obtener la clave de API",
+        "form.providerDocs": "Guía de instalación",
+        "form.localDeployer": "Despliegue local",
+        "form.localPresetsMissing": "El host no envió la lista de despliegues locales. Recarga la página e inténtalo de nuevo.",
+        "form.providerUnrecognized": "No se reconoció ningún preset de proveedor: comprueba el protocolo de API o elige uno en «Proveedor de modelos» para una experiencia sin configuración.",
+        "form.save": "Guardar",
+        "form.cancel": "Cancelar",
+        "picker.title": "Elegir modelos",
+        "picker.close": "Cerrar",
+        "picker.description": "Estos son los modelos que tiene disponibles este proveedor. Los modelos marcados componen la lista.",
+        "picker.search": "Buscar modelos",
+        "picker.selectAll": "Seleccionar todo",
+        "picker.deselectAll": "Anular selección",
+        "picker.showAll": "Mostrar todos los modelos",
+        "picker.filtered": "Se han filtrado {count} modelos que probablemente no generan imágenes",
+        "picker.noMatches": "No hay modelos coincidentes",
+        "picker.adopt": "Actualizar lista",
+        "picker.keepOne": "Mantén al menos un modelo marcado.",
+        "seat.noMatches": "No hay modelos coincidentes",
+        "seat.empty": "Aún no hay modelos. Añade uno en Ajustes → Modelos de imagen.",
+        "seat.auto": "Automático",
+        "seat.fallback": "Modelo de imagen",
+        "seat.menuModel": "Modelo",
+        "seat.chooseModel": "Cambiar modelo",
+        "seat.menuQuality": "Calidad",
+        "seat.menuSize": "Tamaño",
+        "seat.promptSettings": "Ajustes del prompt",
+        "seat.menuPromptPresets": "Preajustes de prompt",
+        "seat.aiOptimize": "Optimizar con IA",
+        "seat.promptOptimizationHelp": "La IA adapta el prompt al modelo actual. En un preajuste solo optimiza el texto de {slot}. Sin este marcador se desactiva temporalmente.",
+        "seat.editPromptPresets": "Editar preajustes",
+        "seat.addPromptPreset": "Añadir preajuste",
+        "seat.presetName": "Nombre del preajuste",
+        "seat.presetPlaceholderHelp": "Usa {slot} donde el modelo deba añadir texto. Sin él se usa el preajuste tal cual.",
+        "seat.presetContent": "Contenido del preajuste",
+        "seat.promptOptimizationUsage": "Usa más cuota",
+        "seat.notSelected": "Sin seleccionar",
+        "seat.on": "Activado",
+        "seat.off": "Desactivado",
+        "seat.sizeAutoValue": "Automático",
+        "seat.sizeAutoHint": "Deja que el modelo elija el tamaño",
+        "seat.sizeAutoAria": "Tamaño automático",
+        "seat.width": "Ancho",
+        "seat.height": "Alto",
+        "seat.searchAria": "Buscar modelos de imagen",
+        "seat.searchPlaceholder": "Buscar modelos",
+        "seat.clearSearch": "Borrar búsqueda",
+        "seat.menuAria": "Modelos de imagen",
+        "seat.choose": "Elegir un modelo de imagen",
+        "seat.triggerAria": "Modelo de imagen: {model}",
+        "seat.triggerAriaQuality": "Modelo de imagen: {model}, calidad {quality}",
+        "seat.settingsAria": "Ajustes de imagen",
+        "seat.settings": "Ajustes",
+        "seat.moreSettings": "Más ajustes",
+        "seat.outputLimit": "Limitar la cantidad de resultados",
+        "seat.outputLimitHelp": "Limita los resultados a la cantidad solicitada. Si se confirma un fallo, el modelo puede ajustar los datos y reintentar hasta 3 veces por resultado.",
+        "seat.proactiveRead": "Lectura proactiva",
+        "seat.proactiveReadHelp": "Permite que el modelo lea tus archivos subidos cuando sea necesario.",
+        "seat.qualityWarning": "Consume la cuota más rápido",
+        "seat.levelsCount": "{count} niveles",
+        "seat.levelsNone": "No compatible",
+        "seat.sizeTitle": "Ajustes de tamaño",
+        "seat.back": "Volver",
+        "seat.modelAutoHint": "Deja que el modelo elija",
+        "errors.loadConfig": "No se pudo cargar la configuración de imagen: HTTP {status}",
+        "errors.loadConfigDetail": "No se pudo cargar la configuración de imagen: {message}",
+        "errors.saveConfig": "No se pudo guardar la configuración de imagen: HTTP {status}",
+        "errors.saveConfigDetail": "No se pudo guardar la configuración de imagen: {message}",
+        "errors.saveFailed": "No se pudo guardar la configuración de imagen",
+        "errors.fetchModels": "No se pudo obtener la lista de modelos: HTTP {status}",
+        "errors.fetchModelsDetail": "No se pudo obtener la lista de modelos: {message}",
+        "errors.noModels": "El servicio no devolvió modelos. Introduce un ID de modelo manualmente.",
+        "errors.localUnreachable": "No se pudo conectar con el servicio local del plugin. Comprueba que el host de DSH esté en ejecución.",
+        "errors.localTimeout": "El servicio local agotó el tiempo de espera. Inténtalo de nuevo.",
+        "serverError.network.format": "No se pudo conectar con {host}: {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "conexión directa",
+        "serverError.network.viaIndirect": "mediante la configuración de red del sistema",
+        "serverError.network.hint.timeout": "Se agotó el tiempo de conexión TCP.",
+        "serverError.network.hint.dns": "No se pudo resolver el DNS. Revisa el dominio o tu DNS.",
+        "serverError.network.hint.connection": "Conexión rechazada o restablecida. El puerto puede estar cerrado o el servicio cortó la conexión.",
+        "serverError.network.hint.tls": "No se pudo verificar el certificado TLS. Puede estar caducado o ser autofirmado.",
+        "serverError.network.timeout": "La solicitud a {host} agotó el tiempo de espera.",
+        "serverError.network.routeInvalid": "La configuración de conexión de red no es válida. Revisa la configuración de red del host o del sistema.",
+        "serverError.upstream.http": "El servicio de imágenes devolvió HTTP {status}: {detail}",
+        "serverError.upstream.httpNoDetail": "El servicio de imágenes devolvió HTTP {status}.",
+        "serverError.upstream.invalidJson": "El servicio de imágenes devolvió una respuesta que no es JSON.",
+        "serverError.upstream.invalidResponse": "La respuesta de {service} no incluye {field}.",
+        "serverError.upstream.tooLarge": "La respuesta del servicio de imágenes superó el límite de tamaño.",
+        "serverError.provider.notFound": "No se encontró el proveedor de imágenes seleccionado.",
+        "serverError.provider.missingBaseUrl": "Introduce primero la URL de la API.",
+        "serverError.provider.missingKey": "El proveedor de imágenes «{provider}» no tiene clave de API.",
+        "serverError.provider.missingKeyWithRef": "El proveedor de imágenes «{provider}» no tiene clave de API (credencial {ref}).",
+        "serverError.provider.invalidProbe": "Esa ruta de sondeo no forma parte del plan de detección de esta dirección.",
+        "serverError.models.unsupported": "Este proveedor no ofrece una lista de modelos.",
+        "serverError.models.notFound": "Esta dirección no tiene un endpoint de lista de modelos (HTTP 404). Escribe el ID del modelo manualmente.",
+        "serverError.adapter.unknownProtocol": "Protocolo de imagen no compatible: {protocol}. Disponibles: {available}.",
+        "serverError.adapter.notFound": "No se encontró el adaptador de imágenes: {adapter}. Disponibles: {available}.",
+        "serverError.adapter.noProtocol": "El proveedor {provider} aún no tiene protocolo de API: elígelo en Ajustes → Modelos de imagen o usa «Detectar protocolo».",
+        "serverError.config.credentialsUnavailable": "El servicio de credenciales no está disponible, así que la clave de API no se puede guardar de forma segura.",
+        "serverError.config.credentialSaveFailed": "No se pudo guardar la clave de API: {message}",
+        "serverError.config.legacyKeyMigrationFailed": "No se pudo migrar la clave de API anterior: {message}",
+        "serverError.config.writeFailed": "No se pudo guardar la configuración de imagen: {message}",
+        "serverError.request.methodNotAllowed": "Ese método de solicitud no está permitido.",
+        "serverError.request.bodyTooLarge": "El cuerpo de la solicitud es demasiado grande.",
+        "serverError.request.invalidJson": "El cuerpo de la solicitud no es JSON válido.",
+        "quality.off": "Desactivado",
+        "quality.low": "Baja",
+        "quality.medium": "Media",
+        "quality.high": "Alta",
+        "quality.xhigh": "Muy alta",
+        "quality.max": "Máxima",
+        "quality.auto": "Automática",
+        "quality.standard": "Estándar",
+        "quality.hd": "HD",
+        "quality.default": "Predeterminada",
+        "quality.quality": "Alta calidad",
+        "quality.turbo": "Turbo",
+        "form.modelMappingParse": "Analizar flujo de trabajo",
+        "form.modelMappingParsing": "Analizando…",
+        "form.modelMappingFailed": "No se pudo analizar",
+        "form.modelMappingFormatApi": "Formato API",
+        "form.modelMappingFormatUi": "Formato UI",
+        "form.modelMappingSampler": "Muestreador",
+        "form.modelMappingAmbiguousImage": "Hay varias entradas de imagen. Usa {{image}} para una referencia o numéralas con {{image_1}}, {{image_2}}, etc.",
+        "form.modelAutoInjectHint": "Los prompts se insertan automáticamente. Ajusta el tamaño y los niveles de calidad admitidos en el selector de modelos.",
+        "param.steps": "Pasos",
+        "param.cfg": "Intensidad del prompt",
+        "param.sampler_name": "Muestreador",
+        "param.scheduler": "Planificador",
+        "param.denoise": "Redibujado",
+        "param.batch_size": "Tamaño de lote",
+        "param.guidance": "Intensidad de guía",
+        "param.cfg.desc": "Cuánto constriñe el prompt la imagen; demasiado alto la vuelve rígida, demasiado bajo se desvía",
+        "param.sampler_name.desc": "Algoritmo de muestreo que decide la convergencia y la textura",
+        "param.scheduler.desc": "Curva de ruido; junto al muestreador marca el ritmo de eliminación de ruido",
+        "param.denoise.desc": "Cuánto de la imagen original se conserva; 1 la redibuja por completo",
+        "param.batch_size.desc": "Imágenes por ejecución; valores mayores usan más VRAM",
+        "param.guidance.desc": "Escala de guía para modelos destilados, normalmente cerca de 1",
+        "param.steps.desc": "Pasos de muestreo; más pasos añaden detalle y tiempo",
+        "param.seed.desc": "Semilla aleatoria; la misma semilla y ajustes producen la misma imagen",
+        "seat.sizeAspect": "Proporción",
+        "seat.sizeTier": "Nivel",
+        "seat.sizePreset": "Preajuste",
+        "seat.sizeCustom": "Personalizado",
+        "seat.sizeStrict": "Estricto",
+        "seat.sizeStrictHint": "El resultado se ajusta al tamaño configurado; sin tamaño no aplica",
+        "seat.sizePromptHint": "Este modelo no acepta tamaño; se escribe en el prompt",
+        "seat.sizeHint.ratioOnly": "La resolución depende de la proporción",
+        "seat.sizeHint.fixedPixels": "La resolución la fija la plataforma: core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "Este modelo no acepta tamaño",
+        "seat.sizeHint.modelDecides": "Si no se envía tamaño, lo elige el modelo",
+        "form.sizeParamsHint": "El adaptador decide cómo recibe el tamaño este modelo; puedes cambiarlo aquí y dejarlo vacío para usar el valor por defecto.",
+        "form.sizeMode": "Codificación",
+        "form.sizeModeDefault": "Seguir el valor por defecto",
+        "form.sizeModeWhString": "size = AnxAl",
+        "form.sizeModeWhFields": "campos width + height",
+        "form.sizeModeAspect": "Relación de aspecto",
+        "form.sizeModeTier": "Nombre de nivel",
+        "form.sizeModePrompt": "Añadir al prompt",
+        "form.sizeField": "Nombre del parámetro",
+        "form.sizeFieldHint": "Vacío para el valor por defecto; admite rutas como a.b.c.",
+        "form.sizeSeparator": "Separador",
+        "form.sizeSeparatorCustom": "Personalizado",
+        "form.sizeSecond": "Segundo campo",
+        "form.sizeSecondHint": "Opcional: envía la proporción o el nivel en otro campo; vacío para no enviarlo.",
+        "form.sizeFieldWidth": "Nombre del parámetro: ancho",
+        "form.sizeFieldHeight": "Nombre del parámetro: alto",
+        "form.sizeFieldAspect": "Nombre del parámetro: proporción",
+        "form.sizeFieldResolution": "Nombre del parámetro: resolución",
+        "seat.sizeAutoHelp": "Activado, el modelo ajusta el tamaño según lo que pida el usuario.",
+        "seat.sizeStrictHelp": "Fuerza el tamaño configurado (la imagen original se conserva).",
+        "form.paramSize": "Tamaño",
+        "form.paramQuality": "Calidad",
+        "form.paramPrompt": "Prompt",
+        "form.paramNegative": "Prompt negativo",
+        "form.paramModel": "Modelo",
+        "form.paramN": "Cantidad",
+        "form.paramImage": "Imagen de referencia",
+        "form.paramLock": "Bloquear esta clave",
+        "form.lockOn": "Bloqueada: la configuración la omite",
+        "form.lockOff": "Desbloqueada: la configuración la sobrescribe",
+        "form.inputSettings": "Ajustes de entrada",
+        "form.outputSettings": "Ajustes de salida",
+        "form.paramsCommon": "General",
+        "form.paramName": "Nombre del parámetro",
+        "form.paramType": "Tipo",
+        "form.paramDefault": "Valor predeterminado",
+        "form.paramDescription": "Descripción",
+        "form.paramExpose": "Exponer",
+        "form.paramOptions": "Opciones",
+        "form.paramNameHint": "Nombre del campo que se envía en el cuerpo; la fila del prompt solo se puede renombrar",
+        "form.paramDescriptionHint": "Se muestra al modelo de chat",
+        "form.paramExposeHint": "Solo las filas expuestas se pueden ajustar con params",
+        "form.paramOptionLabel": "Nombre de la opción",
+        "form.paramOptionValue": "Valor",
+        "form.paramOptionDefault": "Predeterminado",
+        "form.paramAddOption": "Añadir opción",
+        "form.paramRemoveOption": "Eliminar esta opción",
+        "form.paramActions": "Acciones",
+        "form.paramRowLockHint": "Bloqueada: la configuración no la modifica",
+        "form.paramAdd": "Añadir parámetro",
+        "form.paramRemove": "Eliminar parámetro",
+        "form.paramConfirmRemove": "¿Eliminar?",
+        "form.paramDescPrompt": "Prompt de imagen",
+        "form.paramDescNegative": "Lo que se debe evitar",
+        "form.paramDescModel": "Nombre del modelo enviado en la petición",
+        "form.paramDescN": "Imágenes por petición",
+        "form.paramNameHintWorkflow": "El nombre de un parámetro de flujo es solo la clave que ve el modelo",
+        "form.paramNameRequired": "El nombre del parámetro no puede estar vacío; sin él la petición no lleva nombre de modelo y este modelo no se puede enviar",
+        "form.paramWorkflowTableHint": "Expón un parámetro del flujo para que el modelo de chat pueda ajustarlo.",
+        "form.paramsEmptyWorkflow": "Aún no hay parámetros analizados. Pega un flujo de trabajo y luego pulsa «Analizar flujo de trabajo».",
+        "form.paramsEmpty": "Este modelo aún no tiene parámetros ajustables. Pulsa «Añadir parámetro» para crear uno.",
+        "form.a1111ParamRowsHint": "Los valores por defecto se envían con la petición; vacía uno para usar la configuración del WebUI",
+        "form.qualitySupported": "Admite calidad",
+        "form.qualityField": "Nombre del parámetro",
+        "form.qualityOptionLabel": "Nombre del nivel",
+        "form.qualityOptionValue": "Valor",
+        "form.qualityOptionDefault": "Predeterminado",
+        "form.qualityAddOption": "Añadir nivel",
+        "form.qualityRemoveOption": "Eliminar este nivel",
+        "form.imageAs": "Codificación",
+        "form.imageField": "Nombre del campo",
+        "form.imageSupported": "Admite imagen de referencia",
+        "form.imageMode": "Varias imágenes",
+        "form.imageModeSingle": "Una sola",
+        "form.imageModeArray": "Matriz",
+        "form.imageModeNumbered": "Numeradas",
+        "form.imageModeHint": "Una sola usa un campo; matriz mete todas las imágenes en ese campo; numeradas expande a name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Añade primero un modelo",
+        "form.bulkConfigureAll": "Configurar todos los modelos",
+        "form.bulkConfiguring": "Configurando…",
+        "form.configureOne": "Configurar",
+        "form.lockAll": "Bloquear todo",
+        "form.unlockAll": "Desbloquear todo",
+        "form.bulkConfigDone": "Se configuraron {count} modelos; {unmatched} no tienen regla propia y usan los valores del protocolo (sin escribir ni bloquear)",
+        "form.bulkConfigNone": "Estos modelos no tienen regla propia: se envían con los valores del protocolo, sin escribir ni bloquear",
+        "form.bulkConfigSkipped": "Todas las claves están bloqueadas — la configuración no escribió nada",
+        "errors.detectRule": "Falló la detección de reglas",
+        "form.protocolMore": "Más protocolos…",
+        "form.detectProtocol": "Detectar protocolo",
+        "form.detectProtocolBusy": "Detectando…",
+        "form.detectProtocolTrying": "Probando {path}…",
+        "form.detectProtocolLastTried": "; último intento: {path}",
+        "form.detectProtocolMatched": "Detectado: {protocol}",
+        "form.detectProtocolCompatible": "El endpoint responde: {protocol}",
+        "form.detectProtocolCustom": "No se reconoce el protocolo: cambiado a Personalizado con las URL rellenadas",
+        "form.detectProtocolProbe": "Detectado: {protocol} ({probe} devolvió {shape})",
+        "form.detectProtocolVerified": "La URL coincide con el ajuste {protocol}",
+        "form.detectProtocolVerifiedProbe": "Lista de modelos accesible ({probe} devolvió {shape})",
+        "form.detectProtocolMismatch": "La dirección no parece {protocol}: la selección no se ha cambiado",
+        "form.detectProtocolMismatchSuggested": "La dirección no parece {protocol}, sino {suggested}. La selección no se ha cambiado.",
+        "form.detectProtocolNoKey": "No hay ninguna clave de API utilizable (sin rellenar o no se pudo resolver): {probe} no puede autenticarse",
+        "form.detectProtocolAuthFailed": "Falló la autenticación ({probe} devolvió {status}): la clave no es válida, falta o no tiene permiso",
+        "form.detectProtocolNoEndpoint": "Esta dirección no tiene ese endpoint ({probe} devolvió {status})",
+        "form.detectProtocolUnreachable": "No se puede conectar con {url}. Comprueba que el servicio esté iniciado y vuelve a intentarlo.",
+        "form.detectProtocolTimeout": "Se agotó el tiempo de espera al conectar con {url}. Comprueba la red o el proxy y vuelve a intentarlo.",
+        "form.detectProtocolHttpError": "El servidor devolvió {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; cambiado a Personalizado con las URL rellenadas",
+        "form.probeShape.openai-data": "una lista data",
+        "form.probeShape.gemini-models": "una lista models",
+        "form.probeShape.array": "una matriz",
+        "form.probeShape.object": "un objeto JSON",
+        "errors.detectProtocol": "Falló la detección del protocolo",
+        "protocolGroup.general": "Generales",
+        "protocolGroup.gateway": "Pasarelas",
+        "protocolGroup.native": "APIs nativas",
+        "protocolGroup.local": "Local",
+        "protocolGroup.async": "Asíncrono",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "fr": {
+        "canvas.retired": "Modèle retiré le {date}. Sélectionnez-en un autre.",
+        "canvas.layout": "Disposition MOSS",
+        "canvas.negative": "Autoriser les prompts négatifs",
+        "canvas.tail": "Image finale seule (1)",
+        "canvas.title": "Fonctions InfCanvas",
+        "canvas.inherit": "Suivre le protocole",
+        "canvas.auto": "Détection automatique",
+        "canvas.manual": "Manuel",
+        "canvas.batch": "Détecter pour InfCanvas",
+        "canvas.detect": "Détecter le modèle",
+        "canvas.noMatch": "Aucun profil. Réglage manuel possible.",
+        "canvas.protected": "Réglages manuels protégés. Passez en détection automatique pour les remplacer.",
+        "canvas.result": "Détectés {count}, inconnus {unmatched}, manuels conservés {skipped}. Enregistrez pour appliquer.",
+        "canvas.help": "InfCanvas uniquement. Détection locale par ID et alias. Les entrées et le protocole limitent les fonctions. 0 désactive les références. Durée vide pour la valeur du protocole.",
+        "canvas.proposed": "Suggestion non appliquée",
+        "canvas.generate": "Générer à partir de texte seul",
+        "canvas.mask": "Retouche locale",
+        "canvas.outpaint": "Étendre l’image",
+        "canvas.maskHelp": "Une API d’édition est requise. Dans ComfyUI, placez l’original puis une entrée nommée Mask.",
+        "canvas.images": "Images de référence max.",
+        "canvas.videos": "Vidéos de référence max.",
+        "canvas.audios": "Extraits audio max.",
+        "canvas.duration": "Durée max. (s)",
+        "canvas.frameDuration": "Début et fin max. (s)",
+        "canvas.multiVideoDuration": "Plusieurs vidéos max. (s)",
+        "nav": "Modèles d'image",
+        "media.audio": "Modèles audio",
+        "media.audioType": "Type audio",
+        "media.audioType.speech": "Voix",
+        "media.audioType.music": "Musique",
+        "media.audioType.soundEffects": "Effets sonores",
+        "media.modelConfigBulk": "Les paramètres d’entrée de {count} modèles ont été renseignés.",
+        "media.modelConfigured": "Les paramètres d’entrée du modèle ont été renseignés.",
+        "media.modelConfigNoChanges": "Les paramètres d’entrée actuels ont été conservés.",
+        "media.modelConfigNoDefaults": "Ce modèle n’a aucun paramètre à renseigner automatiquement.",
+        "media.modelConfigNeedsRequest": "Saisissez d’abord un chemin de requête et un corps JSON valides dans les paramètres du fournisseur.",
+        "media.modelConfigNeedsWorkflow": "Collez d’abord un workflow ComfyUI au format API.",
+        "media.requestOverride": "Paramètres de requête du modèle",
+        "media.video": "Modèles vidéo",
+        "media.speechDelivery": "Expressivité vocale",
+        "media.speechDeliveryPreset": "Préréglage d’expression",
+        "media.speechDeliveryDefault": "Valeur du préréglage ({mode})",
+        "media.speechDeliveryMode.none": "Lecture seule",
+        "media.speechDeliveryMode.tags": "Balises intégrées",
+        "media.speechDeliveryMode.separated": "Instruction séparée",
+        "media.speechDeliveryMode.instructions": "Instruction d’expression séparée",
+        "media.speechDeliveryMode.emotion": "Choix d’émotion",
+        "media.speechDeliveryMode.voices": "Voix sélectionnées uniquement",
+        "media.speechDeliveryVoice": "Expressivité prise en charge",
+        "media.speechDeliveryNoVoices": "Ajoutez d’abord des voix dans les réglages vocaux.",
+        "media.referenceAudio": "Audio de référence",
+        "media.referenceAudio.enabled": "Gère l’audio de référence",
+        "media.referenceInput.cardinality": "Forme de la valeur",
+        "media.referenceInput.single": "Valeur unique",
+        "media.referenceInput": "Entrée des images de référence",
+        "media.referenceInput.none": "Non pris en charge",
+        "media.referenceInput.modes": "Rôles des images de référence",
+        "media.referenceInput.firstFrame": "Première image ({count} fichier)",
+        "media.referenceInput.firstLastFrames": "Première et dernière images ({count} fichiers)",
+        "media.referenceInput.guidance": "Références visuelles (jusqu’à {count} images)",
+        "media.referenceInput.url": "URL HTTP(S)",
+        "media.referenceInput.base64": "Base64 (sans préfixe)",
+        "media.referenceInput.dataUrl": "URL de données (avec type MIME)",
+        "media.referenceInput.json": "JSON des images de référence",
+        "media.referenceInput.jsonHint": "Cet objet est fusionné avec le corps de la requête si des références sont présentes. Utilisez {single} pour une image ou {multiple} seul pour un tableau.",
+        "media.referenceInput.hint": "Utilisez {image} pour la première image ou {images} comme valeur autonome pour un tableau dans le corps JSON.",
+        "media.videoReference": "Vidéo de référence",
+        "media.videoReference.input": "Entrée de la vidéo de référence",
+        "media.videoReference.enabled": "Activer la vidéo de référence",
+        "media.videoReference.sources": "Sources vidéo prises en charge",
+        "media.videoReference.local": "Fichier local",
+        "media.videoReference.https": "URL HTTPS",
+        "media.videoReference.asset": "ID de ressource ({scheme})",
+        "media.videoReference.maxCount": "Nombre maximal de vidéos",
+        "media.videoReference.formats": "Formats pris en charge",
+        "media.videoReference.duration": "Durée par clip (secondes)",
+        "media.videoReference.totalDuration": "Durée totale maximale (secondes)",
+        "media.videoReference.imageModes": "Rôles compatibles des images de référence",
+        "media.videoReference.requiredImages": "Images de référence requises",
+        "media.videoReference.json": "JSON de la vidéo de référence",
+        "media.videoReference.jsonHint": "Cet objet est fusionné avec le corps de la requête si des vidéos de référence sont présentes. Utilisez {single} pour la première vidéo ou {multiple} seul pour un tableau.",
+        "media.videoReference.hint": "Utilisez {single} pour la première URL vidéo ou {multiple} seul pour un tableau dans le corps JSON.",
+        "media.baseUrlRequired": "Saisissez l’adresse de l’API.",
+        "media.models": "Modèles multimédias",
+        "media.category.image": "Image",
+        "media.category.audio": "Audio",
+        "media.category.video": "Vidéo",
+        "media.audioSettings": "Réglages audio",
+        "media.videoSettings": "Réglages vidéo",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Débit normal",
+        "media.originalVolume": "Volume d’origine",
+        "media.originalPitch": "Hauteur d’origine",
+        "media.durationFromPrompt": "Selon le prompt",
+        "media.sampleRateByFormat": "Selon le format audio",
+        "media.optionAutoAria": "Choisir automatiquement {label}",
+        "media.optionAutoHelp": "Le modèle de conversation choisit cette valeur selon la demande de l’utilisateur.",
+        "media.preview.unavailable": "Ce fichier n’a pas pu être lu dans la conversation.",
+        "media.preview.duration": "Durée {time}",
+        "media.notConfigured": "Non configuré",
+        "media.back": "Retour",
+        "media.emptyPresets": "Aucun préréglage de fournisseur.",
+        "media.catalogHint": "Choisissez un préréglage, puis saisissez la clé API et l’adresse requise.",
+        "media.localHint": "Connectez un service sur cet ordinateur ou sur le réseau local. Laissez la clé vide si le service ne requiert pas d’authentification.",
+        "media.keyOptional": "Laissez vide si l’authentification est facultative",
+        "media.customJson": "JSON personnalisé",
+        "media.customHint": "Connectez une passerelle compatible ou configurez votre propre endpoint JSON POST.",
+        "media.workflowHint": "Exportez le workflow au format API ComfyUI. Placez {prompt} dans une entrée texte et utilisez un nœud qui enregistre l’audio ou la vidéo.",
+        "media.requestPath": "Adresse de requête",
+        "media.requestBody": "Corps de la requête JSON",
+        "media.picker.filtered": "{count} modèles potentiellement incompatibles avec ce type de média ont été filtrés",
+        "media.requestParamsInvalid": "Vérifiez que les noms sont renseignés et uniques et que chaque valeur correspond à son type.",
+        "media.requestTemplateHint": "Utilisez {prompt} et {model} dans les chaînes JSON pour insérer le texte et l’ID du modèle.",
+        "media.returnFormat": "Format de réponse",
+        "media.response.binary": "Fichier binaire",
+        "media.response.url": "URL de téléchargement dans le JSON",
+        "media.response.base64": "Base64 dans le JSON",
+        "media.responsePath": "Chemin du champ de réponse JSON",
+        "media.clearCredentials": "Effacer les identifiants supplémentaires enregistrés",
+        "media.workspaceId": "ID de l’espace de travail",
+        "media.workspaceRequired": "Saisissez un ID d’espace de travail valide ou l’URL complète de l’API dans les paramètres personnalisés.",
+        "serverError.media.elevenLabsKeyRequired": "Saisissez une clé d’API ElevenLabs pour récupérer la liste des modèles.",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs a refusé la clé d’API. Vérifiez la clé et ses droits d’accès à la liste des modèles.",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs n’a pas trouvé l’espace de travail. Vérifiez que la clé d’API appartient à l’espace associé à cette URL.",
+        "form.fetchPresetModels": "Obtenir les modèles prédéfinis",
+        "form.choosePresetModels": "Choisir les modèles prédéfinis",
+        "media.customVoice": "Voix personnalisée",
+        "media.voiceId": "ID de voix",
+        "form.unnamedModel": "Modèle sans nom {index}",
+        "media.credentialEnter": "Saisir {name}",
+        "media.credentialSaved": "Enregistré (laisser vide pour conserver)",
+        "media.credentialDocs": "Obtenir",
+        "media.sectionIntro": "Ajoutez une clé d’API cloud ou connectez-vous à un service de génération sur votre réseau local.",
+        "media.protocolUnknown": "Cette adresse ne correspond pas à un préréglage unique. Sélectionnez le protocole API pris en charge.",
+        "media.empty": "Aucun modèle. Ajoutez-en un dans Paramètres → {section}.",
+        "media.loading": "Chargement des modèles…",
+        "media.retry": "Réessayer",
+        "media.configHttp": "Échec de la demande de configuration multimédia (HTTP {status})",
+        "section.title": "Modèles d'image",
+        "section.intro": "Ajoutez une clé d'API cloud ou connectez un service d'images sur cet ordinateur ou votre réseau local.",
+        "section.unnamedProvider": "Fournisseur sans nom",
+        "tag.local": "Local",
+        "tag.custom": "Personnalisé",
+        "status.ready": "Prêt",
+        "status.missingLocal": "URL d'API ou modèle manquant",
+        "status.missingCloud": "URL d'API, clé ou modèle manquant",
+        "status.missingConfig": "Non configuré",
+        "action.edit": "Modifier",
+        "action.delete": "Supprimer",
+        "action.addProvider": "Ajouter un fournisseur",
+        "delete.title": "Supprimer {name} ?",
+        "delete.description": "Supprimer {name} retire ce fournisseur et ses modèles de la configuration, et efface la clé d’API enregistrée.",
+        "delete.confirm": "Supprimer {name}",
+        "form.displayName": "Nom affiché",
+        "form.baseUrl": "URL de l'API",
+        "form.protocol": "Protocole d'API",
+        "form.protocolUnset": "Non sélectionné",
+        "form.protocolRequired": "Aucun protocole d’API sélectionné : choisissez-en un ou utilisez « Détecter le protocole ».",
+        "form.convertToCustom": "Passer en API personnalisée",
+        "form.convertToCustomHint": "Passez en API personnalisée pour modifier le protocole, l’authentification et les formats de réponse par défaut du fournisseur. L’adresse, les modèles de champs et les modèles du préréglage sont conservés.",
+        "form.convertToCustomConfirm": "Continuer",
+        "form.convertToCustomWarning": "Attention : le passage en API personnalisée est irréversible ; pour revenir au préréglage, rajoutez-le depuis le catalogue.",
+        "form.convertedHint": "Passé en API personnalisée — enregistrez pour appliquer",
+        "form.protocolRoutes": "Adresses du protocole",
+        "form.protocolSettings": "Paramètres du protocole",
+        "form.protocolOption.edit": "Point d’accès image-vers-image",
+        "form.protocolOption.edit.edits": "/images/edits distinct",
+        "form.protocolOption.edit.same": "Même /images/generations",
+        "form.protocolOption.edit.none": "Pas d'édition d'image",
+        "form.protocolOption.editHint": "Où partent les requêtes d'édition : choisissez Même si le fournisseur n'expose que /images/generations, ou Pas d'édition d'image s'il n'en propose aucune.",
+        "form.auth": "Authentification",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "En-tête personnalisé",
+        "form.auth.none": "Sans authentification",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Paramètre de requête",
+        "form.authQueryName": "Nom du paramètre",
+        "form.authBasicCredential": "Identifiants (username:password)",
+        "form.operationOutput": "Format de réponse pour {operation}",
+        "form.outputPreset.inherit": "Hériter du fournisseur",
+        "form.outputPreset.protocol": "Par défaut du protocole",
+        "form.outputPreset.customJson": "JSON personnalisé",
+        "form.outputPreset.jsonExample": "L’exemple utilise OpenAI Images. Adaptez path et as au champ d’image et à son type dans la réponse de votre API.",
+        "form.outputPreset.required": "Choisissez un format de réponse pour {operation}.",
+        "form.outputPreset.invalidJson": "Saisissez un objet JSON valide ou un tableau non vide pour la réponse de {operation}.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Image binaire",
+        "form.outputPreset.image-url": "URL de l’image",
+        "form.outputPreset.image-base64": "Image Base64",
+        "form.outputPreset.task-location": "Tâche asynchrone (Location)",
+        "form.outputPreset.task-json": "Tâche asynchrone (ID JSON)",
+        "form.outputPreset.customLegacy": "Personnalisé (configuration héritée)",
+        "form.outputPreset.customLegacyHint": "Cette valeur a été saisie à la main auparavant et reste inchangée. Choisissez un préréglage ci-dessus pour la remplacer.",
+        "form.saving": "Enregistrement…",
+        "serverError.provider.invalidAuth": "Vérifiez le mode d’authentification et ses champs.",
+        "serverError.provider.invalidOperations": "Vérifiez la configuration des opérations. {message}",
+        "form.authHint": "Quel en-tête porte la clé : la plupart des services utilisent Authorization: Bearer, ceux de type Azure utilisent api-key ; Personnalisé accepte n'importe quel nom d'en-tête et préfixe.",
+        "form.authHeader": "Nom de l'en-tête",
+        "form.authPrefix": "Préfixe",
+        "form.route.generate": "Texte vers image",
+        "form.route.edit": "Image vers image",
+        "form.route.models": "Lister les modèles",
+        "form.routeUnsupported": "Non pris en charge",
+        "form.customProtocol": "Personnalisé",
+        "form.hostModel": "Modèle hôte",
+        "form.hostModelHint": "L'API Responses nécessite un modèle principal capable d'appeler l'outil d'image.",
+        "form.apiKey": "Clé d'API",
+        "form.keyLocalOptional": "Facultatif pour un service local sans authentification",
+        "form.keyEnter": "Saisissez la clé d'API",
+        "form.keyEnvSaved": "Utilisation de la clé enregistrée dans l'environnement",
+        "form.keySaved": "Laissez vide pour utiliser les identifiants enregistrés",
+        "form.modelDirectory": "Catalogue de modèles",
+        "form.modelDirectoryCustom": "Catalogue de modèles personnalisé",
+        "form.modelDirectoryDefault": "Utilisation des modèles par défaut de l'adaptateur",
+        "form.fetchNeedsBaseUrl": "Saisissez d'abord l'URL de l'API",
+        "form.fetching": "Récupération…",
+        "form.fetchModels": "Récupérer les modèles disponibles",
+        "form.modelId": "ID du modèle",
+        "form.reorderModel": "Réorganiser le modèle",
+        "form.reorderModelHelp": "Faites glisser pour réorganiser ou utilisez les touches fléchées haut et bas.",
+        "form.deleteModel": "Supprimer le modèle",
+        "form.modelOptions": "Options du modèle",
+        "form.modelOptionsUnsupported": "Les workflows personnalisés ne sont disponibles qu’avec le déploiement ComfyUI",
+        "form.modelWorkflow": "Workflow personnalisé (format API ComfyUI)",
+        "form.modelWorkflowPlaceholder": "Dans ComfyUI, utilisez Exporter (API) puis collez le JSON ici · Laissez vide pour utiliser le workflow intégré choisi selon le type de modèle.",
+        "form.modelOptionsDone": "Terminé",
+        "form.modelWorkflowSample": "Insérer un modèle d’exemple",
+        "form.modelEmpty": "Le sélecteur de modèles sera vide. Ajoutez d'abord au moins un ID de modèle au catalogue.",
+        "form.addModel": "Ajouter un modèle",
+        "form.advanced": "Paramètres avancés",
+        "form.addMode": "Mode d'ajout",
+        "form.modeCatalog": "Fournisseur de modèles",
+        "form.modeCustom": "API personnalisée",
+        "form.modeLocal": "Modèle local",
+        "form.modeCatalogHint": "Choisissez une plateforme officielle ou majeure dans la liste intégrée (OpenAI, Volcengine Ark, Alibaba Cloud Bailian, etc.), puis ajoutez sa clé d'API.",
+        "form.modeCustomHint": "Connectez une API d’images tierce ou locale et configurez ses points de terminaison, son authentification, ses paramètres et ses formats de réponse.",
+        "form.modeLocalHint": "Connectez un service d'images sur cet ordinateur ou votre réseau local. Un service local sans authentification peut laisser la clé d'API vide.",
+        "form.provider": "Fournisseur",
+        "form.providerWebsite": "Obtenir la clé d’API",
+        "form.providerDocs": "Guide d’installation",
+        "form.localDeployer": "Déploiement local",
+        "form.localPresetsMissing": "L'hôte n'a pas fourni la liste des déploiements locaux. Rechargez la page et réessayez.",
+        "form.providerUnrecognized": "Aucun préréglage de fournisseur reconnu : vérifiez le protocole d’API ou choisissez-en un dans « Fournisseur de modèles » pour une configuration sans effort.",
+        "form.save": "Enregistrer",
+        "form.cancel": "Annuler",
+        "picker.title": "Choisir les modèles",
+        "picker.close": "Fermer",
+        "picker.description": "Voici les modèles disponibles chez ce fournisseur. Les modèles cochés constituent la liste.",
+        "picker.search": "Rechercher des modèles",
+        "picker.selectAll": "Tout sélectionner",
+        "picker.deselectAll": "Tout désélectionner",
+        "picker.showAll": "Afficher tous les modèles",
+        "picker.filtered": "Modèles probablement non génératifs écartés : {count}",
+        "picker.noMatches": "Aucun modèle correspondant",
+        "picker.adopt": "Mettre à jour la liste",
+        "picker.keepOne": "Gardez au moins un modèle coché.",
+        "seat.noMatches": "Aucun modèle correspondant",
+        "seat.empty": "Aucun modèle pour l'instant. Ajoutez-en un dans Paramètres → Modèles d'image.",
+        "seat.auto": "Automatique",
+        "seat.fallback": "Modèle d'image",
+        "seat.menuModel": "Modèle",
+        "seat.chooseModel": "Changer de modèle",
+        "seat.menuQuality": "Qualité",
+        "seat.menuSize": "Taille",
+        "seat.promptSettings": "Paramètres du prompt",
+        "seat.menuPromptPresets": "Préréglages de prompt",
+        "seat.aiOptimize": "Optimiser avec l’IA",
+        "seat.promptOptimizationHelp": "L’IA adapte le prompt au modèle actuel. Avec un préréglage elle optimise uniquement le texte de {slot}. Sans ce marqueur l’optimisation est suspendue.",
+        "seat.editPromptPresets": "Modifier les préréglages",
+        "seat.addPromptPreset": "Ajouter un préréglage",
+        "seat.presetName": "Nom du préréglage",
+        "seat.presetPlaceholderHelp": "Placez {slot} là où le modèle doit ajouter du texte. Sans ce marqueur le préréglage est utilisé tel quel.",
+        "seat.presetContent": "Contenu du préréglage",
+        "seat.promptOptimizationUsage": "Consomme plus de quota",
+        "seat.notSelected": "Non sélectionné",
+        "seat.on": "Activé",
+        "seat.off": "Désactivé",
+        "seat.sizeAutoValue": "Auto",
+        "seat.sizeAutoHint": "Laissez le modèle choisir la taille",
+        "seat.sizeAutoAria": "Taille automatique",
+        "seat.width": "Largeur",
+        "seat.height": "Hauteur",
+        "seat.searchAria": "Rechercher des modèles d'image",
+        "seat.searchPlaceholder": "Rechercher des modèles",
+        "seat.clearSearch": "Effacer la recherche",
+        "seat.menuAria": "Modèles d'image",
+        "seat.choose": "Choisir un modèle d'image",
+        "seat.triggerAria": "Modèle d'image : {model}",
+        "seat.triggerAriaQuality": "Modèle d'image : {model}, qualité {quality}",
+        "seat.settingsAria": "Paramètres d'image",
+        "seat.settings": "Réglages",
+        "seat.moreSettings": "Autres réglages",
+        "seat.outputLimit": "Limiter le nombre de résultats",
+        "seat.outputLimitHelp": "Limite les résultats au nombre demandé. En cas d’échec confirmé, le modèle peut ajuster les paramètres et réessayer jusqu’à 3 fois par résultat.",
+        "seat.proactiveRead": "Lecture proactive",
+        "seat.proactiveReadHelp": "Autorise le modèle à examiner vos fichiers importés selon les besoins.",
+        "seat.qualityWarning": "Consomme le quota plus vite",
+        "seat.levelsCount": "{count} niveaux",
+        "seat.levelsNone": "Non pris en charge",
+        "seat.sizeTitle": "Réglages de taille",
+        "seat.back": "Retour",
+        "seat.modelAutoHint": "Laissez le modèle choisir",
+        "errors.loadConfig": "Impossible de charger les paramètres d'image : HTTP {status}",
+        "errors.loadConfigDetail": "Impossible de charger les paramètres d'image : {message}",
+        "errors.saveConfig": "Impossible d'enregistrer les paramètres d'image : HTTP {status}",
+        "errors.saveConfigDetail": "Impossible d'enregistrer les paramètres d'image : {message}",
+        "errors.saveFailed": "Impossible d'enregistrer les paramètres d'image",
+        "errors.fetchModels": "Impossible de récupérer la liste des modèles : HTTP {status}",
+        "errors.fetchModelsDetail": "Impossible de récupérer la liste des modèles : {message}",
+        "errors.noModels": "Le service n'a renvoyé aucun modèle. Saisissez un ID de modèle manuellement.",
+        "errors.localUnreachable": "Impossible de joindre le service local du plugin. Vérifiez que l'hôte DSH est en cours d'exécution.",
+        "errors.localTimeout": "Le service local a expiré. Réessayez.",
+        "serverError.network.format": "Échec de la requête réseau vers {host} : {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "connexion directe",
+        "serverError.network.viaIndirect": "via la configuration réseau du système",
+        "serverError.network.hint.timeout": "Délai de connexion TCP dépassé.",
+        "serverError.network.hint.dns": "Échec de la résolution DNS. Vérifiez le domaine ou votre DNS.",
+        "serverError.network.hint.connection": "Connexion refusée ou réinitialisée. Le port est peut-être fermé, ou le service a coupé la connexion.",
+        "serverError.network.hint.tls": "La vérification du certificat TLS a échoué. Il est peut-être expiré ou auto-signé.",
+        "serverError.network.timeout": "La requête vers {host} a expiré.",
+        "serverError.network.routeInvalid": "La configuration de connexion réseau n'est pas valide. Vérifiez les paramètres réseau de l'hôte ou du système.",
+        "serverError.upstream.http": "Le service d'images a renvoyé HTTP {status} : {detail}",
+        "serverError.upstream.httpNoDetail": "Le service d'images a renvoyé HTTP {status}.",
+        "serverError.upstream.invalidJson": "Le service d'images a renvoyé une réponse non JSON.",
+        "serverError.upstream.invalidResponse": "La réponse de {service} ne contient pas {field}.",
+        "serverError.upstream.tooLarge": "La réponse du service d'images dépasse la limite de taille.",
+        "serverError.provider.notFound": "Le fournisseur d'images sélectionné est introuvable.",
+        "serverError.provider.missingBaseUrl": "Saisissez d'abord l'URL de l'API.",
+        "serverError.provider.missingKey": "Le fournisseur d'images « {provider} » n'a pas de clé d'API.",
+        "serverError.provider.missingKeyWithRef": "Le fournisseur d'images « {provider} » n'a pas de clé d'API (identifiant {ref}).",
+        "serverError.provider.invalidProbe": "Ce chemin de sonde ne fait pas partie du plan de détection de cette adresse.",
+        "serverError.models.unsupported": "Ce fournisseur n'expose pas de liste de modèles.",
+        "serverError.models.notFound": "Cette adresse n'a pas d'endpoint de liste de modèles (HTTP 404). Saisissez l'ID du modèle manuellement.",
+        "serverError.adapter.unknownProtocol": "Protocole d'image non pris en charge : {protocol}. Disponibles : {available}.",
+        "serverError.adapter.notFound": "Adaptateur d'images introuvable : {adapter}. Disponibles : {available}.",
+        "serverError.adapter.noProtocol": "Le fournisseur {provider} n’a pas encore de protocole d’API : choisissez-en un dans Réglages → Modèles d’image ou utilisez « Détecter le protocole ».",
+        "serverError.config.credentialsUnavailable": "Le service d'identifiants n'est pas disponible ; la clé d'API ne peut pas être stockée en toute sécurité.",
+        "serverError.config.credentialSaveFailed": "Impossible d'enregistrer la clé d'API : {message}",
+        "serverError.config.legacyKeyMigrationFailed": "Impossible de migrer l'ancienne clé d'API : {message}",
+        "serverError.config.writeFailed": "Impossible d'enregistrer les paramètres d'image : {message}",
+        "serverError.request.methodNotAllowed": "Cette méthode de requête n'est pas autorisée.",
+        "serverError.request.bodyTooLarge": "Le corps de la requête est trop volumineux.",
+        "serverError.request.invalidJson": "Le corps de la requête n'est pas un JSON valide.",
+        "quality.off": "Désactivée",
+        "quality.low": "Basse",
+        "quality.medium": "Moyenne",
+        "quality.high": "Haute",
+        "quality.xhigh": "Très haute",
+        "quality.max": "Maximale",
+        "quality.auto": "Automatique",
+        "quality.standard": "Standard",
+        "quality.hd": "HD",
+        "quality.default": "Par défaut",
+        "quality.quality": "Haute qualité",
+        "quality.turbo": "Turbo",
+        "form.modelMappingParse": "Analyser le workflow",
+        "form.modelMappingParsing": "Analyse…",
+        "form.modelMappingFailed": "Analyse impossible",
+        "form.modelMappingFormatApi": "Format API",
+        "form.modelMappingFormatUi": "Format UI",
+        "form.modelMappingSampler": "Sampler",
+        "form.modelMappingAmbiguousImage": "Plusieurs entrées d’image détectées. Utilisez {{image}} pour une référence ou numérotez-les avec {{image_1}}, {{image_2}}, etc.",
+        "form.modelAutoInjectHint": "Les prompts sont insérés automatiquement. Réglez la taille et les niveaux de qualité pris en charge dans le sélecteur de modèles.",
+        "param.steps": "Étapes",
+        "param.cfg": "Intensité du prompt",
+        "param.sampler_name": "Échantillonneur",
+        "param.scheduler": "Planificateur",
+        "param.denoise": "Redessin",
+        "param.batch_size": "Taille du lot",
+        "param.guidance": "Intensité du guidage",
+        "param.cfg.desc": "Force avec laquelle le prompt contraint l’image ; trop élevé fige, trop bas dérive",
+        "param.sampler_name.desc": "Algorithme d’échantillonnage qui décide de la convergence et de la texture",
+        "param.scheduler.desc": "Courbe de bruit ; avec l’échantillonneur, règle le rythme de débruitage",
+        "param.denoise.desc": "Part de l’image d’origine conservée ; 1 la redessine entièrement",
+        "param.batch_size.desc": "Nombre d’images par exécution ; plus grand consomme plus de VRAM",
+        "param.guidance.desc": "Échelle de guidage des modèles distillés, généralement proche de 1",
+        "param.steps.desc": "Étapes d’échantillonnage ; plus d’étapes = plus de détail et de temps",
+        "param.seed.desc": "Graine aléatoire ; même graine et mêmes réglages reproduisent l’image",
+        "seat.sizeAspect": "Ratio",
+        "seat.sizeTier": "Palier",
+        "seat.sizePreset": "Préréglage",
+        "seat.sizeCustom": "Personnalisé",
+        "seat.sizeStrict": "Strict",
+        "seat.sizeStrictHint": "La taille finale est forcée; sans taille demandée cela ne s applique pas",
+        "seat.sizePromptHint": "Ce modèle n accepte pas de taille ; elle est écrite dans le prompt",
+        "seat.sizeHint.ratioOnly": "La résolution suit le ratio",
+        "seat.sizeHint.fixedPixels": "La résolution est fixe : core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "Ce modèle n accepte pas de taille",
+        "seat.sizeHint.modelDecides": "Sans taille, le modèle choisit",
+        "form.sizeParamsHint": "C'est l'adaptateur qui décide comment ce modèle reçoit sa taille ; surchargez-le ici, laissez vide pour garder la valeur par défaut.",
+        "form.sizeMode": "Encodage",
+        "form.sizeModeDefault": "Suivre la valeur par défaut",
+        "form.sizeModeWhString": "size = LxH",
+        "form.sizeModeWhFields": "champs width + height",
+        "form.sizeModeAspect": "Format d'image",
+        "form.sizeModeTier": "Nom de palier",
+        "form.sizeModePrompt": "Ajouter au prompt",
+        "form.sizeField": "Nom du paramètre",
+        "form.sizeFieldHint": "Vide pour la valeur par défaut ; les chemins a.b.c sont acceptés.",
+        "form.sizeSeparator": "Séparateur",
+        "form.sizeSeparatorCustom": "Personnalisé",
+        "form.sizeSecond": "Second champ",
+        "form.sizeSecondHint": "Facultatif : envoyer le format ou le palier dans un autre champ ; vide pour ne rien envoyer.",
+        "form.sizeFieldWidth": "Nom du paramètre : largeur",
+        "form.sizeFieldHeight": "Nom du paramètre : hauteur",
+        "form.sizeFieldAspect": "Nom du paramètre : ratio",
+        "form.sizeFieldResolution": "Nom du paramètre : résolution",
+        "seat.sizeAutoHelp": "Activé, le modèle adapte la taille d'après la demande de l'utilisateur.",
+        "seat.sizeStrictHelp": "Force la taille configurée (l'original est conservé).",
+        "form.paramSize": "Taille",
+        "form.paramQuality": "Qualité",
+        "form.paramPrompt": "Prompt",
+        "form.paramNegative": "Prompt négatif",
+        "form.paramModel": "Modèle",
+        "form.paramN": "Nombre",
+        "form.paramImage": "Image de référence",
+        "form.paramLock": "Verrouiller cette clé",
+        "form.lockOn": "Verrouillée : la configuration l’ignore",
+        "form.lockOff": "Déverrouillée : la configuration la remplace",
+        "form.inputSettings": "Paramètres d'entrée",
+        "form.outputSettings": "Paramètres de sortie",
+        "form.paramsCommon": "Général",
+        "form.paramName": "Nom du paramètre",
+        "form.paramType": "Type",
+        "form.paramDefault": "Valeur par défaut",
+        "form.paramDescription": "Description",
+        "form.paramExpose": "Exposer",
+        "form.paramOptions": "Options",
+        "form.paramNameHint": "Nom du champ envoyé dans le corps ; la ligne du prompt peut seulement être renommée",
+        "form.paramDescriptionHint": "Affiché au modèle de conversation",
+        "form.paramExposeHint": "Seules les lignes exposées sont réglables via params",
+        "form.paramOptionLabel": "Nom de l'option",
+        "form.paramOptionValue": "Valeur",
+        "form.paramOptionDefault": "Par défaut",
+        "form.paramAddOption": "Ajouter une option",
+        "form.paramRemoveOption": "Supprimer cette option",
+        "form.paramActions": "Actions",
+        "form.paramRowLockHint": "Verrouillée : la configuration ne la modifie pas",
+        "form.paramAdd": "Ajouter un paramètre",
+        "form.paramRemove": "Supprimer le paramètre",
+        "form.paramConfirmRemove": "Supprimer ?",
+        "form.paramDescPrompt": "Prompt d'image",
+        "form.paramDescNegative": "Ce qu'il faut éviter",
+        "form.paramDescModel": "Nom du modèle envoyé dans la requête",
+        "form.paramDescN": "Images par requête",
+        "form.paramNameHintWorkflow": "Le nom d'un paramètre de workflow n'est que la clé vue par le modèle",
+        "form.paramNameRequired": "Le nom du paramètre ne peut pas être vide ; sans lui la requête ne porte pas de nom de modèle et ce modèle ne peut pas être envoyé",
+        "form.paramWorkflowTableHint": "Exposez un paramètre du workflow pour que le modèle de chat puisse l’ajuster.",
+        "form.paramsEmptyWorkflow": "Aucun paramètre analysé pour l’instant. Collez un workflow, puis cliquez sur « Analyser le workflow ».",
+        "form.paramsEmpty": "Ce modèle n’a pas encore de paramètres réglables. Cliquez sur « Ajouter un paramètre » pour en créer un.",
+        "form.a1111ParamRowsHint": "Les valeurs par défaut sont envoyées avec la requête ; videz-en une pour suivre le réglage du WebUI",
+        "form.qualitySupported": "Gère la qualité",
+        "form.qualityField": "Nom du paramètre",
+        "form.qualityOptionLabel": "Nom du palier",
+        "form.qualityOptionValue": "Valeur",
+        "form.qualityOptionDefault": "Par défaut",
+        "form.qualityAddOption": "Ajouter un palier",
+        "form.qualityRemoveOption": "Supprimer ce palier",
+        "form.imageAs": "Encodage",
+        "form.imageField": "Nom du champ",
+        "form.imageSupported": "Gère l'image de référence",
+        "form.imageMode": "Images multiples",
+        "form.imageModeSingle": "Une seule",
+        "form.imageModeArray": "Tableau",
+        "form.imageModeNumbered": "Numéroté",
+        "form.imageModeHint": "Une seule utilise un champ ; tableau y met toutes les images ; numéroté développe en name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Ajoutez d'abord un modèle",
+        "form.bulkConfigureAll": "Configurer tous les modèles",
+        "form.bulkConfiguring": "Configuration…",
+        "form.configureOne": "Configurer",
+        "form.lockAll": "Tout verrouiller",
+        "form.unlockAll": "Tout déverrouiller",
+        "form.bulkConfigDone": "Configured {count} modèle(s) ; {unmatched} sans règle dédiée utilisent les valeurs du protocole (non écrites, non verrouillées)",
+        "form.bulkConfigNone": "Aucune règle dédiée pour ces modèles : les valeurs du protocole s’appliquent, rien n’est écrit ni verrouillé",
+        "form.bulkConfigSkipped": "Toutes les clés sont verrouillées — la configuration n'a rien écrit",
+        "errors.detectRule": "Échec de la détection des règles",
+        "form.protocolMore": "Plus de protocoles…",
+        "form.detectProtocol": "Détecter le protocole",
+        "form.detectProtocolBusy": "Détection…",
+        "form.detectProtocolTrying": "Essai de {path}…",
+        "form.detectProtocolLastTried": "; dernière tentative : {path}",
+        "form.detectProtocolMatched": "Détecté : {protocol}",
+        "form.detectProtocolCompatible": "Point d'accès OK : {protocol}",
+        "form.detectProtocolCustom": "Protocole non reconnu : passé en Personnalisé avec les URL préremplies",
+        "form.detectProtocolProbe": "Détecté : {protocol} ({probe} a renvoyé {shape})",
+        "form.detectProtocolVerified": "L’URL correspond au préréglage {protocol}",
+        "form.detectProtocolVerifiedProbe": "Liste de modèles accessible ({probe} a renvoyé {shape})",
+        "form.detectProtocolMismatch": "Cette adresse ne ressemble pas à {protocol} — sélection inchangée",
+        "form.detectProtocolMismatchSuggested": "Cette adresse ne ressemble pas à {protocol} mais à {suggested}. Sélection inchangée.",
+        "form.detectProtocolNoKey": "Aucune clé d'API utilisable (non renseignée ou impossible à résoudre) : {probe} ne peut pas s'authentifier",
+        "form.detectProtocolAuthFailed": "Échec de l'authentification ({probe} a renvoyé {status}) : la clé est invalide, absente ou sans permission",
+        "form.detectProtocolNoEndpoint": "Cette adresse n'a pas cet endpoint ({probe} a renvoyé {status})",
+        "form.detectProtocolUnreachable": "Impossible de se connecter à {url}. Vérifiez que le service est démarré, puis réessayez.",
+        "form.detectProtocolTimeout": "Délai d'attente dépassé en se connectant à {url}. Vérifiez le réseau ou le proxy, puis réessayez.",
+        "form.detectProtocolHttpError": "Le serveur a renvoyé {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; passé en Personnalisé avec les URL préremplies",
+        "form.probeShape.openai-data": "une liste data",
+        "form.probeShape.gemini-models": "une liste models",
+        "form.probeShape.array": "un tableau",
+        "form.probeShape.object": "un objet JSON",
+        "errors.detectProtocol": "Échec de la détection du protocole",
+        "protocolGroup.general": "Généraux",
+        "protocolGroup.gateway": "Passerelles",
+        "protocolGroup.native": "API natives",
+        "protocolGroup.local": "Local",
+        "protocolGroup.async": "Asynchrone",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "de": {
+        "canvas.retired": "Modell seit {date} eingestellt. Anderes Modell wählen.",
+        "canvas.layout": "MOSS-Layout-Prompts",
+        "canvas.negative": "Negativ-Prompts erlauben",
+        "canvas.tail": "Nur Endbild (1)",
+        "canvas.title": "InfCanvas-Funktionen",
+        "canvas.inherit": "Protokoll verwenden",
+        "canvas.auto": "Automatisch erkennen",
+        "canvas.manual": "Manuell",
+        "canvas.batch": "Für InfCanvas erkennen",
+        "canvas.detect": "Modell erkennen",
+        "canvas.noMatch": "Kein Treffer. Manuell einstellbar.",
+        "canvas.protected": "Manuelle Werte sind geschützt. Zum Ersetzen auf Automatik wechseln.",
+        "canvas.result": "Erkannt {count}, unbekannt {unmatched}, manuell beibehalten {skipped}. Zum Anwenden speichern.",
+        "canvas.help": "Nur InfCanvas. Lokale Erkennung per ID und Alias. Eingaben und Protokoll begrenzen die Funktionen. 0 deaktiviert Referenzen. Leere Dauer übernimmt das Protokoll.",
+        "canvas.proposed": "Vorschlag (nicht aktiv)",
+        "canvas.generate": "Nur aus Text erzeugen",
+        "canvas.mask": "Bereich neu zeichnen",
+        "canvas.outpaint": "Bild erweitern",
+        "canvas.maskHelp": "Masken erfordern eine Bearbeitungs-API. In ComfyUI erst das Original, dann den Eingang Mask zuweisen.",
+        "canvas.images": "Max. Referenzbilder",
+        "canvas.videos": "Max. Referenzvideos",
+        "canvas.audios": "Max. Audioreferenzen",
+        "canvas.duration": "Max. Dauer (s)",
+        "canvas.frameDuration": "Start und Ende max. (s)",
+        "canvas.multiVideoDuration": "Mehrere Videos max. (s)",
+        "nav": "Bildmodelle",
+        "media.audio": "Audiomodelle",
+        "media.audioType": "Audiotyp",
+        "media.audioType.speech": "Sprache",
+        "media.audioType.music": "Musik",
+        "media.audioType.soundEffects": "Soundeffekte",
+        "media.modelConfigBulk": "Die Eingabeeinstellungen für {count} Modelle wurden ausgefüllt.",
+        "media.modelConfigured": "Die Eingabeeinstellungen des Modells wurden ausgefüllt.",
+        "media.modelConfigNoChanges": "Die aktuellen Eingabeeinstellungen wurden beibehalten.",
+        "media.modelConfigNoDefaults": "Für dieses Modell gibt es keine automatisch ausfüllbaren Parameter.",
+        "media.modelConfigNeedsRequest": "Gib zuerst einen gültigen Anfragepfad und einen JSON-Anfragetext in den Anbietereinstellungen ein.",
+        "media.modelConfigNeedsWorkflow": "Füge zuerst einen ComfyUI-Workflow im API-Format ein.",
+        "media.requestOverride": "Anfrageeinstellungen des Modells",
+        "media.video": "Videomodelle",
+        "media.speechDelivery": "Sprechweise",
+        "media.speechDeliveryPreset": "Sprechvorgabe",
+        "media.speechDeliveryDefault": "Vorgabe des Presets ({mode})",
+        "media.speechDeliveryMode.none": "Nur Vorlesen",
+        "media.speechDeliveryMode.tags": "Tags im Text",
+        "media.speechDeliveryMode.separated": "Getrennte Anweisung",
+        "media.speechDeliveryMode.instructions": "Separate Sprechanweisung",
+        "media.speechDeliveryMode.emotion": "Emotionsauswahl",
+        "media.speechDeliveryMode.voices": "Nur ausgewählte Stimmen",
+        "media.speechDeliveryVoice": "Unterstützt Sprechvorgaben",
+        "media.speechDeliveryNoVoices": "Füge zuerst Stimmen in den Stimmeinstellungen hinzu.",
+        "media.referenceAudio": "Referenzaudio",
+        "media.referenceAudio.enabled": "Unterstützt Referenzaudio",
+        "media.referenceInput.cardinality": "Wertformat",
+        "media.referenceInput.single": "Einzelwert",
+        "media.referenceInput": "Referenzbild-Eingabe",
+        "media.referenceInput.none": "Nicht unterstützt",
+        "media.referenceInput.modes": "Verwendung der Referenzbilder",
+        "media.referenceInput.firstFrame": "Startbild ({count} Bild)",
+        "media.referenceInput.firstLastFrames": "Start- und Endbild ({count} Bilder)",
+        "media.referenceInput.guidance": "Visuelle Vorgabe (bis zu {count} Bilder)",
+        "media.referenceInput.url": "HTTP(S)-URL",
+        "media.referenceInput.base64": "Base64 (ohne Präfix)",
+        "media.referenceInput.dataUrl": "Daten-URL (mit MIME-Typ)",
+        "media.referenceInput.json": "Referenzbild-JSON",
+        "media.referenceInput.jsonHint": "Bei Referenzbildern wird dieses Objekt in den Anfragetext eingefügt. Nutze {single} für ein Bild oder {multiple} als eigenständigen Wert für ein Array.",
+        "media.referenceInput.hint": "Nutze {image} für das erste Bild oder {images} als eigenständigen Wert für ein Array im JSON-Anfragetext.",
+        "media.videoReference": "Referenzvideo",
+        "media.videoReference.input": "Referenzvideo-Eingabe",
+        "media.videoReference.enabled": "Referenzvideo aktivieren",
+        "media.videoReference.sources": "Unterstützte Videoquellen",
+        "media.videoReference.local": "Lokale Datei",
+        "media.videoReference.https": "HTTPS-URL",
+        "media.videoReference.asset": "Asset-ID ({scheme})",
+        "media.videoReference.maxCount": "Maximale Anzahl an Videos",
+        "media.videoReference.formats": "Unterstützte Formate",
+        "media.videoReference.duration": "Dauer pro Clip (Sekunden)",
+        "media.videoReference.totalDuration": "Maximale Gesamtdauer (Sekunden)",
+        "media.videoReference.imageModes": "Kompatible Rollen für Referenzbilder",
+        "media.videoReference.requiredImages": "Erforderliche Referenzbilder",
+        "media.videoReference.json": "Referenzvideo-JSON",
+        "media.videoReference.jsonHint": "Bei Referenzvideos wird dieses Objekt mit dem Anfragetext zusammengeführt. Nutze {single} für das erste Video oder {multiple} als eigenständigen Wert für ein Array.",
+        "media.videoReference.hint": "Nutze im JSON-Anfragetext {single} für die erste Video-URL oder {multiple} als eigenständigen Wert für ein Array.",
+        "media.baseUrlRequired": "Gib die API-Adresse ein.",
+        "media.models": "Medienmodelle",
+        "media.category.image": "Bild",
+        "media.category.audio": "Audio",
+        "media.category.video": "Video",
+        "media.audioSettings": "Audioeinstellungen",
+        "media.videoSettings": "Videoeinstellungen",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Normales Sprechtempo",
+        "media.originalVolume": "Originale Lautstärke",
+        "media.originalPitch": "Ursprüngliche Tonhöhe",
+        "media.durationFromPrompt": "Nach Prompt",
+        "media.sampleRateByFormat": "Nach Audioformat",
+        "media.optionAutoAria": "{label} automatisch wählen",
+        "media.optionAutoHelp": "Das Chatmodell wählt diese Einstellung anhand der Anfrage.",
+        "media.preview.unavailable": "Diese Datei konnte im Chat nicht abgespielt werden.",
+        "media.preview.duration": "Dauer {time}",
+        "media.notConfigured": "Nicht konfiguriert",
+        "media.back": "Zurück",
+        "media.emptyPresets": "Keine Anbietervoreinstellungen verfügbar.",
+        "media.catalogHint": "Anbietervoreinstellung wählen und API-Schlüssel sowie die benötigte Adresse eingeben.",
+        "media.localHint": "Dienst auf diesem Rechner oder im lokalen Netzwerk verbinden. Ohne Authentifizierung bleibt der API-Schlüssel leer.",
+        "media.keyOptional": "Ohne Authentifizierung leer lassen",
+        "media.customJson": "Benutzerdefiniertes JSON",
+        "media.customHint": "Kompatibles Gateway verbinden oder eigenen JSON-POST-Endpunkt konfigurieren.",
+        "media.workflowHint": "Workflow im ComfyUI-API-Format exportieren. {prompt} in ein Textfeld setzen und einen Ausgabeknoten verwenden, der Audio oder Video speichert.",
+        "media.requestPath": "Anfrageadresse",
+        "media.requestBody": "JSON-Anfragetext",
+        "media.picker.filtered": "{count} Modelle passen möglicherweise nicht zu diesem Medientyp und wurden ausgeblendet",
+        "media.requestParamsInvalid": "Prüfe die Parameternamen auf leere oder doppelte Einträge und prüfe den Typ jedes Werts.",
+        "media.requestTemplateHint": "Mit {prompt} und {model} in JSON-Strings Prompt und Modell-ID einfügen.",
+        "media.returnFormat": "Antwortformat",
+        "media.response.binary": "Binärdatei",
+        "media.response.url": "Download-URL im JSON",
+        "media.response.base64": "Base64 im JSON",
+        "media.responsePath": "Pfad zum JSON-Antwortfeld",
+        "media.clearCredentials": "Gespeicherte Zusatz-Zugangsdaten löschen",
+        "media.workspaceId": "Workspace-ID",
+        "media.workspaceRequired": "Gib eine gültige Workspace-ID oder die vollständige API-URL in den benutzerdefinierten Einstellungen ein.",
+        "serverError.media.elevenLabsKeyRequired": "Gib zum Abrufen der Modellliste einen ElevenLabs-API-Schlüssel ein.",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs hat den API-Schlüssel abgewiesen. Prüfe den Schlüssel und seine Berechtigung für die Modellliste.",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs konnte den Workspace nicht finden. Prüfe, ob der API-Schlüssel zum Workspace dieser API-URL gehört.",
+        "form.fetchPresetModels": "Voreingestellte Modelle abrufen",
+        "form.choosePresetModels": "Voreingestellte Modelle auswählen",
+        "media.customVoice": "Benutzerdefinierte Stimme",
+        "media.voiceId": "Stimmen-ID",
+        "form.unnamedModel": "Unbenanntes Modell {index}",
+        "media.credentialEnter": "{name} eingeben",
+        "media.credentialSaved": "Gespeichert (leer lassen zum Behalten)",
+        "media.credentialDocs": "Abholen",
+        "media.sectionIntro": "Cloud-API-Schlüssel hinzufügen oder mit einem lokalen Generierungsdienst verbinden.",
+        "media.protocolUnknown": "Die Adresse passt zu keiner eindeutigen Voreinstellung. Wählen Sie das vom Dienst unterstützte API-Protokoll.",
+        "media.empty": "Noch keine Modelle. Fügen Sie eines unter Einstellungen → {section} hinzu.",
+        "media.loading": "Modelle werden geladen…",
+        "media.retry": "Erneut versuchen",
+        "media.configHttp": "Anfrage für Medieneinstellungen fehlgeschlagen (HTTP {status})",
+        "section.title": "Bildmodelle",
+        "section.intro": "Fügen Sie einen Cloud-API-Schlüssel hinzu oder verbinden Sie einen Bilddienst auf diesem Rechner oder im lokalen Netzwerk.",
+        "section.unnamedProvider": "Unbenannter Anbieter",
+        "tag.local": "Lokal",
+        "tag.custom": "Benutzerdefiniert",
+        "status.ready": "Bereit",
+        "status.missingLocal": "API-URL oder Modell fehlt",
+        "status.missingCloud": "API-URL, Schlüssel oder Modell fehlt",
+        "status.missingConfig": "Nicht konfiguriert",
+        "action.edit": "Bearbeiten",
+        "action.delete": "Löschen",
+        "action.addProvider": "Anbieter hinzufügen",
+        "delete.title": "{name} löschen?",
+        "delete.description": "Beim Löschen von {name} werden Anbieter und Modelle aus dieser Konfiguration entfernt und der gespeicherte API-Schlüssel gelöscht.",
+        "delete.confirm": "{name} löschen",
+        "form.displayName": "Anzeigename",
+        "form.baseUrl": "API-URL",
+        "form.protocol": "API-Protokoll",
+        "form.protocolUnset": "Nicht ausgewählt",
+        "form.protocolRequired": "Noch kein API-Protokoll ausgewählt – eines wählen oder „Protokoll erkennen“ nutzen.",
+        "form.convertToCustom": "Zu eigener API wechseln",
+        "form.convertToCustomHint": "Nach dem Wechsel können das Protokoll, die Authentifizierung und die Standard-Antwortformate des Anbieters bearbeitet werden. Adresse, Feldvorlagen und Modelle der Voreinstellung bleiben erhalten.",
+        "form.convertToCustomConfirm": "Trotzdem wechseln",
+        "form.convertToCustomWarning": "Achtung: Der Wechsel zu einer eigenen API ist endgültig – um zur Voreinstellung zurückzukehren, erneut aus dem Katalog hinzufügen.",
+        "form.convertedHint": "Auf eigene API umgestellt – zum Übernehmen speichern",
+        "form.protocolRoutes": "Protokoll-Endpunkte",
+        "form.protocolSettings": "Protokoll-Einstellungen",
+        "form.protocolOption.edit": "Bild-zu-Bild-Endpunkt",
+        "form.protocolOption.edit.edits": "Eigenes /images/edits",
+        "form.protocolOption.edit.same": "Gleiches /images/generations",
+        "form.protocolOption.edit.none": "Keine Bildbearbeitung",
+        "form.protocolOption.editHint": "Wohin Bearbeitungsanfragen gehen: Wählen Sie Gleiches, wenn der Anbieter nur /images/generations anbietet, oder Keine Bildbearbeitung, wenn er keine unterstützt.",
+        "form.auth": "Authentifizierung",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "Benutzerdefinierter Header",
+        "form.auth.none": "Keine Authentifizierung",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Abfrageparameter",
+        "form.authQueryName": "Parametername",
+        "form.authBasicCredential": "Zugangsdaten (username:password)",
+        "form.operationOutput": "Antwortformat für {operation}",
+        "form.outputPreset.inherit": "Vom Anbieter übernehmen",
+        "form.outputPreset.protocol": "Protokollstandard",
+        "form.outputPreset.customJson": "Eigenes JSON",
+        "form.outputPreset.jsonExample": "Das Beispiel verwendet OpenAI Images. Passe path und as an das Bildfeld und seinen Typ in der API-Antwort an.",
+        "form.outputPreset.required": "Wähle ein Antwortformat für {operation}.",
+        "form.outputPreset.invalidJson": "Geben Sie für die Antwort von {operation} ein gültiges JSON-Objekt oder ein nicht leeres Array ein.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Binärbild",
+        "form.outputPreset.image-url": "Bild-URL",
+        "form.outputPreset.image-base64": "Base64-Bild",
+        "form.outputPreset.task-location": "Asynchroner Auftrag (Location)",
+        "form.outputPreset.task-json": "Asynchroner Auftrag (JSON-ID)",
+        "form.outputPreset.customLegacy": "Benutzerdefiniert (aus alter Konfiguration)",
+        "form.outputPreset.customLegacyHint": "Dieser Wert wurde früher von Hand geschrieben und bleibt unverändert. Wählen Sie oben eine Vorlage, um ihn zu überschreiben.",
+        "form.saving": "Wird gespeichert…",
+        "serverError.provider.invalidAuth": "Prüfen Sie die Authentifizierungsmethode und ihre Felder.",
+        "serverError.provider.invalidOperations": "Prüfen Sie die Konfiguration der Vorgänge. {message}",
+        "form.authHint": "Welcher Header den Schlüssel trägt: Die meisten Dienste nutzen Authorization: Bearer, Azure-ähnliche api-key; Benutzerdefiniert akzeptiert jeden Header-Namen und jedes Präfix.",
+        "form.authHeader": "Header-Name",
+        "form.authPrefix": "Präfix",
+        "form.route.generate": "Text zu Bild",
+        "form.route.edit": "Bild zu Bild",
+        "form.route.models": "Modelle laden",
+        "form.routeUnsupported": "Nicht unterstützt",
+        "form.customProtocol": "Benutzerdefiniert",
+        "form.hostModel": "Host-Modell",
+        "form.hostModelHint": "Die Responses-API benötigt ein Hauptmodell, das das Bildwerkzeug aufrufen kann.",
+        "form.apiKey": "API-Schlüssel",
+        "form.keyLocalOptional": "Optional für lokale Dienste ohne Authentifizierung",
+        "form.keyEnter": "API-Schlüssel eingeben",
+        "form.keyEnvSaved": "Gespeicherter Schlüssel aus der Umgebung wird verwendet",
+        "form.keySaved": "Leer lassen, um die gespeicherten Anmeldedaten zu verwenden",
+        "form.modelDirectory": "Modellkatalog",
+        "form.modelDirectoryCustom": "Benutzerdefinierter Modellkatalog",
+        "form.modelDirectoryDefault": "Standardmodelle des Adapters werden verwendet",
+        "form.fetchNeedsBaseUrl": "Zuerst die API-URL eingeben",
+        "form.fetching": "Wird abgerufen…",
+        "form.fetchModels": "Verfügbare Modelle abrufen",
+        "form.modelId": "Modell-ID",
+        "form.reorderModel": "Modell neu anordnen",
+        "form.reorderModelHelp": "Ziehen Sie, um die Reihenfolge neu anzuordnen, oder verwenden Sie die Aufwärts- und Abwärtspfeiltasten.",
+        "form.deleteModel": "Modell entfernen",
+        "form.modelOptions": "Modelloptionen",
+        "form.modelOptionsUnsupported": "Eigene Workflows gibt es nur bei der ComfyUI-Bereitstellung",
+        "form.modelWorkflow": "Eigener Workflow (ComfyUI-API-Format)",
+        "form.modelWorkflowPlaceholder": "In ComfyUI „Exportieren (API)“ nutzen und das JSON hier einfügen · Leer lassen, um den eingebauten Workflow passend zum Modelltyp zu nutzen.",
+        "form.modelOptionsDone": "Fertig",
+        "form.modelWorkflowSample": "Beispiel einfügen",
+        "form.modelEmpty": "Die Modellauswahl bleibt leer. Fügen Sie zuerst mindestens eine Modell-ID zum Katalog hinzu.",
+        "form.addModel": "Modell hinzufügen",
+        "form.advanced": "Erweiterte Einstellungen",
+        "form.addMode": "Hinzufügen über",
+        "form.modeCatalog": "Modellanbieter",
+        "form.modeCustom": "Benutzerdefinierte API",
+        "form.modeLocal": "Lokales Modell",
+        "form.modeCatalogHint": "Wählen Sie eine offizielle oder große Plattform aus der integrierten Liste (OpenAI, Volcengine Ark, Alibaba Cloud Bailian und weitere) und geben Sie den API-Schlüssel ein.",
+        "form.modeCustomHint": "Verbinden Sie eine externe oder lokale Bild-API und konfigurieren Sie Endpunkte, Authentifizierung, Parameter und Antwortformate.",
+        "form.modeLocalHint": "Verbinden Sie einen Bilddienst auf diesem Rechner oder im lokalen Netzwerk. Lokale Dienste ohne Authentifizierung können den API-Schlüssel leer lassen.",
+        "form.provider": "Anbieter",
+        "form.providerWebsite": "API-Schlüssel holen",
+        "form.providerDocs": "Installationsanleitung",
+        "form.localDeployer": "Lokale Bereitstellung",
+        "form.localPresetsMissing": "Der Host hat die Liste lokaler Bereitstellungen nicht bereitgestellt. Laden Sie die Seite neu und versuchen Sie es erneut.",
+        "form.providerUnrecognized": "Keine Anbieter-Voreinstellung erkannt: Prüfen Sie das API-Protokoll oder wählen Sie unter „Modellanbieter“ für eine Konfiguration ohne Einrichtung.",
+        "form.save": "Speichern",
+        "form.cancel": "Abbrechen",
+        "picker.title": "Modelle auswählen",
+        "picker.close": "Schließen",
+        "picker.description": "Dies sind die vom Anbieter verfügbaren Modelle. Angehakte Modelle bilden die Liste.",
+        "picker.search": "Modelle suchen",
+        "picker.selectAll": "Alle auswählen",
+        "picker.deselectAll": "Auswahl aufheben",
+        "picker.showAll": "Alle Modelle anzeigen",
+        "picker.filtered": "Als wahrscheinlich nicht bildgenerierend gefiltert: {count}",
+        "picker.noMatches": "Keine passenden Modelle",
+        "picker.adopt": "Liste aktualisieren",
+        "picker.keepOne": "Mindestens ein Modell muss angehakt bleiben.",
+        "seat.noMatches": "Keine passenden Modelle",
+        "seat.empty": "Noch keine Modelle. Fügen Sie eines unter Einstellungen → Bildmodelle hinzu.",
+        "seat.auto": "Automatisch",
+        "seat.fallback": "Bildmodell",
+        "seat.menuModel": "Modell",
+        "seat.chooseModel": "Modell wechseln",
+        "seat.menuQuality": "Qualität",
+        "seat.menuSize": "Größe",
+        "seat.promptSettings": "Prompt-Einstellungen",
+        "seat.menuPromptPresets": "Prompt-Vorlagen",
+        "seat.aiOptimize": "KI-Optimierung",
+        "seat.promptOptimizationHelp": "Die KI optimiert den Prompt für das aktuelle Modell. Bei Vorlagen wird nur der Text für {slot} optimiert. Ohne Platzhalter ist die Optimierung vorübergehend deaktiviert.",
+        "seat.editPromptPresets": "Prompt-Vorlagen bearbeiten",
+        "seat.addPromptPreset": "Vorlage hinzufügen",
+        "seat.presetName": "Vorlagenname",
+        "seat.presetPlaceholderHelp": "Mit {slot} markieren Sie die Stelle für den Modelltext. Ohne Platzhalter wird die Vorlage unverändert verwendet.",
+        "seat.presetContent": "Vorlageninhalt",
+        "seat.promptOptimizationUsage": "Verbraucht mehr Kontingent",
+        "seat.notSelected": "Nicht ausgewählt",
+        "seat.on": "Ein",
+        "seat.off": "Aus",
+        "seat.sizeAutoValue": "Auto",
+        "seat.sizeAutoHint": "Größe dem Modell überlassen",
+        "seat.sizeAutoAria": "Automatische Größe",
+        "seat.width": "Breite",
+        "seat.height": "Höhe",
+        "seat.searchAria": "Bildmodelle suchen",
+        "seat.searchPlaceholder": "Modelle suchen",
+        "seat.clearSearch": "Suche löschen",
+        "seat.menuAria": "Bildmodelle",
+        "seat.choose": "Bildmodell auswählen",
+        "seat.triggerAria": "Bildmodell: {model}",
+        "seat.triggerAriaQuality": "Bildmodell: {model}, Qualität {quality}",
+        "seat.settingsAria": "Bildeinstellungen",
+        "seat.settings": "Einstellungen",
+        "seat.moreSettings": "Weitere Einstellungen",
+        "seat.outputLimit": "Ausgabeanzahl begrenzen",
+        "seat.outputLimitHelp": "Begrenzt die Ausgaben auf die gewünschte Anzahl. Bei einem bestätigten Fehler kann das Modell die Eingaben anpassen und es pro Ausgabe bis zu 3 Mal erneut versuchen.",
+        "seat.proactiveRead": "Proaktives Lesen",
+        "seat.proactiveReadHelp": "Erlaubt dem Modell, deine Uploads bei Bedarf zu lesen.",
+        "seat.qualityWarning": "Verbraucht das Kontingent schneller",
+        "seat.levelsCount": "{count} Stufen",
+        "seat.levelsNone": "Nicht unterstützt",
+        "seat.sizeTitle": "Größeneinstellungen",
+        "seat.back": "Zurück",
+        "seat.modelAutoHint": "Das Modell wählen lassen",
+        "errors.loadConfig": "Bildeinstellungen konnten nicht geladen werden: HTTP {status}",
+        "errors.loadConfigDetail": "Bildeinstellungen konnten nicht geladen werden: {message}",
+        "errors.saveConfig": "Bildeinstellungen konnten nicht gespeichert werden: HTTP {status}",
+        "errors.saveConfigDetail": "Bildeinstellungen konnten nicht gespeichert werden: {message}",
+        "errors.saveFailed": "Bildeinstellungen konnten nicht gespeichert werden",
+        "errors.fetchModels": "Modellliste konnte nicht abgerufen werden: HTTP {status}",
+        "errors.fetchModelsDetail": "Modellliste konnte nicht abgerufen werden: {message}",
+        "errors.noModels": "Der Dienst hat keine Modelle zurückgegeben. Geben Sie eine Modell-ID manuell ein.",
+        "errors.localUnreachable": "Der lokale Dienst des Plugins ist nicht erreichbar. Prüfen Sie, ob der DSH-Host läuft.",
+        "errors.localTimeout": "Der lokale Dienst hat nicht rechtzeitig geantwortet. Versuchen Sie es erneut.",
+        "serverError.network.format": "Netzwerkanfrage an {host} fehlgeschlagen: {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "direkt",
+        "serverError.network.viaIndirect": "über die Systemnetzwerkkonfiguration",
+        "serverError.network.hint.timeout": "TCP-Verbindungs-Timeout.",
+        "serverError.network.hint.dns": "DNS-Auflösung fehlgeschlagen. Prüfen Sie die Domain oder Ihr DNS.",
+        "serverError.network.hint.connection": "Verbindung abgelehnt oder zurückgesetzt. Der Port ist möglicherweise geschlossen oder der Dienst hat die Verbindung getrennt.",
+        "serverError.network.hint.tls": "Die TLS-Zertifikatsprüfung ist fehlgeschlagen. Das Zertifikat ist möglicherweise abgelaufen oder selbstsigniert.",
+        "serverError.network.timeout": "Zeitüberschreitung bei der Anfrage an {host}.",
+        "serverError.network.routeInvalid": "Die Netzwerkverbindungskonfiguration ist ungültig. Prüfen Sie die Netzwerkeinstellungen des Hosts oder Systems.",
+        "serverError.upstream.http": "Der Bilddienst hat HTTP {status} zurückgegeben: {detail}",
+        "serverError.upstream.httpNoDetail": "Der Bilddienst hat HTTP {status} zurückgegeben.",
+        "serverError.upstream.invalidJson": "Der Bilddienst hat eine Antwort zurückgegeben, die kein JSON ist.",
+        "serverError.upstream.invalidResponse": "In der {service}-Antwort fehlt {field}.",
+        "serverError.upstream.tooLarge": "Die Antwort des Bilddienstes überschreitet das Größenlimit.",
+        "serverError.provider.notFound": "Der ausgewählte Bildanbieter wurde nicht gefunden.",
+        "serverError.provider.missingBaseUrl": "Geben Sie zuerst die API-URL ein.",
+        "serverError.provider.missingKey": "Der Bildanbieter „{provider}“ hat keinen API-Schlüssel.",
+        "serverError.provider.missingKeyWithRef": "Der Bildanbieter „{provider}“ hat keinen API-Schlüssel (Anmeldedaten {ref}).",
+        "serverError.provider.invalidProbe": "Dieser Prüfpfad gehört nicht zum Erkennungsplan dieser Adresse.",
+        "serverError.models.unsupported": "Dieser Anbieter stellt keine Modellliste bereit.",
+        "serverError.models.notFound": "Diese Adresse hat keinen Modelllisten-Endpunkt (HTTP 404). Geben Sie die Modell-ID manuell ein.",
+        "serverError.adapter.unknownProtocol": "Nicht unterstütztes Bildprotokoll: {protocol}. Verfügbar: {available}.",
+        "serverError.adapter.notFound": "Bildadapter nicht gefunden: {adapter}. Verfügbar: {available}.",
+        "serverError.adapter.noProtocol": "Für den Anbieter {provider} ist noch kein API-Protokoll gewählt: eines unter Einstellungen → Bildmodelle wählen oder „Protokoll erkennen“ nutzen.",
+        "serverError.config.credentialsUnavailable": "Der Anmeldedatendienst ist nicht verfügbar; der API-Schlüssel kann nicht sicher gespeichert werden.",
+        "serverError.config.credentialSaveFailed": "Der API-Schlüssel konnte nicht gespeichert werden: {message}",
+        "serverError.config.legacyKeyMigrationFailed": "Der alte API-Schlüssel konnte nicht migriert werden: {message}",
+        "serverError.config.writeFailed": "Bildeinstellungen konnten nicht gespeichert werden: {message}",
+        "serverError.request.methodNotAllowed": "Diese Anforderungsmethode ist nicht zulässig.",
+        "serverError.request.bodyTooLarge": "Der Anfragetext ist zu groß.",
+        "serverError.request.invalidJson": "Der Anfragetext ist kein gültiges JSON.",
+        "quality.off": "Aus",
+        "quality.low": "Niedrig",
+        "quality.medium": "Mittel",
+        "quality.high": "Hoch",
+        "quality.xhigh": "Sehr hoch",
+        "quality.max": "Maximal",
+        "quality.auto": "Automatisch",
+        "quality.standard": "Standard",
+        "quality.hd": "HD",
+        "quality.default": "Standard",
+        "quality.quality": "Hohe Qualität",
+        "quality.turbo": "Turbo",
+        "form.modelMappingParse": "Workflow analysieren",
+        "form.modelMappingParsing": "Analysiere…",
+        "form.modelMappingFailed": "Analyse fehlgeschlagen",
+        "form.modelMappingFormatApi": "API-Format",
+        "form.modelMappingFormatUi": "UI-Format",
+        "form.modelMappingSampler": "Sampler",
+        "form.modelMappingAmbiguousImage": "Mehrere Bildeingänge gefunden. Verwende {{image}} für eine Referenz oder nummeriere sie mit {{image_1}}, {{image_2}} usw.",
+        "form.modelAutoInjectHint": "Prompts werden automatisch eingefügt. Größe und verfügbare Qualitätsstufen lassen sich in der Modellauswahl einstellen.",
+        "param.steps": "Schritte",
+        "param.cfg": "Prompt-Stärke",
+        "param.sampler_name": "Sampler",
+        "param.scheduler": "Scheduler",
+        "param.denoise": "Neuzeichnen",
+        "param.batch_size": "Stapelgröße",
+        "param.guidance": "Führungsstärke",
+        "param.cfg.desc": "Wie stark der Prompt das Bild bestimmt; zu hoch wirkt starr, zu niedrig schweift ab",
+        "param.sampler_name.desc": "Sampling-Algorithmus, der Konvergenz und Textur bestimmt",
+        "param.scheduler.desc": "Rauschplan; legt mit dem Sampler den Entrauschungsrhythmus fest",
+        "param.denoise.desc": "Wie viel vom Ausgangsbild erhalten bleibt; 1 zeichnet komplett neu",
+        "param.batch_size.desc": "Bilder pro Lauf; größere Werte brauchen mehr VRAM",
+        "param.guidance.desc": "Führungsskala für distillierte Modelle, meist nahe 1",
+        "param.steps.desc": "Sampling-Schritte; mehr Schritte = mehr Detail und längere Laufzeit",
+        "param.seed.desc": "Zufalls-Seed; gleicher Seed und gleiche Einstellungen ergeben dasselbe Bild",
+        "seat.sizeAspect": "Seitenverhältnis",
+        "seat.sizeTier": "Stufe",
+        "seat.sizePreset": "Voreinstellung",
+        "seat.sizeCustom": "Benutzerdefiniert",
+        "seat.sizeStrict": "Strikt",
+        "seat.sizeStrictHint": "Die Ausgabegröße wird erzwungen; ohne Größe im Request wirkungslos",
+        "seat.sizePromptHint": "Dieses Modell nimmt keine Größe an; sie wird in den Prompt geschrieben",
+        "seat.sizeHint.ratioOnly": "Die Auflösung folgt dem Seitenverhältnis",
+        "seat.sizeHint.fixedPixels": "Die Auflösung ist fest: core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "Dieses Modell nimmt keine Größe an",
+        "seat.sizeHint.modelDecides": "Ohne Größe wählt das Modell",
+        "form.sizeParamsHint": "Wie dieses Modell seine Größe erhält, entscheidet der Adapter; hier überschreibbar, leer lassen für den Standard.",
+        "form.sizeMode": "Kodierung",
+        "form.sizeModeDefault": "Standard folgen",
+        "form.sizeModeWhString": "size = BxH",
+        "form.sizeModeWhFields": "Felder width + height",
+        "form.sizeModeAspect": "Seitenverhältnis",
+        "form.sizeModeTier": "Stufenname",
+        "form.sizeModePrompt": "An den Prompt anhängen",
+        "form.sizeField": "Parametername",
+        "form.sizeFieldHint": "Leer lassen für den Standard; Pfade wie a.b.c werden unterstützt.",
+        "form.sizeSeparator": "Trennzeichen",
+        "form.sizeSeparatorCustom": "Benutzerdefiniert",
+        "form.sizeSecond": "Zweites Feld",
+        "form.sizeSecondHint": "Optional: Verhältnis oder Stufe in ein weiteres Feld schreiben; leer lassen zum Auslassen.",
+        "form.sizeFieldWidth": "Parametername: Breite",
+        "form.sizeFieldHeight": "Parametername: Höhe",
+        "form.sizeFieldAspect": "Parametername: Verhältnis",
+        "form.sizeFieldResolution": "Parametername: Auflösung",
+        "seat.sizeAutoHelp": "Aktiviert wählt das Modell die Größe passend zur Anfrage.",
+        "seat.sizeStrictHelp": "Erzwingt die eingestellte Größe (das Original bleibt erhalten).",
+        "form.paramSize": "Größe",
+        "form.paramQuality": "Qualität",
+        "form.paramPrompt": "Prompt",
+        "form.paramNegative": "Negativ-Prompt",
+        "form.paramModel": "Modell",
+        "form.paramN": "Anzahl",
+        "form.paramImage": "Referenzbild",
+        "form.paramLock": "Diesen Schlüssel sperren",
+        "form.lockOn": "Gesperrt: Sammelkonfiguration überspringt sie",
+        "form.lockOff": "Entsperrt: Sammelkonfiguration überschreibt sie",
+        "form.inputSettings": "Eingabeeinstellungen",
+        "form.outputSettings": "Ausgabeeinstellungen",
+        "form.paramsCommon": "Allgemein",
+        "form.paramName": "Parametername",
+        "form.paramType": "Typ",
+        "form.paramDefault": "Standardwert",
+        "form.paramDescription": "Beschreibung",
+        "form.paramExpose": "Bereitstellen",
+        "form.paramOptions": "Optionen",
+        "form.paramNameHint": "Feldname im Anfrage-Body; die Prompt-Zeile lässt sich nur umbenennen",
+        "form.paramDescriptionHint": "Wird dem Chat-Modell angezeigt",
+        "form.paramExposeHint": "Nur freigegebene Zeilen lassen sich über params ändern",
+        "form.paramOptionLabel": "Optionsname",
+        "form.paramOptionValue": "Wert",
+        "form.paramOptionDefault": "Standard",
+        "form.paramAddOption": "Option hinzufügen",
+        "form.paramRemoveOption": "Diese Option entfernen",
+        "form.paramActions": "Aktionen",
+        "form.paramRowLockHint": "Gesperrt: Sammelkonfiguration ändert sie nicht",
+        "form.paramAdd": "Parameter hinzufügen",
+        "form.paramRemove": "Parameter entfernen",
+        "form.paramConfirmRemove": "Löschen?",
+        "form.paramDescPrompt": "Bild-Prompt",
+        "form.paramDescNegative": "Was vermieden werden soll",
+        "form.paramDescModel": "Im Request gesendeter Modellname",
+        "form.paramDescN": "Bilder pro Anfrage",
+        "form.paramNameHintWorkflow": "Der Name eines Workflow-Parameters ist nur der Schlüssel für das Chat-Modell",
+        "form.paramNameRequired": "Der Parametername darf nicht leer sein; ohne ihn enthält die Anfrage keinen Modellnamen und dieses Modell kann nicht gesendet werden",
+        "form.paramWorkflowTableHint": "Gib einen Workflow-Parameter frei damit das Chatmodell ihn anpassen kann.",
+        "form.paramsEmptyWorkflow": "Noch keine Parameter analysiert. Fügen Sie zuerst einen Workflow ein und klicken Sie dann auf „Workflow analysieren“.",
+        "form.paramsEmpty": "Dieses Modell hat noch keine einstellbaren Parameter. Klicken Sie auf „Parameter hinzufügen“, um einen anzulegen.",
+        "form.a1111ParamRowsHint": "Standardwerte werden mitgesendet; ein geleerter Wert folgt der WebUI-Einstellung",
+        "form.qualitySupported": "Unterstützt Qualität",
+        "form.qualityField": "Parametername",
+        "form.qualityOptionLabel": "Stufenname",
+        "form.qualityOptionValue": "Wert",
+        "form.qualityOptionDefault": "Standard",
+        "form.qualityAddOption": "Stufe hinzufügen",
+        "form.qualityRemoveOption": "Diese Stufe entfernen",
+        "form.imageAs": "Kodierung",
+        "form.imageField": "Feldname",
+        "form.imageSupported": "Unterstützt Referenzbild",
+        "form.imageMode": "Mehrere Bilder",
+        "form.imageModeSingle": "Einzeln",
+        "form.imageModeArray": "Array",
+        "form.imageModeNumbered": "Nummeriert",
+        "form.imageModeHint": "Einzeln nutzt ein Feld; Array legt alle Bilder hinein; nummeriert expandiert zu name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Zuerst ein Modell hinzufügen",
+        "form.bulkConfigureAll": "Alle Modelle konfigurieren",
+        "form.bulkConfiguring": "Wird konfiguriert…",
+        "form.configureOne": "Konfigurieren",
+        "form.lockAll": "Alle sperren",
+        "form.unlockAll": "Alle entsperren",
+        "form.bulkConfigDone": "{count} Modell(e) konfiguriert; {unmatched} ohne eigene Regel nutzen die Protokollvorgaben (nicht geschrieben, nicht gesperrt)",
+        "form.bulkConfigNone": "Keine eigene Regel für diese Modelle: Es gelten die Protokollvorgaben, nichts wird geschrieben oder gesperrt",
+        "form.bulkConfigSkipped": "Alle Schlüssel sind gesperrt — die Konfiguration hat nichts geschrieben",
+        "errors.detectRule": "Regelerkennung fehlgeschlagen",
+        "form.protocolMore": "Weitere Protokolle…",
+        "form.detectProtocol": "Protokoll erkennen",
+        "form.detectProtocolBusy": "Wird erkannt…",
+        "form.detectProtocolTrying": "Versuche {path}…",
+        "form.detectProtocolLastTried": "; zuletzt versucht: {path}",
+        "form.detectProtocolMatched": "Erkannt: {protocol}",
+        "form.detectProtocolCompatible": "Endpoint erreichbar: {protocol}",
+        "form.detectProtocolCustom": "Protokoll nicht erkannt – auf Benutzerdefiniert umgestellt, URLs vorausgefüllt",
+        "form.detectProtocolProbe": "Erkannt: {protocol} ({probe} lieferte {shape})",
+        "form.detectProtocolVerified": "Die URL passt zur Vorlage {protocol}",
+        "form.detectProtocolVerifiedProbe": "Modellliste erreichbar ({probe} lieferte {shape})",
+        "form.detectProtocolMismatch": "Diese Adresse sieht nicht nach {protocol} aus – Auswahl unverändert",
+        "form.detectProtocolMismatchSuggested": "Diese Adresse sieht nicht nach {protocol} aus, sondern nach {suggested}. Auswahl unverändert.",
+        "form.detectProtocolNoKey": "Kein nutzbarer API-Schlüssel (fehlt oder konnte nicht aufgelöst werden) – {probe} kann sich nicht authentifizieren",
+        "form.detectProtocolAuthFailed": "Authentifizierung fehlgeschlagen ({probe} lieferte {status}): Schlüssel ungültig, fehlt oder ohne Berechtigung",
+        "form.detectProtocolNoEndpoint": "Diese Adresse hat keinen solchen Endpunkt ({probe} lieferte {status})",
+        "form.detectProtocolUnreachable": "Keine Verbindung zu {url}. Stellen Sie sicher, dass der Dienst läuft, und versuchen Sie es erneut.",
+        "form.detectProtocolTimeout": "Zeitüberschreitung beim Verbinden mit {url}. Prüfen Sie Netzwerk oder Proxy und versuchen Sie es erneut.",
+        "form.detectProtocolHttpError": "Server lieferte {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; auf Benutzerdefiniert umgestellt, URLs vorausgefüllt",
+        "form.probeShape.openai-data": "eine data-Liste",
+        "form.probeShape.gemini-models": "eine models-Liste",
+        "form.probeShape.array": "ein Array",
+        "form.probeShape.object": "ein JSON-Objekt",
+        "errors.detectProtocol": "Protokollerkennung fehlgeschlagen",
+        "protocolGroup.general": "Allgemein",
+        "protocolGroup.gateway": "Gateways",
+        "protocolGroup.native": "Anbieter-APIs",
+        "protocolGroup.local": "Lokal",
+        "protocolGroup.async": "Asynchron",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "ru": {
+        "canvas.retired": "Модель недоступна с {date}. Выберите другую.",
+        "canvas.layout": "Разметка MOSS",
+        "canvas.negative": "Разрешить негативные подсказки",
+        "canvas.tail": "Только последний кадр (1)",
+        "canvas.title": "Возможности InfCanvas",
+        "canvas.inherit": "По протоколу",
+        "canvas.auto": "Автоопределение",
+        "canvas.manual": "Вручную",
+        "canvas.batch": "Подобрать для InfCanvas",
+        "canvas.detect": "Определить модель",
+        "canvas.noMatch": "Совпадений нет. Настройте вручную.",
+        "canvas.protected": "Ручные значения защищены. Для замены включите автоопределение.",
+        "canvas.result": "Распознано {count}, неизвестно {unmatched}, ручных сохранено {skipped}. Сохраните для применения.",
+        "canvas.help": "Только InfCanvas. Локальный поиск по ID и псевдониму. Действуют ограничения входов и протокола. 0 отключает образцы. Пустая длительность берётся из протокола.",
+        "canvas.proposed": "Предложение (не применено)",
+        "canvas.generate": "Создание только по тексту",
+        "canvas.mask": "Перерисовка области",
+        "canvas.outpaint": "Расширение изображения",
+        "canvas.maskHelp": "Нужен API редактирования. В ComfyUI укажите оригинал и второй вход Mask.",
+        "canvas.images": "Макс. изображений",
+        "canvas.videos": "Макс. видео",
+        "canvas.audios": "Макс. аудиофайлов",
+        "canvas.duration": "Макс. время (с)",
+        "canvas.frameDuration": "С двумя кадрами (с)",
+        "canvas.multiVideoDuration": "С несколькими видео (с)",
+        "nav": "Модели изображений",
+        "media.audio": "Аудиомодели",
+        "media.audioType": "Тип аудио",
+        "media.audioType.speech": "Речь",
+        "media.audioType.music": "Музыка",
+        "media.audioType.soundEffects": "Звуковые эффекты",
+        "media.modelConfigBulk": "Входные параметры заполнены для {count} моделей.",
+        "media.modelConfigured": "Входные параметры модели заполнены.",
+        "media.modelConfigNoChanges": "Текущие входные параметры сохранены.",
+        "media.modelConfigNoDefaults": "У этой модели нет параметров для автоматического заполнения.",
+        "media.modelConfigNeedsRequest": "Сначала укажите корректные путь запроса и тело JSON в настройках поставщика.",
+        "media.modelConfigNeedsWorkflow": "Сначала вставьте рабочий процесс ComfyUI в формате API.",
+        "media.requestOverride": "Настройки запроса модели",
+        "media.video": "Видеомодели",
+        "media.speechDelivery": "Манера речи",
+        "media.speechDeliveryPreset": "Пресет подачи",
+        "media.speechDeliveryDefault": "По умолчанию ({mode})",
+        "media.speechDeliveryMode.none": "Только чтение",
+        "media.speechDeliveryMode.tags": "Теги в тексте",
+        "media.speechDeliveryMode.separated": "Инструкция с разделителем",
+        "media.speechDeliveryMode.instructions": "Отдельная инструкция",
+        "media.speechDeliveryMode.emotion": "Выбор эмоции",
+        "media.speechDeliveryMode.voices": "Только выбранные голоса",
+        "media.speechDeliveryVoice": "Поддерживает подачу",
+        "media.speechDeliveryNoVoices": "Сначала добавьте голоса в настройках.",
+        "media.referenceAudio": "Референсное аудио",
+        "media.referenceAudio.enabled": "Поддерживает референсное аудио",
+        "media.referenceInput.cardinality": "Форма значения",
+        "media.referenceInput.single": "Одно значение",
+        "media.referenceInput": "Ввод референсных изображений",
+        "media.referenceInput.none": "Не поддерживается",
+        "media.referenceInput.modes": "Назначение референсных изображений",
+        "media.referenceInput.firstFrame": "Первый кадр ({count} изображение)",
+        "media.referenceInput.firstLastFrames": "Первый и последний кадры ({count} изображения)",
+        "media.referenceInput.guidance": "Визуальные ориентиры (до {count} изображений)",
+        "media.referenceInput.url": "URL HTTP(S)",
+        "media.referenceInput.base64": "Base64 (без префикса)",
+        "media.referenceInput.dataUrl": "Data URL (с MIME-типом)",
+        "media.referenceInput.json": "JSON референсных изображений",
+        "media.referenceInput.jsonHint": "Объект объединяется с телом запроса при наличии референсов. Используйте {single} для одного изображения или {multiple} как отдельное значение для массива.",
+        "media.referenceInput.hint": "Используйте {image} для первого изображения или отдельное значение {images} для массива в теле запроса JSON.",
+        "media.videoReference": "Референсное видео",
+        "media.videoReference.input": "Ввод референсного видео",
+        "media.videoReference.enabled": "Включить референсное видео",
+        "media.videoReference.sources": "Поддерживаемые источники видео",
+        "media.videoReference.local": "Локальный файл",
+        "media.videoReference.https": "URL HTTPS",
+        "media.videoReference.asset": "ID ресурса ({scheme})",
+        "media.videoReference.maxCount": "Максимальное число видео",
+        "media.videoReference.formats": "Поддерживаемые форматы",
+        "media.videoReference.duration": "Длительность одного клипа (секунды)",
+        "media.videoReference.totalDuration": "Максимальная общая длительность (секунды)",
+        "media.videoReference.imageModes": "Совместимые роли референсных изображений",
+        "media.videoReference.requiredImages": "Требуемое число референсных изображений",
+        "media.videoReference.json": "JSON референсного видео",
+        "media.videoReference.jsonHint": "Объект объединяется с телом запроса при наличии референсных видео. Используйте {single} для первого видео или отдельное значение {multiple} для массива.",
+        "media.videoReference.hint": "Используйте {single} для первого URL видео или отдельное значение {multiple} для массива в теле запроса JSON.",
+        "media.baseUrlRequired": "Укажите адрес API.",
+        "media.models": "Мультимедийные модели",
+        "media.category.image": "Изображение",
+        "media.category.audio": "Аудио",
+        "media.category.video": "Видео",
+        "media.audioSettings": "Настройки аудио",
+        "media.videoSettings": "Настройки видео",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Обычная скорость",
+        "media.originalVolume": "Исходная громкость",
+        "media.originalPitch": "Исходная высота тона",
+        "media.durationFromPrompt": "По текстовому запросу",
+        "media.sampleRateByFormat": "По формату аудио",
+        "media.optionAutoAria": "Выбирать {label} автоматически",
+        "media.optionAutoHelp": "Модель чата выбирает значение по запросу пользователя.",
+        "media.preview.unavailable": "Не удалось воспроизвести этот файл в чате.",
+        "media.preview.duration": "Длительность {time}",
+        "media.notConfigured": "Не настроено",
+        "media.back": "Назад",
+        "media.emptyPresets": "Нет предустановок поставщиков.",
+        "media.catalogHint": "Выберите предустановку и укажите ключ API и нужный адрес.",
+        "media.localHint": "Подключите службу на этом компьютере или в локальной сети. Если аутентификация не требуется, оставьте ключ пустым.",
+        "media.keyOptional": "Оставьте пустым, если аутентификация не нужна",
+        "media.customJson": "Свой JSON",
+        "media.customHint": "Подключите совместимый шлюз или настройте свой эндпоинт JSON POST.",
+        "media.workflowHint": "Экспортируйте workflow в формате API ComfyUI. Укажите {prompt} в текстовом поле и используйте узел сохранения аудио или видео.",
+        "media.requestPath": "Адрес запроса",
+        "media.requestBody": "Тело запроса JSON",
+        "media.picker.filtered": "Отфильтровано моделей, которые могут не подходить для этого типа медиа: {count}",
+        "media.requestParamsInvalid": "Укажите уникальные имена параметров и проверьте, что каждое значение соответствует своему типу.",
+        "media.requestTemplateHint": "Используйте {prompt} и {model} в строках JSON для подстановки запроса и ID модели.",
+        "media.returnFormat": "Формат ответа",
+        "media.response.binary": "Двоичный файл",
+        "media.response.url": "Ссылка для скачивания в JSON",
+        "media.response.base64": "Base64 в JSON",
+        "media.responsePath": "Путь к полю ответа JSON",
+        "media.clearCredentials": "Удалить сохранённые доп. учётные данные",
+        "media.workspaceId": "ID рабочего пространства",
+        "media.workspaceRequired": "Укажите действительный ID рабочего пространства или полный URL API в пользовательских настройках.",
+        "serverError.media.elevenLabsKeyRequired": "Введите ключ API ElevenLabs, чтобы получить список моделей.",
+        "serverError.media.elevenLabsKeyRejected": "ElevenLabs отклонил ключ API. Проверьте ключ и права на получение списка моделей.",
+        "serverError.media.elevenLabsWorkspace": "ElevenLabs не нашёл рабочее пространство. Проверьте, что ключ API принадлежит рабочему пространству для этого URL.",
+        "form.fetchPresetModels": "Получить модели из предустановки",
+        "form.choosePresetModels": "Выбрать модели из предустановки",
+        "media.customVoice": "Пользовательский голос",
+        "media.voiceId": "ID голоса",
+        "form.unnamedModel": "Модель без имени {index}",
+        "media.credentialEnter": "Введите {name}",
+        "media.credentialSaved": "Сохранено (оставьте пустым для сохранения)",
+        "media.credentialDocs": "Получить",
+        "media.sectionIntro": "Добавьте ключ облачного API или подключите локальную службу генерации.",
+        "media.protocolUnknown": "Адрес не соответствует единственной предустановке. Выберите протокол API, поддерживаемый службой.",
+        "media.empty": "Моделей пока нет. Добавьте их в «Настройки → {section}».",
+        "media.loading": "Загрузка моделей…",
+        "media.retry": "Повторить",
+        "media.configHttp": "Ошибка запроса настроек мультимедиа (HTTP {status})",
+        "section.title": "Модели изображений",
+        "section.intro": "Добавьте облачный ключ API или подключите службу изображений на этом компьютере или в локальной сети.",
+        "section.unnamedProvider": "Поставщик без названия",
+        "tag.local": "Локальный",
+        "tag.custom": "Пользовательский",
+        "status.ready": "Готово",
+        "status.missingLocal": "Не указан URL API или модель",
+        "status.missingCloud": "Не указан URL API, ключ или модель",
+        "status.missingConfig": "Не настроено",
+        "action.edit": "Изменить",
+        "action.delete": "Удалить",
+        "action.addProvider": "Добавить поставщика",
+        "delete.title": "Удалить {name}?",
+        "delete.description": "Удаление {name} уберёт провайдера и модели из конфигурации и сотрёт сохранённый ключ API.",
+        "delete.confirm": "Удалить {name}",
+        "form.displayName": "Отображаемое имя",
+        "form.baseUrl": "URL API",
+        "form.protocol": "Протокол API",
+        "form.protocolUnset": "Не выбрано",
+        "form.protocolRequired": "Протокол API ещё не выбран: выберите один или нажмите «Определить протокол».",
+        "form.convertToCustom": "Перейти на свой API",
+        "form.convertToCustomHint": "Переключитесь, чтобы изменить протокол, аутентификацию и форматы ответов поставщика по умолчанию. Адрес, шаблоны полей и модели из предустановки сохранятся.",
+        "form.convertToCustomConfirm": "Всё равно перейти",
+        "form.convertToCustomWarning": "Внимание: переход на свой API необратим — чтобы вернуться к предустановке, добавьте её заново из каталога.",
+        "form.convertedHint": "Переключено на свой API — сохраните, чтобы применить",
+        "form.protocolRoutes": "Адреса протокола",
+        "form.protocolSettings": "Настройки протокола",
+        "form.protocolOption.edit": "Эндпоинт «из изображения»",
+        "form.protocolOption.edit.edits": "Отдельный /images/edits",
+        "form.protocolOption.edit.same": "Тот же /images/generations",
+        "form.protocolOption.edit.none": "Без редактирования",
+        "form.protocolOption.editHint": "Куда отправляются запросы редактирования: выберите Тот же, если провайдер предоставляет только /images/generations, или Без редактирования, если редактирование не поддерживается.",
+        "form.auth": "Аутентификация",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "Свой заголовок",
+        "form.auth.none": "Без аутентификации",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Параметр запроса",
+        "form.authQueryName": "Имя параметра",
+        "form.authBasicCredential": "Данные входа (username:password)",
+        "form.operationOutput": "Формат ответа для {operation}",
+        "form.outputPreset.inherit": "Настройка поставщика",
+        "form.outputPreset.protocol": "По умолчанию протокола",
+        "form.outputPreset.customJson": "Свой JSON",
+        "form.outputPreset.jsonExample": "В примере используется OpenAI Images. Укажите в path и as путь и тип поля с изображением в ответе вашего API.",
+        "form.outputPreset.required": "Выберите формат ответа для операции «{operation}».",
+        "form.outputPreset.invalidJson": "Для ответа {operation} укажите допустимый объект JSON или непустой массив.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Двоичное изображение",
+        "form.outputPreset.image-url": "URL изображения",
+        "form.outputPreset.image-base64": "Изображение Base64",
+        "form.outputPreset.task-location": "Асинхронная задача (Location)",
+        "form.outputPreset.task-json": "Асинхронная задача (ID JSON)",
+        "form.outputPreset.customLegacy": "Своё (из старой конфигурации)",
+        "form.outputPreset.customLegacyHint": "Это значение было задано вручную раньше и сохраняется как есть. Выберите шаблон выше, чтобы переопределить его.",
+        "form.saving": "Сохранение…",
+        "serverError.provider.invalidAuth": "Проверьте способ аутентификации и его поля.",
+        "serverError.provider.invalidOperations": "Проверьте конфигурацию операций. {message}",
+        "form.authHint": "Какой заголовок несёт ключ: большинство сервисов использует Authorization: Bearer, сервисы вроде Azure — api-key; «Свой заголовок» принимает любое имя заголовка и префикс.",
+        "form.authHeader": "Имя заголовка",
+        "form.authPrefix": "Префикс",
+        "form.route.generate": "Из текста",
+        "form.route.edit": "Из изображения",
+        "form.route.models": "Список моделей",
+        "form.routeUnsupported": "Не поддерживается",
+        "form.customProtocol": "Свой",
+        "form.hostModel": "Ведущая модель",
+        "form.hostModelHint": "Responses API требует основную модель, которая может вызывать инструмент изображений.",
+        "form.apiKey": "Ключ API",
+        "form.keyLocalOptional": "Необязательно для локальных служб без авторизации",
+        "form.keyEnter": "Введите ключ API",
+        "form.keyEnvSaved": "Используется сохранённый ключ из окружения",
+        "form.keySaved": "Оставьте пустым, чтобы использовать сохранённые учётные данные",
+        "form.modelDirectory": "Каталог моделей",
+        "form.modelDirectoryCustom": "Пользовательский каталог моделей",
+        "form.modelDirectoryDefault": "Используются модели адаптера по умолчанию",
+        "form.fetchNeedsBaseUrl": "Сначала укажите URL API",
+        "form.fetching": "Получение…",
+        "form.fetchModels": "Получить доступные модели",
+        "form.modelId": "ID модели",
+        "form.reorderModel": "Изменить порядок модели",
+        "form.reorderModelHelp": "Перетащите, чтобы изменить порядок, или используйте клавиши со стрелками вверх и вниз.",
+        "form.deleteModel": "Удалить модель",
+        "form.modelOptions": "Параметры модели",
+        "form.modelOptionsUnsupported": "Свои workflow доступны только при развёртывании ComfyUI",
+        "form.modelWorkflow": "Свой workflow (формат API ComfyUI)",
+        "form.modelWorkflowPlaceholder": "В ComfyUI выберите «Экспорт (API)» и вставьте JSON сюда · Оставьте пустым, чтобы использовать встроенный workflow по типу модели.",
+        "form.modelOptionsDone": "Готово",
+        "form.modelWorkflowSample": "Вставить пример",
+        "form.modelEmpty": "Выбор моделей будет пустым. Сначала добавьте хотя бы один ID модели в каталог.",
+        "form.addModel": "Добавить модель",
+        "form.advanced": "Дополнительные настройки",
+        "form.addMode": "Способ добавления",
+        "form.modeCatalog": "Поставщик моделей",
+        "form.modeCustom": "Пользовательский API",
+        "form.modeLocal": "Локальная модель",
+        "form.modeCatalogHint": "Выберите официальную или крупную платформу из встроенного списка (OpenAI, Volcengine Ark, Alibaba Cloud Bailian и другие) и укажите её ключ API.",
+        "form.modeCustomHint": "Подключите сторонний или локальный API генерации изображений и настройте адреса запросов, аутентификацию, параметры и форматы ответов.",
+        "form.modeLocalHint": "Подключите службу изображений на этом компьютере или в локальной сети. Для локальных служб без авторизации ключ API можно оставить пустым.",
+        "form.provider": "Поставщик",
+        "form.providerWebsite": "Получить ключ API",
+        "form.providerDocs": "Руководство по установке",
+        "form.localDeployer": "Локальное развёртывание",
+        "form.localPresetsMissing": "Хост не передал список локальных развёртываний. Обновите страницу и повторите попытку.",
+        "form.providerUnrecognized": "Предустановка провайдера не распознана: проверьте протокол API или выберите в «Поставщик моделей», чтобы настроить без параметров.",
+        "form.save": "Сохранить",
+        "form.cancel": "Отмена",
+        "picker.title": "Выберите модели",
+        "picker.close": "Закрыть",
+        "picker.description": "Это модели, доступные у поставщика. Отмеченные модели составят список.",
+        "picker.search": "Поиск моделей",
+        "picker.selectAll": "Выбрать все",
+        "picker.deselectAll": "Снять выбор",
+        "picker.showAll": "Показать все модели",
+        "picker.filtered": "Исключено как вероятно не-изображения: {count}",
+        "picker.noMatches": "Подходящих моделей нет",
+        "picker.adopt": "Обновить список",
+        "picker.keepOne": "Оставьте отмеченной хотя бы одну модель.",
+        "seat.noMatches": "Подходящих моделей нет",
+        "seat.empty": "Моделей пока нет. Добавьте их в «Настройки → Модели изображений».",
+        "seat.auto": "Авто",
+        "seat.fallback": "Модель изображений",
+        "seat.menuModel": "Модель",
+        "seat.chooseModel": "Сменить модель",
+        "seat.menuQuality": "Качество",
+        "seat.menuSize": "Размер",
+        "seat.promptSettings": "Настройки промпта",
+        "seat.menuPromptPresets": "Шаблоны промптов",
+        "seat.aiOptimize": "ИИ-оптимизация",
+        "seat.promptOptimizationHelp": "ИИ адаптирует промпт к текущей модели. В шаблоне оптимизируется только текст для {slot}. Без этого заполнителя оптимизация временно отключается.",
+        "seat.editPromptPresets": "Редактировать шаблоны",
+        "seat.addPromptPreset": "Добавить шаблон",
+        "seat.presetName": "Название шаблона",
+        "seat.presetPlaceholderHelp": "Вставьте {slot} в место для текста модели. Без него шаблон используется как есть.",
+        "seat.presetContent": "Содержимое шаблона",
+        "seat.promptOptimizationUsage": "Расходует больше квоты",
+        "seat.notSelected": "Не выбрано",
+        "seat.on": "Вкл.",
+        "seat.off": "Выкл.",
+        "seat.sizeAutoValue": "Авто",
+        "seat.sizeAutoHint": "Размер выбирает модель",
+        "seat.sizeAutoAria": "Автоматический размер",
+        "seat.width": "Ширина",
+        "seat.height": "Высота",
+        "seat.searchAria": "Поиск моделей изображений",
+        "seat.searchPlaceholder": "Поиск моделей",
+        "seat.clearSearch": "Очистить поиск",
+        "seat.menuAria": "Модели изображений",
+        "seat.choose": "Выберите модель изображений",
+        "seat.triggerAria": "Модель изображений: {model}",
+        "seat.triggerAriaQuality": "Модель изображений: {model}, качество {quality}",
+        "seat.settingsAria": "Настройки изображений",
+        "seat.settings": "Настройки",
+        "seat.moreSettings": "Другие настройки",
+        "seat.outputLimit": "Ограничить число результатов",
+        "seat.outputLimitHelp": "Ограничивает число результатов по запросу пользователя. При подтверждённой ошибке модель может изменить параметры и повторить попытку до 3 раз для каждого результата.",
+        "seat.proactiveRead": "Проактивное чтение",
+        "seat.proactiveReadHelp": "Разрешает модели читать ваши загруженные файлы по мере необходимости.",
+        "seat.qualityWarning": "Быстрее расходует квоту",
+        "seat.levelsCount": "{count} уровней",
+        "seat.levelsNone": "Не поддерживается",
+        "seat.sizeTitle": "Настройки размера",
+        "seat.back": "Назад",
+        "seat.modelAutoHint": "Пусть модель выберет",
+        "errors.loadConfig": "Не удалось загрузить настройки изображений: HTTP {status}",
+        "errors.loadConfigDetail": "Не удалось загрузить настройки изображений: {message}",
+        "errors.saveConfig": "Не удалось сохранить настройки изображений: HTTP {status}",
+        "errors.saveConfigDetail": "Не удалось сохранить настройки изображений: {message}",
+        "errors.saveFailed": "Не удалось сохранить настройки изображений",
+        "errors.fetchModels": "Не удалось получить список моделей: HTTP {status}",
+        "errors.fetchModelsDetail": "Не удалось получить список моделей: {message}",
+        "errors.noModels": "Служба не вернула модели. Введите ID модели вручную.",
+        "errors.localUnreachable": "Не удалось подключиться к локальной службе плагина. Проверьте, что хост DSH запущен.",
+        "errors.localTimeout": "Локальная служба не ответила вовремя. Повторите попытку.",
+        "serverError.network.format": "Ошибка сети при запросе к {host}: {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "напрямую",
+        "serverError.network.viaIndirect": "через сетевые настройки системы",
+        "serverError.network.hint.timeout": "Тайм-аут TCP-соединения.",
+        "serverError.network.hint.dns": "Не удалось разрешить DNS. Проверьте домен или DNS.",
+        "serverError.network.hint.connection": "Соединение отклонено или сброшено. Порт может быть закрыт, или служба разорвала соединение.",
+        "serverError.network.hint.tls": "Не удалось проверить TLS-сертификат. Возможно, он просрочен или самоподписан.",
+        "serverError.network.timeout": "Время ожидания запроса к {host} истекло.",
+        "serverError.network.routeInvalid": "Конфигурация сетевого подключения недействительна. Проверьте сетевые настройки хоста или системы.",
+        "serverError.upstream.http": "Служба изображений вернула HTTP {status}: {detail}",
+        "serverError.upstream.httpNoDetail": "Служба изображений вернула HTTP {status}.",
+        "serverError.upstream.invalidJson": "Служба изображений вернула ответ, который не является JSON.",
+        "serverError.upstream.invalidResponse": "В ответе {service} отсутствует {field}.",
+        "serverError.upstream.tooLarge": "Ответ службы изображений превысил ограничение размера.",
+        "serverError.provider.notFound": "Выбранный поставщик изображений не найден.",
+        "serverError.provider.missingBaseUrl": "Сначала укажите URL API.",
+        "serverError.provider.missingKey": "У поставщика изображений «{provider}» нет ключа API.",
+        "serverError.provider.missingKeyWithRef": "У поставщика изображений «{provider}» нет ключа API (учётные данные {ref}).",
+        "serverError.provider.invalidProbe": "Этот путь проверки не входит в план определения для этого адреса.",
+        "serverError.models.unsupported": "Этот поставщик не предоставляет список моделей.",
+        "serverError.models.notFound": "У этого адреса нет эндпоинта списка моделей (HTTP 404). Введите ID модели вручную.",
+        "serverError.adapter.unknownProtocol": "Неподдерживаемый протокол изображений: {protocol}. Доступны: {available}.",
+        "serverError.adapter.notFound": "Адаптер изображений не найден: {adapter}. Доступны: {available}.",
+        "serverError.adapter.noProtocol": "У провайдера {provider} не выбран протокол API: выберите его в «Настройки → Модели изображений» или нажмите «Определить протокол».",
+        "serverError.config.credentialsUnavailable": "Служба учётных данных недоступна, поэтому ключ API нельзя сохранить безопасно.",
+        "serverError.config.credentialSaveFailed": "Не удалось сохранить ключ API: {message}",
+        "serverError.config.legacyKeyMigrationFailed": "Не удалось перенести старый ключ API: {message}",
+        "serverError.config.writeFailed": "Не удалось сохранить настройки изображений: {message}",
+        "serverError.request.methodNotAllowed": "Этот метод запроса не разрешён.",
+        "serverError.request.bodyTooLarge": "Тело запроса слишком велико.",
+        "serverError.request.invalidJson": "Тело запроса не является допустимым JSON.",
+        "quality.off": "Выкл.",
+        "quality.low": "Низкое",
+        "quality.medium": "Среднее",
+        "quality.high": "Высокое",
+        "quality.xhigh": "Очень высокое",
+        "quality.max": "Максимум",
+        "quality.auto": "Авто",
+        "quality.standard": "Стандартное",
+        "quality.hd": "HD",
+        "quality.default": "По умолчанию",
+        "quality.quality": "Высокое качество",
+        "quality.turbo": "Турбо",
+        "form.modelMappingParse": "Разобрать workflow",
+        "form.modelMappingParsing": "Разбор…",
+        "form.modelMappingFailed": "Не удалось разобрать",
+        "form.modelMappingFormatApi": "Формат API",
+        "form.modelMappingFormatUi": "Формат UI",
+        "form.modelMappingSampler": "Сэмплер",
+        "form.modelMappingAmbiguousImage": "Найдено несколько входов для изображений. Используйте {{image}} для одного референса или нумеруйте их как {{image_1}}, {{image_2}} и т. д.",
+        "form.modelAutoInjectHint": "Промпты подставляются автоматически. Размер и доступные уровни качества настраиваются в меню выбора модели.",
+        "param.steps": "Шаги",
+        "param.cfg": "Сила промпта",
+        "param.sampler_name": "Сэмплер",
+        "param.scheduler": "Планировщик",
+        "param.denoise": "Перерисовка",
+        "param.batch_size": "Размер пакета",
+        "param.guidance": "Сила наведения",
+        "param.cfg.desc": "Насколько промпт управляет изображением; слишком высоко — жёстко, слишком низко — уходит в сторону",
+        "param.sampler_name.desc": "Алгоритм сэмплирования, определяющий сходимость и текстуру",
+        "param.scheduler.desc": "Расписание шума; вместе с сэмплером задаёт ритм удаления шума",
+        "param.denoise.desc": "Доля исходного изображения, которая сохраняется; 1 — полная перерисовка",
+        "param.batch_size.desc": "Сколько изображений за запуск; больше — больше видеопамяти",
+        "param.guidance.desc": "Коэффициент наведения для дистиллированных моделей, обычно около 1",
+        "param.steps.desc": "Шаги сэмплирования; больше шагов — больше деталей и времени",
+        "param.seed.desc": "Сид; тот же сид и те же настройки дают ту же картинку",
+        "seat.sizeAspect": "Пропорции",
+        "seat.sizeTier": "Уровень",
+        "seat.sizePreset": "Пресет",
+        "seat.sizeCustom": "Свой",
+        "seat.sizeStrict": "Строго",
+        "seat.sizeStrictHint": "Размер результата принудительно задаётся; без размера в запросе не действует",
+        "seat.sizePromptHint": "Модель не принимает размер; он добавляется в промпт",
+        "seat.sizeHint.ratioOnly": "Разрешение зависит от пропорций",
+        "seat.sizeHint.fixedPixels": "Разрешение задаёт платформа: core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "Модель не принимает размер",
+        "seat.sizeHint.modelDecides": "Без размера выбирает модель",
+        "form.sizeParamsHint": "Как передавать размер, решает адаптер; здесь можно переопределить, пусто — значение по умолчанию.",
+        "form.sizeMode": "Кодирование",
+        "form.sizeModeDefault": "Как по умолчанию",
+        "form.sizeModeWhString": "size = ШxВ",
+        "form.sizeModeWhFields": "поля width + height",
+        "form.sizeModeAspect": "Соотношение сторон",
+        "form.sizeModeTier": "Название ступени",
+        "form.sizeModePrompt": "Дописать в промпт",
+        "form.sizeField": "Имя параметра",
+        "form.sizeFieldHint": "Пусто — значение по умолчанию; поддерживаются пути вида a.b.c.",
+        "form.sizeSeparator": "Разделитель",
+        "form.sizeSeparatorCustom": "Другой",
+        "form.sizeSecond": "Второе поле",
+        "form.sizeSecondHint": "Необязательно: отправить пропорцию или ступень в другое поле; пусто — не отправлять.",
+        "form.sizeFieldWidth": "Имя параметра: ширина",
+        "form.sizeFieldHeight": "Имя параметра: высота",
+        "form.sizeFieldAspect": "Имя параметра: пропорция",
+        "form.sizeFieldResolution": "Имя параметра: разрешение",
+        "seat.sizeAutoHelp": "Включено — модель сама подбирает размер под запрос.",
+        "seat.sizeStrictHelp": "Принудительно приводит к заданному размеру (оригинал сохраняется).",
+        "form.paramSize": "Размер",
+        "form.paramQuality": "Качество",
+        "form.paramPrompt": "Промпт",
+        "form.paramNegative": "Негативный промпт",
+        "form.paramModel": "Модель",
+        "form.paramN": "Количество",
+        "form.paramImage": "Референсное изображение",
+        "form.paramLock": "Заблокировать ключ",
+        "form.lockOn": "Заблокировано: настройка пропускает",
+        "form.lockOff": "Разблокировано: настройка перезапишет",
+        "form.inputSettings": "Настройки ввода",
+        "form.outputSettings": "Настройки вывода",
+        "form.paramsCommon": "Общие",
+        "form.paramName": "Имя параметра",
+        "form.paramType": "Тип",
+        "form.paramDefault": "По умолчанию",
+        "form.paramDescription": "Описание",
+        "form.paramExpose": "Показывать",
+        "form.paramOptions": "Варианты",
+        "form.paramNameHint": "Имя поля в теле запроса; строку промпта можно только переименовать",
+        "form.paramDescriptionHint": "Показывается чат-модели",
+        "form.paramExposeHint": "Только показанные строки можно менять через params",
+        "form.paramOptionLabel": "Название варианта",
+        "form.paramOptionValue": "Значение",
+        "form.paramOptionDefault": "По умолчанию",
+        "form.paramAddOption": "Добавить вариант",
+        "form.paramRemoveOption": "Удалить этот вариант",
+        "form.paramActions": "Действия",
+        "form.paramRowLockHint": "Заблокировано: настройка её не изменит",
+        "form.paramAdd": "Добавить параметр",
+        "form.paramRemove": "Удалить параметр",
+        "form.paramConfirmRemove": "Удалить?",
+        "form.paramDescPrompt": "Промпт изображения",
+        "form.paramDescNegative": "Чего не должно быть",
+        "form.paramDescModel": "Имя модели в запросе",
+        "form.paramDescN": "Изображений за запрос",
+        "form.paramNameHintWorkflow": "Имя параметра workflow — только ключ для чат-модели",
+        "form.paramNameRequired": "Имя параметра не может быть пустым; без него в запросе нет имени модели и эту модель нельзя отправить",
+        "form.paramWorkflowTableHint": "Откройте параметр рабочего процесса для изменения моделью чата.",
+        "form.paramsEmptyWorkflow": "Параметры ещё не разобраны. Вставьте workflow и нажмите «Разобрать workflow».",
+        "form.paramsEmpty": "У этой модели пока нет настраиваемых параметров. Нажмите «Добавить параметр», чтобы создать.",
+        "form.a1111ParamRowsHint": "Значения по умолчанию отправляются с запросом; очистите — возьмётся настройка WebUI",
+        "form.qualitySupported": "Поддерживает качество",
+        "form.qualityField": "Имя параметра",
+        "form.qualityOptionLabel": "Название ступени",
+        "form.qualityOptionValue": "Значение",
+        "form.qualityOptionDefault": "По умолчанию",
+        "form.qualityAddOption": "Добавить ступень",
+        "form.qualityRemoveOption": "Удалить эту ступень",
+        "form.imageAs": "Кодирование",
+        "form.imageField": "Имя поля",
+        "form.imageSupported": "Поддерживает референсное изображение",
+        "form.imageMode": "Несколько изображений",
+        "form.imageModeSingle": "По одной",
+        "form.imageModeArray": "Массив",
+        "form.imageModeNumbered": "По номерам",
+        "form.imageModeHint": "По одной — одно поле; массив — все изображения в этом поле; по номерам — name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Сначала добавьте модель",
+        "form.bulkConfigureAll": "Настроить все модели",
+        "form.bulkConfiguring": "Настройка…",
+        "form.configureOne": "Настроить",
+        "form.lockAll": "Заблокировать всё",
+        "form.unlockAll": "Разблокировать всё",
+        "form.bulkConfigDone": "Настроено моделей: {count}; у {unmatched} нет отдельного правила — используются значения протокола (не записаны, не заблокированы)",
+        "form.bulkConfigNone": "Для этих моделей нет отдельного правила: действуют значения протокола, ничего не записано и не заблокировано",
+        "form.bulkConfigSkipped": "Все ключи заблокированы — настройка ничего не записала",
+        "errors.detectRule": "Не удалось определить правила",
+        "form.protocolMore": "Ещё протоколы…",
+        "form.detectProtocol": "Определить протокол",
+        "form.detectProtocolBusy": "Определение…",
+        "form.detectProtocolTrying": "Проверяем {path}…",
+        "form.detectProtocolLastTried": "; последняя попытка: {path}",
+        "form.detectProtocolMatched": "Определено: {protocol}",
+        "form.detectProtocolCompatible": "Адрес отвечает: {protocol}",
+        "form.detectProtocolCustom": "Протокол не распознан: включён «Свой» с заполненными адресами",
+        "form.detectProtocolProbe": "Определено: {protocol} ({probe} вернул {shape})",
+        "form.detectProtocolVerified": "URL соответствует шаблону {protocol}",
+        "form.detectProtocolVerifiedProbe": "Список моделей доступен ({probe} вернул {shape})",
+        "form.detectProtocolMismatch": "Адрес не похож на {protocol} — выбор не изменён",
+        "form.detectProtocolMismatchSuggested": "Адрес похож не на {protocol}, а на {suggested}. Выбор не изменён.",
+        "form.detectProtocolNoKey": "Нет доступного ключа API (не заполнен или не удалось получить): {probe} не может пройти аутентификацию",
+        "form.detectProtocolAuthFailed": "Ошибка аутентификации ({probe} вернул {status}): ключ недействителен, отсутствует или без прав",
+        "form.detectProtocolNoEndpoint": "По этому адресу нет такого эндпоинта ({probe} вернул {status})",
+        "form.detectProtocolUnreachable": "Не удалось подключиться к {url}. Убедитесь, что служба запущена, и повторите попытку.",
+        "form.detectProtocolTimeout": "Истекло время ожидания подключения к {url}. Проверьте сеть или прокси и повторите попытку.",
+        "form.detectProtocolHttpError": "Сервер вернул {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; включён «Свой» с заполненными адресами",
+        "form.probeShape.openai-data": "список data",
+        "form.probeShape.gemini-models": "список models",
+        "form.probeShape.array": "массив",
+        "form.probeShape.object": "JSON-объект",
+        "errors.detectProtocol": "Не удалось определить протокол",
+        "protocolGroup.general": "Общие",
+        "protocolGroup.gateway": "Шлюзы",
+        "protocolGroup.native": "Собственные API",
+        "protocolGroup.local": "Локально",
+        "protocolGroup.async": "Асинхронно",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+      "pt": {
+        "canvas.retired": "Modelo desativado em {date}. Escolha outro.",
+        "canvas.layout": "Layout MOSS",
+        "canvas.negative": "Permitir instruções negativas",
+        "canvas.tail": "Apenas quadro final (1)",
+        "canvas.title": "Recursos do InfCanvas",
+        "canvas.inherit": "Usar protocolo",
+        "canvas.auto": "Detecção automática",
+        "canvas.manual": "Manual",
+        "canvas.batch": "Detectar para o InfCanvas",
+        "canvas.detect": "Detectar modelo",
+        "canvas.noMatch": "Sem correspondência. Configure manualmente.",
+        "canvas.protected": "Valores manuais protegidos. Mude para detecção automática para substituir.",
+        "canvas.result": "Detectados {count}, desconhecidos {unmatched}, manuais mantidos {skipped}. Salve para aplicar.",
+        "canvas.help": "Só InfCanvas. Detecção local por ID e apelido. O protocolo e as entradas limitam as funções. 0 desativa referências. Duração vazia usa o protocolo.",
+        "canvas.proposed": "Sugestão não aplicada",
+        "canvas.generate": "Gerar só com texto",
+        "canvas.mask": "Repintura local",
+        "canvas.outpaint": "Expandir imagem",
+        "canvas.maskHelp": "Máscaras exigem API de edição. No ComfyUI use o original e depois uma entrada chamada Mask.",
+        "canvas.images": "Máx. de imagens",
+        "canvas.videos": "Máx. de vídeos",
+        "canvas.audios": "Máx. de áudios",
+        "canvas.duration": "Duração máx. (s)",
+        "canvas.frameDuration": "Início e fim máx. (s)",
+        "canvas.multiVideoDuration": "Vários vídeos máx. (s)",
+        "nav": "Modelos de imagem",
+        "media.audio": "Modelos de áudio",
+        "media.audioType": "Tipo de áudio",
+        "media.audioType.speech": "Voz",
+        "media.audioType.music": "Música",
+        "media.audioType.soundEffects": "Efeitos sonoros",
+        "media.modelConfigBulk": "As configurações de entrada de {count} modelos foram preenchidas.",
+        "media.modelConfigured": "As configurações de entrada do modelo foram preenchidas.",
+        "media.modelConfigNoChanges": "As configurações de entrada atuais foram mantidas.",
+        "media.modelConfigNoDefaults": "Este modelo não tem parâmetros que possam ser preenchidos automaticamente.",
+        "media.modelConfigNeedsRequest": "Primeiro, informe um caminho de solicitação e um corpo JSON válidos nas configurações do provedor.",
+        "media.modelConfigNeedsWorkflow": "Primeiro, cole um fluxo de trabalho do ComfyUI no formato de API.",
+        "media.requestOverride": "Configurações de solicitação do modelo",
+        "media.video": "Modelos de vídeo",
+        "media.speechDelivery": "Expressão vocal",
+        "media.speechDeliveryPreset": "Predefinição de expressão",
+        "media.speechDeliveryDefault": "Padrão da predefinição ({mode})",
+        "media.speechDeliveryMode.none": "Somente leitura",
+        "media.speechDeliveryMode.tags": "Etiquetas no texto",
+        "media.speechDeliveryMode.separated": "Instrução delimitada",
+        "media.speechDeliveryMode.instructions": "Instrução de expressão separada",
+        "media.speechDeliveryMode.emotion": "Opções de emoção",
+        "media.speechDeliveryMode.voices": "Somente vozes selecionadas",
+        "media.speechDeliveryVoice": "Aceita expressão",
+        "media.speechDeliveryNoVoices": "Primeiro, adicione vozes nas configurações de voz.",
+        "media.referenceAudio": "Áudio de referência",
+        "media.referenceAudio.enabled": "Aceita áudio de referência",
+        "media.referenceInput.cardinality": "Formato do valor",
+        "media.referenceInput.single": "Valor único",
+        "media.referenceInput": "Entrada de imagens de referência",
+        "media.referenceInput.none": "Sem suporte",
+        "media.referenceInput.modes": "Usos das imagens de referência",
+        "media.referenceInput.firstFrame": "Quadro inicial ({count} imagem)",
+        "media.referenceInput.firstLastFrames": "Quadros inicial e final ({count} imagens)",
+        "media.referenceInput.guidance": "Orientação visual (até {count} imagens)",
+        "media.referenceInput.url": "URL HTTP(S)",
+        "media.referenceInput.base64": "Base64 (sem prefixo)",
+        "media.referenceInput.dataUrl": "URL de dados (com tipo MIME)",
+        "media.referenceInput.json": "JSON de imagens de referência",
+        "media.referenceInput.jsonHint": "O objeto é mesclado ao corpo da solicitação quando há referências. Use {single} para uma imagem ou {multiple} como valor independente para uma lista.",
+        "media.referenceInput.hint": "Use {image} para a primeira imagem ou {images} como valor independente para uma lista no corpo JSON.",
+        "media.videoReference": "Vídeo de referência",
+        "media.videoReference.input": "Entrada de vídeo de referência",
+        "media.videoReference.enabled": "Ativar vídeo de referência",
+        "media.videoReference.sources": "Origens de vídeo compatíveis",
+        "media.videoReference.local": "Arquivo local",
+        "media.videoReference.https": "URL HTTPS",
+        "media.videoReference.asset": "ID do recurso ({scheme})",
+        "media.videoReference.maxCount": "Máximo de vídeos",
+        "media.videoReference.formats": "Formatos compatíveis",
+        "media.videoReference.duration": "Duração por clipe (segundos)",
+        "media.videoReference.totalDuration": "Duração total máxima (segundos)",
+        "media.videoReference.imageModes": "Usos compatíveis das imagens de referência",
+        "media.videoReference.requiredImages": "Imagens de referência necessárias",
+        "media.videoReference.json": "JSON do vídeo de referência",
+        "media.videoReference.jsonHint": "O objeto é mesclado ao corpo da solicitação quando há vídeos de referência. Use {single} para o primeiro vídeo ou {multiple} como valor independente para uma lista.",
+        "media.videoReference.hint": "Use {single} para o primeiro URL de vídeo ou {multiple} como valor independente para uma lista no corpo JSON.",
+        "media.baseUrlRequired": "Informe o endereço da API.",
+        "media.models": "Modelos de mídia",
+        "media.category.image": "Imagem",
+        "media.category.audio": "Áudio",
+        "media.category.video": "Vídeo",
+        "media.audioSettings": "Configurações de áudio",
+        "media.videoSettings": "Configurações de vídeo",
+        "media.baselineValue": "{label} ({value})",
+        "media.normalSpeed": "Velocidade normal",
+        "media.originalVolume": "Volume original",
+        "media.originalPitch": "Tom original",
+        "media.durationFromPrompt": "Conforme o prompt",
+        "media.sampleRateByFormat": "Conforme o formato de áudio",
+        "media.optionAutoAria": "Escolher {label} automaticamente",
+        "media.optionAutoHelp": "O modelo de chat escolhe o valor de acordo com o pedido do usuário.",
+        "media.preview.unavailable": "Não foi possível reproduzir este arquivo no chat.",
+        "media.preview.duration": "Duração {time}",
+        "media.notConfigured": "Não configurado",
+        "media.back": "Voltar",
+        "media.emptyPresets": "Nenhuma predefinição de provedor disponível.",
+        "media.catalogHint": "Escolha uma predefinição e informe a chave de API e o endereço necessário.",
+        "media.localHint": "Conecte um serviço neste computador ou na rede local. Deixe a chave em branco se o serviço dispensar autenticação.",
+        "media.keyOptional": "Deixe em branco se a autenticação for dispensável",
+        "media.customJson": "JSON personalizado",
+        "media.customHint": "Conecte um gateway compatível ou configure seu próprio endpoint JSON POST.",
+        "media.workflowHint": "Exporte o fluxo no formato API do ComfyUI. Insira {prompt} em um campo de texto e use um nó que salve áudio ou vídeo.",
+        "media.requestPath": "Endereço da solicitação",
+        "media.requestBody": "Corpo da solicitação JSON",
+        "media.picker.filtered": "Foram filtrados {count} modelos que talvez não sejam compatíveis com este tipo de mídia",
+        "media.requestParamsInvalid": "Verifique se os nomes estão preenchidos e são exclusivos e se cada valor corresponde ao seu tipo.",
+        "media.requestTemplateHint": "Use {prompt} e {model} em strings JSON para inserir o prompt e o ID do modelo.",
+        "media.returnFormat": "Formato da resposta",
+        "media.response.binary": "Arquivo binário",
+        "media.response.url": "URL de download no JSON",
+        "media.response.base64": "Base64 no JSON",
+        "media.responsePath": "Caminho do campo de resposta JSON",
+        "media.clearCredentials": "Limpar as credenciais extras salvas",
+        "media.workspaceId": "ID do espaço de trabalho",
+        "media.workspaceRequired": "Informe um ID de espaço de trabalho válido ou o URL completo da API nas configurações personalizadas.",
+        "serverError.media.elevenLabsKeyRequired": "Informe uma chave de API da ElevenLabs para obter a lista de modelos.",
+        "serverError.media.elevenLabsKeyRejected": "A ElevenLabs rejeitou a chave de API. Verifique a chave e as permissões para listar modelos.",
+        "serverError.media.elevenLabsWorkspace": "A ElevenLabs não encontrou o espaço de trabalho. Verifique se a chave de API pertence ao espaço associado a este URL.",
+        "form.fetchPresetModels": "Obter modelos predefinidos",
+        "form.choosePresetModels": "Selecionar modelos predefinidos",
+        "media.customVoice": "Voz personalizada",
+        "media.voiceId": "ID de voz",
+        "form.unnamedModel": "Modelo sem nome {index}",
+        "media.credentialEnter": "Informe {name}",
+        "media.credentialSaved": "Salvo (deixe em branco para manter)",
+        "media.credentialDocs": "Obter",
+        "media.sectionIntro": "Adicione uma chave de API na nuvem ou conecte um serviço de geração local.",
+        "media.protocolUnknown": "O endereço não corresponde a uma única predefinição. Selecione o protocolo de API compatível com o serviço.",
+        "media.empty": "Ainda não há modelos. Adicione um em Configurações → {section}.",
+        "media.loading": "Carregando modelos…",
+        "media.retry": "Tentar novamente",
+        "media.configHttp": "Falha na solicitação de configuração de mídia (HTTP {status})",
+        "section.title": "Modelos de imagem",
+        "section.intro": "Adicione uma chave de API na nuvem ou conecte um serviço de imagens neste computador ou na sua rede local.",
+        "section.unnamedProvider": "Provedor sem nome",
+        "tag.local": "Local",
+        "tag.custom": "Personalizado",
+        "status.ready": "Pronto",
+        "status.missingLocal": "Falta a URL da API ou o modelo",
+        "status.missingCloud": "Falta a URL da API, a chave ou o modelo",
+        "status.missingConfig": "Não configurado",
+        "action.edit": "Editar",
+        "action.delete": "Excluir",
+        "action.addProvider": "Adicionar provedor",
+        "delete.title": "Excluir {name}?",
+        "delete.description": "Excluir {name} remove o provedor e os modelos desta configuração e apaga a chave de API salva.",
+        "delete.confirm": "Excluir {name}",
+        "form.displayName": "Nome de exibição",
+        "form.baseUrl": "URL da API",
+        "form.protocol": "Protocolo da API",
+        "form.protocolUnset": "Não selecionado",
+        "form.protocolRequired": "Nenhum protocolo de API selecionado ainda: escolha um ou use «Detectar protocolo».",
+        "form.convertToCustom": "Mudar para API personalizada",
+        "form.convertToCustomHint": "Mude para editar o protocolo, a autenticação e os formatos de resposta padrão do provedor. O endereço, os modelos de campo e os modelos do preset são mantidos.",
+        "form.convertToCustomConfirm": "Mudar assim mesmo",
+        "form.convertToCustomWarning": "Atenção: mudar para API personalizada é irreversível; para voltar ao preset, adicione-o de novo pelo catálogo.",
+        "form.convertedHint": "Mudado para API personalizada — guarde para aplicar",
+        "form.protocolRoutes": "Endereços do protocolo",
+        "form.protocolSettings": "Configurações do protocolo",
+        "form.protocolOption.edit": "Endpoint de imagem para imagem",
+        "form.protocolOption.edit.edits": "/images/edits separado",
+        "form.protocolOption.edit.same": "Mesmo /images/generations",
+        "form.protocolOption.edit.none": "Sem edição de imagem",
+        "form.protocolOption.editHint": "Para onde vão as requisições de edição: escolha Mesmo se o provedor só expõe /images/generations, ou Sem edição de imagem se não houver edição.",
+        "form.auth": "Autenticação",
+        "form.auth.bearer": "Authorization: Bearer <key>",
+        "form.auth.api-key": "api-key: <key>",
+        "form.auth.x-key": "x-key: <key>",
+        "form.auth.fal-key": "Authorization: Key <key>",
+        "form.auth.custom": "Cabeçalho personalizado",
+        "form.auth.none": "Sem autenticação",
+        "form.auth.basic": "HTTP Basic",
+        "form.auth.query": "Parâmetro de consulta",
+        "form.authQueryName": "Nome do parâmetro",
+        "form.authBasicCredential": "Credenciais (username:password)",
+        "form.operationOutput": "Formato de resposta de {operation}",
+        "form.outputPreset.inherit": "Herdar do provedor",
+        "form.outputPreset.protocol": "Padrão do protocolo",
+        "form.outputPreset.customJson": "JSON personalizado",
+        "form.outputPreset.jsonExample": "O exemplo usa OpenAI Images. Ajuste path e as ao campo de imagem e ao tipo dele na resposta da sua API.",
+        "form.outputPreset.required": "Escolha um formato de resposta para {operation}.",
+        "form.outputPreset.invalidJson": "Insira um objeto JSON válido ou uma lista não vazia para a resposta de {operation}.",
+        "form.outputPreset.openai": "OpenAI Images",
+        "form.outputPreset.binary": "Imagem binária",
+        "form.outputPreset.image-url": "URL da imagem",
+        "form.outputPreset.image-base64": "Imagem Base64",
+        "form.outputPreset.task-location": "Tarefa assíncrona (Location)",
+        "form.outputPreset.task-json": "Tarefa assíncrona (ID JSON)",
+        "form.outputPreset.customLegacy": "Personalizado (de configuração antiga)",
+        "form.outputPreset.customLegacyHint": "Este valor foi escrito à mão anteriormente e é mantido como está. Escolha um ajuste acima para substituí-lo.",
+        "form.saving": "Salvando…",
+        "serverError.provider.invalidAuth": "Verifique o método de autenticação e os campos.",
+        "serverError.provider.invalidOperations": "Verifique a configuração das operações. {message}",
+        "form.authHint": "Qual cabeçalho leva a chave: a maioria dos serviços usa Authorization: Bearer, os no estilo Azure usam api-key; Personalizado aceita qualquer nome de cabeçalho e prefixo.",
+        "form.authHeader": "Nome do cabeçalho",
+        "form.authPrefix": "Prefixo",
+        "form.route.generate": "Texto para imagem",
+        "form.route.edit": "Imagem para imagem",
+        "form.route.models": "Listar modelos",
+        "form.routeUnsupported": "Não suportado",
+        "form.customProtocol": "Personalizado",
+        "form.hostModel": "Modelo host",
+        "form.hostModelHint": "A API Responses precisa de um modelo principal que possa chamar a ferramenta de imagem.",
+        "form.apiKey": "Chave de API",
+        "form.keyLocalOptional": "Opcional para serviços locais sem autenticação",
+        "form.keyEnter": "Insira a chave de API",
+        "form.keyEnvSaved": "Usando a chave salva no ambiente",
+        "form.keySaved": "Deixe em branco para usar a credencial salva",
+        "form.modelDirectory": "Catálogo de modelos",
+        "form.modelDirectoryCustom": "Catálogo de modelos personalizado",
+        "form.modelDirectoryDefault": "Usando os modelos padrão do adaptador",
+        "form.fetchNeedsBaseUrl": "Insira a URL da API primeiro",
+        "form.fetching": "Obtendo…",
+        "form.fetchModels": "Obter modelos disponíveis",
+        "form.modelId": "ID do modelo",
+        "form.reorderModel": "Reordenar modelo",
+        "form.reorderModelHelp": "Arraste para reordenar ou use as teclas de seta para cima e para baixo.",
+        "form.deleteModel": "Remover modelo",
+        "form.modelOptions": "Opções do modelo",
+        "form.modelOptionsUnsupported": "Fluxos de trabalho personalizados só estão disponíveis na implantação ComfyUI",
+        "form.modelWorkflow": "Fluxo de trabalho personalizado (formato API do ComfyUI)",
+        "form.modelWorkflowPlaceholder": "No ComfyUI use Exportar (API) e cole o JSON aqui · Deixe vazio para usar o fluxo integrado conforme o tipo do modelo.",
+        "form.modelOptionsDone": "Concluído",
+        "form.modelWorkflowSample": "Inserir modelo de exemplo",
+        "form.modelEmpty": "O seletor de modelos ficará vazio. Adicione pelo menos um ID de modelo ao catálogo primeiro.",
+        "form.addModel": "Adicionar modelo",
+        "form.advanced": "Configurações avançadas",
+        "form.addMode": "Forma de adicionar",
+        "form.modeCatalog": "Provedor de modelos",
+        "form.modeCustom": "API personalizada",
+        "form.modeLocal": "Modelo local",
+        "form.modeCatalogHint": "Escolha uma plataforma oficial ou de grande porte na lista integrada (OpenAI, Volcengine Ark, Alibaba Cloud Bailian e outras) e adicione a chave de API.",
+        "form.modeCustomHint": "Conecte uma API externa ou local de geração de imagens e configure endpoints, autenticação, parâmetros e formatos de resposta.",
+        "form.modeLocalHint": "Conecte um serviço de imagens neste computador ou na sua rede local. Serviços locais sem autenticação podem deixar a chave de API em branco.",
+        "form.provider": "Provedor",
+        "form.providerWebsite": "Obter a chave de API",
+        "form.providerDocs": "Guia de instalação",
+        "form.localDeployer": "Implantação local",
+        "form.localPresetsMissing": "O host não enviou a lista de implantações locais. Recarregue a página e tente novamente.",
+        "form.providerUnrecognized": "Nenhum preset de provedor reconhecido: verifique o protocolo de API ou escolha em «Provedor de modelos» para uma experiência sem configuração.",
+        "form.save": "Salvar",
+        "form.cancel": "Cancelar",
+        "picker.title": "Escolher modelos",
+        "picker.close": "Fechar",
+        "picker.description": "Estes são os modelos disponíveis neste provedor. Os modelos marcados compõem a lista.",
+        "picker.search": "Pesquisar modelos",
+        "picker.selectAll": "Selecionar tudo",
+        "picker.deselectAll": "Desmarcar tudo",
+        "picker.showAll": "Mostrar todos os modelos",
+        "picker.filtered": "Filtrados como prováveis não-imagens: {count}",
+        "picker.noMatches": "Nenhum modelo correspondente",
+        "picker.adopt": "Atualizar lista",
+        "picker.keepOne": "Mantenha pelo menos um modelo marcado.",
+        "seat.noMatches": "Nenhum modelo correspondente",
+        "seat.empty": "Ainda não há modelos. Adicione um em Configurações → Modelos de imagem.",
+        "seat.auto": "Automático",
+        "seat.fallback": "Modelo de imagem",
+        "seat.menuModel": "Modelo",
+        "seat.chooseModel": "Trocar modelo",
+        "seat.menuQuality": "Qualidade",
+        "seat.menuSize": "Tamanho",
+        "seat.promptSettings": "Configurações de prompt",
+        "seat.menuPromptPresets": "Predefinições de prompt",
+        "seat.aiOptimize": "Otimizar com IA",
+        "seat.promptOptimizationHelp": "A IA ajusta o prompt ao modelo atual. Com uma predefinição só otimiza o texto de {slot}. Sem esse marcador a otimização fica temporariamente desativada.",
+        "seat.editPromptPresets": "Editar predefinições",
+        "seat.addPromptPreset": "Adicionar predefinição",
+        "seat.presetName": "Nome da predefinição",
+        "seat.presetPlaceholderHelp": "Use {slot} onde o modelo deve inserir texto. Sem ele a predefinição é usada como está.",
+        "seat.presetContent": "Conteúdo da predefinição",
+        "seat.promptOptimizationUsage": "Usa mais cota",
+        "seat.notSelected": "Não selecionado",
+        "seat.on": "Ativado",
+        "seat.off": "Desativado",
+        "seat.sizeAutoValue": "Automático",
+        "seat.sizeAutoHint": "Deixe o modelo escolher o tamanho",
+        "seat.sizeAutoAria": "Tamanho automático",
+        "seat.width": "Largura",
+        "seat.height": "Altura",
+        "seat.searchAria": "Pesquisar modelos de imagem",
+        "seat.searchPlaceholder": "Pesquisar modelos",
+        "seat.clearSearch": "Limpar pesquisa",
+        "seat.menuAria": "Modelos de imagem",
+        "seat.choose": "Escolher um modelo de imagem",
+        "seat.triggerAria": "Modelo de imagem: {model}",
+        "seat.triggerAriaQuality": "Modelo de imagem: {model}, qualidade {quality}",
+        "seat.settingsAria": "Configurações de imagem",
+        "seat.settings": "Configurações",
+        "seat.moreSettings": "Mais ajustes",
+        "seat.outputLimit": "Limitar quantidade de resultados",
+        "seat.outputLimitHelp": "Limita os resultados à quantidade solicitada. Em caso de falha confirmada, o modelo pode ajustar os parâmetros e tentar novamente até 3 vezes por resultado.",
+        "seat.proactiveRead": "Leitura proativa",
+        "seat.proactiveReadHelp": "Permite que o modelo examine os seus arquivos enviados quando necessário.",
+        "seat.qualityWarning": "Consome a cota mais rápido",
+        "seat.levelsCount": "{count} níveis",
+        "seat.levelsNone": "Não suportado",
+        "seat.sizeTitle": "Configurações de tamanho",
+        "seat.back": "Voltar",
+        "seat.modelAutoHint": "Deixe o modelo escolher",
+        "errors.loadConfig": "Não foi possível carregar as configurações de imagem: HTTP {status}",
+        "errors.loadConfigDetail": "Não foi possível carregar as configurações de imagem: {message}",
+        "errors.saveConfig": "Não foi possível salvar as configurações de imagem: HTTP {status}",
+        "errors.saveConfigDetail": "Não foi possível salvar as configurações de imagem: {message}",
+        "errors.saveFailed": "Não foi possível salvar as configurações de imagem",
+        "errors.fetchModels": "Não foi possível obter a lista de modelos: HTTP {status}",
+        "errors.fetchModelsDetail": "Não foi possível obter a lista de modelos: {message}",
+        "errors.noModels": "O serviço não retornou modelos. Insira um ID de modelo manualmente.",
+        "errors.localUnreachable": "Não foi possível conectar ao serviço local do plugin. Verifique se o host do DSH está em execução.",
+        "errors.localTimeout": "O serviço local expirou. Tente novamente.",
+        "serverError.network.format": "Falha na requisição de rede para {host}: {cause} ({via}). {hint}",
+        "serverError.network.viaDirect": "conexão direta",
+        "serverError.network.viaIndirect": "via configuração de rede do sistema",
+        "serverError.network.hint.timeout": "Tempo limite de conexão TCP.",
+        "serverError.network.hint.dns": "Falha na resolução DNS. Verifique o domínio ou o DNS.",
+        "serverError.network.hint.connection": "Conexão recusada ou redefinida. A porta pode estar fechada ou o serviço encerrou a conexão.",
+        "serverError.network.hint.tls": "Falha na verificação do certificado TLS. Ele pode estar expirado ou ser autoassinado.",
+        "serverError.network.timeout": "A solicitação para {host} expirou.",
+        "serverError.network.routeInvalid": "A configuração de conexão de rede não é válida. Verifique as configurações de rede do host ou do sistema.",
+        "serverError.upstream.http": "O serviço de imagens retornou HTTP {status}: {detail}",
+        "serverError.upstream.httpNoDetail": "O serviço de imagens retornou HTTP {status}.",
+        "serverError.upstream.invalidJson": "O serviço de imagens retornou uma resposta que não é JSON.",
+        "serverError.upstream.invalidResponse": "A resposta de {service} não inclui {field}.",
+        "serverError.upstream.tooLarge": "A resposta do serviço de imagens excedeu o limite de tamanho.",
+        "serverError.provider.notFound": "O provedor de imagens selecionado não foi encontrado.",
+        "serverError.provider.missingBaseUrl": "Insira a URL da API primeiro.",
+        "serverError.provider.missingKey": "O provedor de imagens “{provider}” não tem chave de API.",
+        "serverError.provider.missingKeyWithRef": "O provedor de imagens “{provider}” não tem chave de API (credencial {ref}).",
+        "serverError.provider.invalidProbe": "Esse caminho de sondagem não faz parte do plano de detecção deste endereço.",
+        "serverError.models.unsupported": "Este provedor não expõe uma lista de modelos.",
+        "serverError.models.notFound": "Este endereço não tem endpoint de lista de modelos (HTTP 404). Digite o ID do modelo manualmente.",
+        "serverError.adapter.unknownProtocol": "Protocolo de imagem não suportado: {protocol}. Disponíveis: {available}.",
+        "serverError.adapter.notFound": "Adaptador de imagem não encontrado: {adapter}. Disponíveis: {available}.",
+        "serverError.adapter.noProtocol": "O provedor {provider} ainda não tem protocolo de API: escolha em Configurações → Modelos de imagem ou use «Detectar protocolo».",
+        "serverError.config.credentialsUnavailable": "O serviço de credenciais não está disponível, então a chave de API não pode ser armazenada com segurança.",
+        "serverError.config.credentialSaveFailed": "Não foi possível salvar a chave de API: {message}",
+        "serverError.config.legacyKeyMigrationFailed": "Não foi possível migrar a chave de API antiga: {message}",
+        "serverError.config.writeFailed": "Não foi possível salvar as configurações de imagem: {message}",
+        "serverError.request.methodNotAllowed": "Esse método de solicitação não é permitido.",
+        "serverError.request.bodyTooLarge": "O corpo da solicitação é muito grande.",
+        "serverError.request.invalidJson": "O corpo da solicitação não é um JSON válido.",
+        "quality.off": "Desativado",
+        "quality.low": "Baixa",
+        "quality.medium": "Média",
+        "quality.high": "Alta",
+        "quality.xhigh": "Muito alta",
+        "quality.max": "Máxima",
+        "quality.auto": "Automática",
+        "quality.standard": "Padrão",
+        "quality.hd": "HD",
+        "quality.default": "Padrão",
+        "quality.quality": "Alta qualidade",
+        "quality.turbo": "Turbo",
+        "form.modelMappingParse": "Analisar fluxo",
+        "form.modelMappingParsing": "Analisando…",
+        "form.modelMappingFailed": "Falha ao analisar",
+        "form.modelMappingFormatApi": "Formato API",
+        "form.modelMappingFormatUi": "Formato UI",
+        "form.modelMappingSampler": "Amostrador",
+        "form.modelMappingAmbiguousImage": "Há várias entradas de imagem. Use {{image}} para uma referência ou numere-as com {{image_1}}, {{image_2}} e assim por diante.",
+        "form.modelAutoInjectHint": "Os prompts são inseridos automaticamente. Ajuste o tamanho e os níveis de qualidade disponíveis no seletor de modelos.",
+        "param.steps": "Passos",
+        "param.cfg": "Intensidade do prompt",
+        "param.sampler_name": "Amostrador",
+        "param.scheduler": "Agendador",
+        "param.denoise": "Redesenho",
+        "param.batch_size": "Tamanho do lote",
+        "param.guidance": "Intensidade de orientação",
+        "param.cfg.desc": "Quanto o prompt restringe a imagem; alto demais fica rígido, baixo demais desvia",
+        "param.sampler_name.desc": "Algoritmo de amostragem que define convergência e textura",
+        "param.scheduler.desc": "Curva de ruído; com o amostrador define o ritmo de remoção de ruído",
+        "param.denoise.desc": "Quanto da imagem original é mantido; 1 redesenha por completo",
+        "param.batch_size.desc": "Imagens por execução; valores maiores usam mais VRAM",
+        "param.guidance.desc": "Escala de orientação para modelos destilados, normalmente perto de 1",
+        "param.steps.desc": "Passos de amostragem; mais passos dão mais detalhe e demoram mais",
+        "param.seed.desc": "Semente aleatória; a mesma semente e ajustes geram a mesma imagem",
+        "seat.sizeAspect": "Proporção",
+        "seat.sizeTier": "Nível",
+        "seat.sizePreset": "Predefinição",
+        "seat.sizeCustom": "Personalizado",
+        "seat.sizeStrict": "Estrito",
+        "seat.sizeStrictHint": "O resultado é forçado ao tamanho configurado; sem tamanho no pedido não se aplica",
+        "seat.sizePromptHint": "Este modelo não aceita tamanho; ele vai no prompt",
+        "seat.sizeHint.ratioOnly": "A resolução segue a proporção",
+        "seat.sizeHint.fixedPixels": "A resolução é fixa: core 1.5MP, sd3/ultra 1MP",
+        "seat.sizeHint.noSizeField": "Este modelo não aceita tamanho",
+        "seat.sizeHint.modelDecides": "Sem tamanho, o modelo escolhe",
+        "form.sizeParamsHint": "O adaptador decide como este modelo recebe o tamanho; sobrescreva aqui, deixe vazio para o padrão.",
+        "form.sizeMode": "Codificação",
+        "form.sizeModeDefault": "Seguir o padrão",
+        "form.sizeModeWhString": "size = LxA",
+        "form.sizeModeWhFields": "campos width + height",
+        "form.sizeModeAspect": "Proporção",
+        "form.sizeModeTier": "Nome do nível",
+        "form.sizeModePrompt": "Anexar ao prompt",
+        "form.sizeField": "Nome do parâmetro",
+        "form.sizeFieldHint": "Vazio para o padrão; aceita caminhos como a.b.c.",
+        "form.sizeSeparator": "Separador",
+        "form.sizeSeparatorCustom": "Personalizado",
+        "form.sizeSecond": "Segundo campo",
+        "form.sizeSecondHint": "Opcional: enviar a proporção ou o nível em outro campo; deixe vazio para não enviar.",
+        "form.sizeFieldWidth": "Nome do parâmetro: largura",
+        "form.sizeFieldHeight": "Nome do parâmetro: altura",
+        "form.sizeFieldAspect": "Nome do parâmetro: proporção",
+        "form.sizeFieldResolution": "Nome do parâmetro: resolução",
+        "seat.sizeAutoHelp": "Ativado, o modelo ajusta o tamanho conforme o pedido do usuário.",
+        "seat.sizeStrictHelp": "Força o tamanho configurado (o original é mantido).",
+        "form.paramSize": "Tamanho",
+        "form.paramQuality": "Qualidade",
+        "form.paramPrompt": "Prompt",
+        "form.paramNegative": "Prompt negativo",
+        "form.paramModel": "Modelo",
+        "form.paramN": "Quantidade",
+        "form.paramImage": "Imagem de referência",
+        "form.paramLock": "Bloquear esta chave",
+        "form.lockOn": "Bloqueada: a configuração ignora",
+        "form.lockOff": "Desbloqueada: a configuração sobrescreve",
+        "form.inputSettings": "Configurações de entrada",
+        "form.outputSettings": "Configurações de saída",
+        "form.paramsCommon": "Geral",
+        "form.paramName": "Nome do parâmetro",
+        "form.paramType": "Tipo",
+        "form.paramDefault": "Valor padrão",
+        "form.paramDescription": "Descrição",
+        "form.paramExpose": "Expor",
+        "form.paramOptions": "Opções",
+        "form.paramNameHint": "Nome do campo enviado no corpo; a linha do prompt só pode ser renomeada",
+        "form.paramDescriptionHint": "Mostrado ao modelo de conversa",
+        "form.paramExposeHint": "Só as linhas expostas podem ser ajustadas via params",
+        "form.paramOptionLabel": "Nome da opção",
+        "form.paramOptionValue": "Valor",
+        "form.paramOptionDefault": "Padrão",
+        "form.paramAddOption": "Adicionar opção",
+        "form.paramRemoveOption": "Remover esta opção",
+        "form.paramActions": "Ações",
+        "form.paramRowLockHint": "Bloqueada: a configuração não a altera",
+        "form.paramAdd": "Adicionar parâmetro",
+        "form.paramRemove": "Remover parâmetro",
+        "form.paramConfirmRemove": "Excluir?",
+        "form.paramDescPrompt": "Prompt da imagem",
+        "form.paramDescNegative": "O que deve ser evitado",
+        "form.paramDescModel": "Nome do modelo enviado na requisição",
+        "form.paramDescN": "Imagens por requisição",
+        "form.paramNameHintWorkflow": "O nome de um parâmetro de fluxo é só a chave vista pelo modelo",
+        "form.paramNameRequired": "O nome do parâmetro não pode ficar vazio; sem ele a requisição não leva nome de modelo e este modelo não pode ser enviado",
+        "form.paramWorkflowTableHint": "Exponha um parâmetro do fluxo para permitir que o modelo de chat o ajuste.",
+        "form.paramsEmptyWorkflow": "Nenhum parâmetro analisado ainda. Cole um fluxo de trabalho e clique em «Analisar fluxo».",
+        "form.paramsEmpty": "Este modelo ainda não tem parâmetros ajustáveis. Clique em «Adicionar parâmetro» para criar um.",
+        "form.a1111ParamRowsHint": "Os padrões são enviados com a requisição; limpe um valor para seguir a configuração do WebUI",
+        "form.qualitySupported": "Aceita qualidade",
+        "form.qualityField": "Nome do parâmetro",
+        "form.qualityOptionLabel": "Nome do nível",
+        "form.qualityOptionValue": "Valor",
+        "form.qualityOptionDefault": "Padrão",
+        "form.qualityAddOption": "Adicionar nível",
+        "form.qualityRemoveOption": "Remover este nível",
+        "form.imageAs": "Codificação",
+        "form.imageField": "Nome do campo",
+        "form.imageSupported": "Aceita imagem de referência",
+        "form.imageMode": "Várias imagens",
+        "form.imageModeSingle": "Uma só",
+        "form.imageModeArray": "Array",
+        "form.imageModeNumbered": "Numeradas",
+        "form.imageModeHint": "Uma só usa um campo; array põe todas as imagens nesse campo; numeradas expande em name / name_2 / name_3 …",
+        "form.detectNeedsModels": "Adicione um modelo primeiro",
+        "form.bulkConfigureAll": "Configurar todos os modelos",
+        "form.bulkConfiguring": "Configurando…",
+        "form.configureOne": "Configurar",
+        "form.lockAll": "Bloquear tudo",
+        "form.unlockAll": "Desbloquear tudo",
+        "form.bulkConfigDone": "Configurado(s) {count} modelo(s); {unmatched} sem regra própria usam os padrões do protocolo (não gravados, não bloqueados)",
+        "form.bulkConfigNone": "Estes modelos não têm regra própria: valem os padrões do protocolo, nada é gravado nem bloqueado",
+        "form.bulkConfigSkipped": "Todas as chaves estão bloqueadas — a configuração não gravou nada",
+        "errors.detectRule": "Falha na detecção de regras",
+        "form.protocolMore": "Mais protocolos…",
+        "form.detectProtocol": "Detectar protocolo",
+        "form.detectProtocolBusy": "Detectando…",
+        "form.detectProtocolTrying": "Tentando {path}…",
+        "form.detectProtocolLastTried": "; última tentativa: {path}",
+        "form.detectProtocolMatched": "Detectado: {protocol}",
+        "form.detectProtocolCompatible": "Endpoint responde: {protocol}",
+        "form.detectProtocolCustom": "Protocolo não reconhecido: mudado para Personalizado com as URL preenchidas",
+        "form.detectProtocolProbe": "Detectado: {protocol} ({probe} retornou {shape})",
+        "form.detectProtocolVerified": "A URL corresponde à predefinição {protocol}",
+        "form.detectProtocolVerifiedProbe": "Lista de modelos acessível ({probe} retornou {shape})",
+        "form.detectProtocolMismatch": "O endereço não parece {protocol} — seleção inalterada",
+        "form.detectProtocolMismatchSuggested": "O endereço não parece {protocol}, e sim {suggested}. Seleção inalterada.",
+        "form.detectProtocolNoKey": "Nenhuma chave de API utilizável (não preenchida ou não foi possível resolver): {probe} não consegue autenticar",
+        "form.detectProtocolAuthFailed": "Falha na autenticação ({probe} retornou {status}): a chave é inválida, está ausente ou não tem permissão",
+        "form.detectProtocolNoEndpoint": "Este endereço não tem esse endpoint ({probe} retornou {status})",
+        "form.detectProtocolUnreachable": "Não foi possível conectar a {url}. Verifique se o serviço está iniciado e tente novamente.",
+        "form.detectProtocolTimeout": "Tempo esgotado ao conectar a {url}. Verifique a rede ou o proxy e tente novamente.",
+        "form.detectProtocolHttpError": "O servidor retornou {status} ({probe})",
+        "form.detectProtocolIssueSuffix": "; {issue}",
+        "form.detectProtocolSwitchedToCustom": "; mudado para Personalizado com as URL preenchidas",
+        "form.probeShape.openai-data": "uma lista data",
+        "form.probeShape.gemini-models": "uma lista models",
+        "form.probeShape.array": "uma matriz",
+        "form.probeShape.object": "um objeto JSON",
+        "errors.detectProtocol": "Falha na detecção do protocolo",
+        "protocolGroup.general": "Gerais",
+        "protocolGroup.gateway": "Gateways",
+        "protocolGroup.native": "APIs nativas",
+        "protocolGroup.local": "Local",
+        "protocolGroup.async": "Assíncrono",
+        "protocol.openai-images": "OpenAI Images",
+        "protocol.openai-responses": "OpenAI Responses",
+        "protocol.openai-chat": "OpenAI Chat Completions",
+        "protocol.openrouter-images": "OpenRouter Images",
+        "protocol.google-gemini": "Google Gemini",
+        "protocol.recraft": "Recraft",
+        "protocol.ideogram": "Ideogram",
+        "protocol.stability": "Stability AI",
+        "protocol.dashscope-qwen-image": "Alibaba Qwen-Image",
+        "protocol.dashscope-wanx": "Alibaba Wanx",
+        "protocol.tokenhub-hy-image": "TokenHub Hy-Image",
+        "protocol.a1111": "AUTOMATIC1111",
+        "protocol.comfyui": "ComfyUI",
+        "protocol.swarmui": "SwarmUI",
+        "protocol.bfl": "Black Forest Labs",
+        "protocol.fal": "fal.ai",
+        "protocol.replicate": "Replicate",
+        "protocol.modelscope": "ModelScope",
+      },
+    };
+    // END GENERATED LOCALES
+    const dshLabels = {
+      zh: ['使用已有 DSH 供应商', '直接使用 DSH 中的地址和凭据。保存后将切换到所选模型。', '暂无兼容模型。请先在 DSH 中添加模型，再刷新列表。', '刷新列表'],
+      en: ['Use a DSH provider', 'Use the address and credentials from DSH. Saving activates this model.', 'No compatible models. Add a model in DSH, then refresh.', 'Refresh list'],
+      ja: ['DSH のプロバイダーを使う', 'DSH の接続先と認証情報を使います。保存後に選択したモデルが有効になります。', '対応モデルがありません。DSH にモデルを追加して更新してください。', '一覧を更新'],
+      es: ['Usar proveedor de DSH', 'Se usan la dirección y las credenciales de DSH. Guardar activa el modelo.', 'Sin modelos compatibles. Añade uno en DSH y actualiza la lista.', 'Actualizar lista'],
+      fr: ['Utiliser un fournisseur DSH', 'Utilise l’adresse et les identifiants DSH. Enregistrer active ce modèle.', 'Aucun modèle compatible. Ajoutez un modèle dans DSH puis actualisez.', 'Actualiser la liste'],
+      de: ['DSH-Anbieter verwenden', 'Adresse und Zugangsdaten stammen aus DSH. Speichern aktiviert das Modell.', 'Keine passenden Modelle. Modell in DSH hinzufügen und Liste aktualisieren.', 'Liste aktualisieren'],
+      ru: ['Выбрать провайдера DSH', 'Адрес и ключи берутся из DSH. Сохранение активирует модель.', 'Нет совместимых моделей. Добавьте модель в DSH и обновите список.', 'Обновить список'],
+      pt: ['Usar provedor do DSH', 'Usa o endereço e as credenciais do DSH. Salvar ativa este modelo.', 'Nenhum modelo compatível. Adicione um modelo ao DSH e atualize a lista.', 'Atualizar lista']
+    };
+    for (const [language, [add, binding, empty, refresh]] of Object.entries(dshLabels)) {
+      Object.assign(MESSAGES[language], { 'dsh.add': add, 'dsh.binding': binding, 'dsh.empty': empty, 'dsh.refresh': refresh });
+    }
+
+    const MEDIA_PREVIEW_PATH = '/api/mo-anything/files/';
+    const MEDIA_PREVIEW_TOKEN = /^[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{43}$/;
+
+    function mediaPreviewForCall(call) {
+      if (call.kind !== 'tool-result' || call.isError) return null;
+      const kind = /^mo_(audio|video)_(?:generate|edit)$/.exec(call.name)?.[1];
+      const preview = call.meta?.moAnythingMedia;
+      if ((preview?.kind === 'audio' || preview?.kind === 'video')
+        && (kind === preview.kind || call.name === '')
+        && typeof preview.token === 'string' && MEDIA_PREVIEW_TOKEN.test(preview.token)) {
+        return preview;
+      }
+      if (!kind) return null;
+
+      // Earlier tool results stored only a Markdown link. Reuse the token on the current host.
+      for (const block of call.content || []) {
+        if (block.type !== 'text') continue;
+        const link = /^\[生成(?:音频|视频)\]\((?:https?:\/\/[^/?#()\s]+)?\/api\/mo-anything\/files\/([\w.-]+)\)$/.exec(block.text);
+        if (link && MEDIA_PREVIEW_TOKEN.test(link[1])) return { kind, token: link[1] };
+      }
+      return null;
+    }
+
+    function MediaPlayer({ preview, t }) {
+      const [failed, setFailed] = React.useState(false);
+      const [nativeDurationReady, setNativeDurationReady] = React.useState(false);
+      const [measuredDuration, setMeasuredDuration] = React.useState(null);
+      const { kind, token } = preview;
+      const src = MEDIA_PREVIEW_PATH + token;
+      const validDuration = (value) => Number.isFinite(value) && value > 0;
+      const storedDuration = validDuration(preview.durationSeconds) ? preview.durationSeconds : null;
+      React.useEffect(() => {
+        if (storedDuration !== null || nativeDurationReady || failed) return;
+        const controller = new AbortController();
+        fetch(src + '?metadata=duration', { signal: controller.signal }).then((res) => res.ok ? res.json() : null)
+          .then((meta) => {
+            if (!controller.signal.aborted && validDuration(meta?.durationSeconds)) setMeasuredDuration(meta.durationSeconds);
+          }).catch(() => {});
+        return () => controller.abort();
+      }, [src, storedDuration, nativeDurationReady, failed]);
+      const duration = storedDuration ?? measuredDuration;
+      const seconds = Math.round(duration ?? 0);
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor(seconds / 60) % 60;
+      const timestamp = (hours ? hours + ':' + String(minutes).padStart(2, '0') : String(minutes))
+        + ':' + String(seconds % 60).padStart(2, '0');
+      return h('div', { style: { minWidth: 0, margin: '8px 0' } },
+        failed
+          ? h('div', { role: 'status' }, t('media.preview.unavailable'))
+          : h(kind, {
+              src,
+              controls: true,
+              preload: 'metadata',
+              playsInline: kind === 'video' ? true : undefined,
+              'aria-label': kind === 'video' ? t('media.category.video') : t('media.category.audio'),
+              style: kind === 'video'
+                ? { display: 'block', maxWidth: '100%', maxHeight: '60vh', borderRadius: 8 }
+                : { display: 'block', width: '100%', maxWidth: 480 },
+              onDurationChange: (event) => {
+                if (validDuration(event.currentTarget.duration)) setNativeDurationReady(true);
+              },
+              onError: () => setFailed(true)
+            }),
+        ...(!failed && !nativeDurationReady && duration !== null ? [h('div', {
+          style: { marginTop: 4, fontSize: 12, fontVariantNumeric: 'tabular-nums', color: 'var(--dsw-alias-label-secondary, GrayText)' }
+        }, t('media.preview.duration', { time: timestamp }))] : [])
+      );
+    }
+
+    function mediaPlayers(toolRows, t) {
+      const previews = new Map();
+      const collect = (call) => {
+        const preview = mediaPreviewForCall(call);
+        if (preview) previews.set(preview.token, preview);
+        for (const child of call.subCalls || []) collect(child);
+      };
+      for (const { root } of toolRows) collect(root);
+      return previews.size ? h('div', { className: 'mo-anything-media-previews' },
+        [...previews.values()].map((preview) => h(MediaPlayer, { key: preview.token, preview, t }))
+      ) : null;
+    }
+
+    function MediaTurnSource({ source, t }) {
+      const rows = React.useSyncExternalStore(source.subscribe, source.getSnapshot);
+      return mediaPlayers(rows, t);
+    }
+
+    function MediaTurnTail({ turn, useChat, t }) {
+      if (typeof useChat !== 'function') return null;
+      const snapshot = useChat((chat) => chat.nodes.turnDataSource?.(turn.turn, 'tool-call') || chat);
+      if (!snapshot.nodes) return h(MediaTurnSource, { source: snapshot, t });
+
+      // Older Chat stores expose the turn's rows through the location index.
+      const nodes = snapshot.locations?.getTurn
+        ? snapshot.locations.getTurn(turn.turn).map((key) => snapshot.nodes.get(key))
+        : [...snapshot.nodes.values()].filter((node) => node.location.turn?.turn === turn.turn);
+      return mediaPlayers(nodes.filter((node) => node?.kind === 'tool-call').map((node) => node.data), t);
+    }
+
+    function mountAnythingViews(ctx) {
+      const locale = ctx.locale;
+      const t = locale && typeof locale.bind === 'function' ? locale.bind(NS) : fallbackTranslate;
+      if (locale && typeof locale.register === 'function') {
+        ctx.effect(() => locale.register(NS, MESSAGES), 'mo-image: locale dictionaries');
+      }
+      ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+        name: 'conversation.chat.turnTail', id: 'chat-toolbox-media-previews', order: -10,
+        inject: () => ({ t })
+      }, MediaTurnTail));
+    }
+
+    function mountAnythingPicker(ctx, sections, dshEnabled) {
+      const locale = ctx.locale;
+      const t = locale.bind(NS);
+      const getLanguage = () => locale?.getSnapshot?.()?.active;
+      // Model selection now lives in the conversation model-options menu; the
+      // composer toolbar keeps no separate media-model button.
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'mo-anything-media-model-host', order: 91,
+        inject: () => ({ t, getLanguage, sections, dshEnabled })
+      }, MediaModelDialogHost));
+      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+        name: 'shell.overlay', id: 'mo-anything-prompt-library', order: 92,
+        inject: () => ({ t })
+      }, PromptLibraryHost));
+      if (!globalThis.document?.head || !globalThis.window) return;
+      ctx.effect(() => {
+        if (!document.head || typeof document.createElement !== 'function') return;
+        const style = document.createElement('style');
+        style.textContent = SETTINGS_LAYOUT_CSS;
+        document.head.appendChild(style);
+        return () => style.remove();
+      }, 'mo-image: responsive settings layout');
+      loadImageStore(t);
+      refreshThemeClasses();
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['loader'], (host) => {
+          if (typeof host.loader?.entries !== 'function') return;
+          host.effect(() => {
+            seatPluginLoader = host.loader;
+            refreshThemeClasses();
+            return () => { seatPluginLoader = undefined; refreshThemeClasses(); };
+          }, 'mo-anything: Codex selector availability');
+          host.on?.('internal/status', (fiber) => {
+            if (fiber?.entry?.options?.name === CODEX_SELECTOR_PLUGIN) refreshThemeClasses();
+          });
+        });
+      }
+      // DSH 的客户端插件样式是异步注入的：启动后再补几次解析，并在新 <style>
+      // 出现时重试，保证拿到的是当前页面真正在用的前缀。
+      ctx.effect(() => {
+        let queued = 0;
+        const schedule = () => {
+          if (queued) return;
+          queued = setTimeout(() => {
+            queued = 0;
+            refreshThemeClasses();
+          }, 50);
+        };
+        const timers = [0, 120, 600, 1500, 3000].map((delay) => setTimeout(refreshThemeClasses, delay));
+        const onFocus = () => refreshThemeClasses();
+        const onVisible = () => { if (!document.hidden) refreshThemeClasses(); };
+        if (typeof window.addEventListener === 'function') window.addEventListener('focus', onFocus);
+        if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', onVisible);
+        const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (node && node.nodeName === 'STYLE') {
+                schedule();
+                return;
+              }
+            }
+          }
+        });
+        if (observer) observer.observe(document.head, { childList: true });
+        return () => {
+          for (const timer of timers) clearTimeout(timer);
+          if (queued) clearTimeout(queued);
+          if (observer) observer.disconnect();
+          if (typeof window.removeEventListener === 'function') window.removeEventListener('focus', onFocus);
+          if (typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', onVisible);
+        };
+      }, 'mo-image: theme classes');
+    }
+
+    export function mountAnything(scopes, options) {
+      scopes.set('anythingViews', true, mountAnythingViews);
+      const sections = MEDIA_SECTIONS.filter(({ kind }) => ({
+        image: options.anythingImage, audio: options.anythingAudio, video: options.anythingVideo
+      })[kind] !== false);
+      MEDIA_SECTIONS.forEach((section, index) => {
+        const { kind, settings } = section;
+        const id = 'chat-toolbox-models-' + kind;
+        const dshEnabled = options.anythingDshProviders !== false;
+        scopes.set(id, sections.includes(section) && (dshEnabled ? 'dsh' : 'manual'), ctx => {
+          ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
+            name: 'settings.models.footer', id, order: 20 + index,
+            inject: () => ({ kind, dshEnabled, t: ctx.locale.bind(NS), getLanguage: () => ctx.locale.getSnapshot().active })
+          }, settings));
+        });
+      });
+      scopes.set('anythingPicker', sections.map(({ kind }) => kind).join(','), ctx => mountAnythingPicker(ctx, sections, options.anythingDshProviders !== false));
+    }

@@ -43,7 +43,7 @@ const options = {
   minify: true,
   // DSH serves client modules as UTF-8. Preserve the multilingual text directly.
   charset: 'utf8',
-  external: ['react', 'react-dom', 'zod'],
+  external: ['react', 'react-dom', 'zod', '@deepseek-ai/dsh-client-ui-primitives'],
   logLevel: watch ? 'warning' : 'silent',
   // Both watch and one-shot builds must publish the same loader wrapper.
   write: false,

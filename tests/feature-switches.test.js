@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ConfigSchema, fields } from '../src/config/schema.js'
 import { DOMAIN_KEYS, SWITCHES, enabled, featureFlags, liveConfig } from '../src/config/domains.js'
+import { SETTINGS_STYLES } from '../src/shared/settings-ui.js'
 import remote from '../remote.js'
 import { mountAstraEfforts } from '../src/host/astra-efforts.js'
 import { mountAstraPersistent } from '../src/host/astra-persistent.js'
@@ -18,18 +19,20 @@ test('every switch is wired through schema, domains, wire protocol and locales',
   const wire = remote.methods['chatToolbox/uiOptions'].result.jsonSchema.properties
   const zh = readJSON('src/locale/zh.json').settings
   const en = readJSON('src/locale/en.json').settings
+  const uiSchema = remote.methods['chatToolbox/uiOptions'].result.jsonSchema
+  for (const [key, field] of Object.entries(uiSchema.properties)) {
+    assert.ok(field && typeof field.type === 'string', `missing wire JSON schema for ${key}`)
+  }
   const domainKeys = DOMAIN_KEYS.tools
   for (const key of SWITCHES) {
     // schema + domains (tools switches) must agree
     if (domainKeys.includes(key)) assert.ok(tools[key], `missing tool field: ${key}`)
-    if (key.endsWith('Enabled') || key === 'sidebarActivityBar') {
-      assert.ok(wire[key], `missing uiOptions wire field: ${key}`)
-      assert.equal(wire[key].type, 'boolean', key)
-      assert.ok(zh[key], `missing zh label: ${key}`)
-      assert.ok(zh[key + 'Hint'], `missing zh hint: ${key}`)
-      assert.ok(en[key], `missing en label: ${key}`)
-      assert.ok(en[key + 'Hint'], `missing en hint: ${key}`)
-    }
+    assert.ok(wire[key], `missing uiOptions wire field: ${key}`)
+    assert.equal(wire[key].type, 'boolean', key)
+    assert.ok(zh[key], `missing zh label: ${key}`)
+    assert.ok(zh[key + 'Hint'], `missing zh hint: ${key}`)
+    assert.ok(en[key], `missing en label: ${key}`)
+    assert.ok(en[key + 'Hint'], `missing en hint: ${key}`)
   }
   // The number of advertised switches matches the number actually rendered.
   const settingsPage = readFileSync(new URL('src/settings-page.js', root), 'utf8')
@@ -39,7 +42,7 @@ test('every switch is wired through schema, domains, wire protocol and locales',
 test('featureFlags reports every switch and respects live volatile refs', () => {
   const flags = featureFlags(liveConfig(ConfigSchema({})))
   for (const key of SWITCHES) {
-    const optIn = ['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled'].includes(key)
+    const optIn = ['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled', 'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'].includes(key)
     assert.equal(flags[key], !optIn, key)
     assert.equal(enabled({}, key), !optIn, key)
     assert.equal(enabled({ [key]: { get: () => optIn } }, key), optIn, key)
@@ -49,6 +52,16 @@ test('featureFlags reports every switch and respects live volatile refs', () => 
   assert.equal(enabled(view, 'versionTimelineEnabled'), false)
   active = true
   assert.equal(enabled(view, 'versionTimelineEnabled'), true)
+})
+
+test('media tools default on and can be disabled independently', () => {
+  const keys = ['anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead']
+  const defaults = featureFlags(liveConfig(ConfigSchema({})))
+  for (const key of keys) {
+    assert.equal(defaults[key], true, key)
+    const config = ConfigSchema({ tools: { [key]: false } })
+    assert.deepEqual(featureFlags(liveConfig(config)), { ...defaults, [key]: false })
+  }
 })
 
 // Astra effort overrides must be inert while the switch is off and become active
@@ -117,4 +130,21 @@ test('Astra Persistent switch gates prompt sections and clock tools live', async
   enabled = true
   assert.match(sections.map(s => s.text(context)).join('\n'), /persistent_mode/, 're-enable restores prompt')
   assert.ok(registry.get('clock_curr_time', agent), 're-enable restores clock tools')
+})
+
+test('menu switches distinguish off and on with gray and black tracks', () => {
+  const css = [
+    SETTINGS_STYLES,
+    readFileSync(new URL('src/model-menu.js', root), 'utf8'),
+    readFileSync(new URL('src/multimodal-model.js', root), 'utf8'),
+  ].join('\n')
+  assert.match(css, /\.dsh-mr-switch-track\{[^}]*border-radius:999px;corner-shape:round;background:#000/)
+  assert.match(css, /\.dsh-mr-switch-track::after\{[^}]*background:#fff;box-shadow:none/)
+  assert.match(css, /\.dsh-mr-switch input:checked\+\.dsh-mr-switch-track\{background:#000\}/)
+  assert.match(css, /\.dct-team \{[^}]*box-sizing:border-box; width:100%;[^}]*padding:0 12px/)
+  assert.match(css, /\.dct-mm-switch\{[^}]*box-sizing:border-box;width:100%;[^}]*padding:0 12px/)
+  assert.match(css, /\.dct-team > span \{[^}]*border-radius:999px; corner-shape:round; background:#b8b8b8/)
+  assert.match(css, /\.dct-team\[aria-checked=true\] > span \{ background:#000; \}/)
+  assert.match(css, /\.dct-mm-switch>span\{[^}]*border-radius:999px;corner-shape:round;background:#b8b8b8\}/)
+  assert.match(css, /\.dct-mm-switch\[aria-checked=true\]>span\{background:#000\}/)
 })

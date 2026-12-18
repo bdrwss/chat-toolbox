@@ -24,7 +24,7 @@ async function dismissSignIn(cdp) {
 }
 
 export async function run(address, fixture) {
-  await withIsolatedPage(1280, 900, async cdp => {
+  await withIsolatedPage(1280, 900, async (cdp, resize) => {
     await navigate(cdp, address)
     await settle(cdp)
     await dismissSignIn(cdp)
@@ -98,11 +98,13 @@ export async function run(address, fixture) {
     assert.equal(fixture.answered, 0)
     await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="manual"] summary').focus())
     await pressKey(cdp, 'Enter')
-    await waitFor(cdp, () => document.querySelector('[data-advisor-trigger="manual"] details[open]')?.textContent
-      .includes('Fixture advice from the second model.'), { label: 'keyboard expansion' })
+    await waitFor(cdp, () => {
+      const native = document.querySelector('[data-advisor-trigger="manual"] details[open]')
+      return native?.textContent.includes('Fixture advice from the second model.')
+    }, { label: 'keyboard expansion' })
     await pressKey(cdp, 'Escape')
     assert.equal(await evaluate(cdp, () => !!document.querySelector('[data-advisor-trigger="manual"] details[open]')), false)
-    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="manual"] button').click())
+    // Keep the dock card visible to compare against the completed turn below.
     stage('automatic delivery and main model response')
     await settle(cdp)
     await waitFor(cdp, sel => document.querySelector(sel)?.textContent.trim() === '',
@@ -112,19 +114,123 @@ export async function run(address, fixture) {
     await waitFor(cdp, () => document.body.innerText.includes('Fixture revised answer'), { label: 'revised answer', timeoutMs: 25000 })
     await waitFor(cdp, () => !!document.querySelector('[data-placement="turn"] [data-advisor-trigger="delivery"] [data-state="partial"]'),
       { label: 'durable assessment' })
+    await waitFor(cdp, () => !!document.querySelector('[data-turn-process="1"]:enabled[aria-expanded]'),
+      { label: 'completed turn process control' })
+    const setProcessOpen = async open => {
+      await evaluate(cdp, expanded => {
+        const control = document.querySelector('[data-turn-process="1"][aria-expanded]')
+        if (control.getAttribute('aria-expanded') !== String(expanded)) control.click()
+      }, open)
+      await waitFor(cdp, expanded => {
+        const control = document.querySelector('[data-turn-process="1"]')
+        const cards = [...document.querySelectorAll('[data-chat-turn="1"][data-turn-process-member][data-chat-flow-kind="chat-toolbox-advisor"]')]
+        // The host collapses the flow wrapper and keeps its children mounted.
+        return control?.getAttribute('aria-expanded') === String(expanded) && cards.length === 2
+          && cards.every(card => {
+            let wrapper = card
+            while (getComputedStyle(wrapper).display === 'contents') wrapper = wrapper.parentElement
+            return card.hasAttribute('data-turn-process-hidden') !== expanded
+              && (wrapper.getBoundingClientRect().height > 0) === expanded
+          })
+          && document.body.innerText.includes('Fixture revised answer')
+      }, { args: [open], label: `process and both advisor cards ${open ? 'expanded' : 'collapsed'}` })
+    }
+    await setProcessOpen(true)
+    stage('advisor cards follow their own questions across a single turn')
+    const order = () => evaluate(cdp, () => [...document.querySelectorAll('[data-chat-node-key]')].flatMap(n => {
+      const trigger = n.querySelector('.dct-advice-row')?.dataset.advisorTrigger
+      if (trigger) return [trigger]
+      if (n.dataset.chatFlowKind === 'user') return ['user']
+      if (n.dataset.chatFlowKind !== 'assistant-step') return []
+      return n.textContent.includes('Fixture revised answer') ? ['final']
+        : n.textContent.includes('Fixture answer before review') ? ['draft'] : []
+    }))
+    const expected = ['manual', 'user', 'plan', 'draft', 'delivery', 'final']
+    console.log('  Flow order:', await order())
+    assert.deepEqual(await order(), expected)
+    for (const width of [1920, 900, 1280]) {
+      await resize(width)
+      await settle(cdp)
+      const widths = await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row')].map(n => n.getBoundingClientRect().width))
+      assert.ok(widths[0] > 0 && widths.every(w => Math.abs(w - widths[0]) < 1))
+    }
+    const positions = await evaluate(cdp, async () => {
+      const cards = [...document.querySelectorAll('.dct-advice-row details')]
+      const headers = cards.map(card => card.querySelector('summary'))
+      const bodies = cards.map(card => card.querySelector('summary + .dct-advice-body'))
+      const transcript = cards[0].closest('[data-conversation-scroll]')
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      headers.forEach(header => header.click())
+      await frame()
+      headers[1].scrollIntoView({ block: 'start', behavior: 'instant' })
+      await frame()
+      const snapshot = () => ({ tops: headers.map(h => h.getBoundingClientRect().top),
+        offsets: bodies.map(b => b.scrollTop), outer: transcript.scrollTop })
+      const states = [snapshot()]
+      for (const [i, body] of bodies.entries()) {
+        if (body.getBoundingClientRect().top < headers[i].getBoundingClientRect().bottom - 1) throw new Error('overlap')
+        body.scrollTop = 100 + i
+        await frame()
+        states.push(snapshot())
+      }
+      return states
+    })
+    for (const [index, state] of positions.entries()) {
+      assert.deepEqual(state.tops, positions[0].tops)
+      assert.equal(state.outer, positions[0].outer)
+      assert.deepEqual(state.offsets, [100, 101, 102].map((value, i) => i < index ? value : 0))
+    }
+    stage('the turn process control hides and restores both cards')
+    await setProcessOpen(false)
+    await setProcessOpen(true)
+    assert.deepEqual(await order(), expected)
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+      .map(body => body.scrollTop)), [100, 101, 102])
+    await typeInto(cdp, COMPOSER, '/advisor Fixture private question again')
+    await pressKey(cdp, 'Enter')
+    await waitFor(cdp, () => document.querySelectorAll('[data-placement="turn"] [data-state="private"]').length === 2,
+      { label: 'second private answer in the flow' })
+    assert.deepEqual(await order(), [...expected, 'manual'])
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+      .map(body => body.scrollTop)), [100, 101, 102])
+    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="delivery"] summary').click())
     const card = await evaluate(cdp, () => {
-      const nodes = document.querySelectorAll('[data-advisor-trigger="delivery"]')
-      const detail = nodes[0].querySelector('details')
+      const nodes = document.querySelectorAll('[data-placement="turn"] [data-advisor-trigger="delivery"]')
+      const node = nodes[0]
+      const detail = node.querySelector('details')
       const collapsed = !detail.open
       detail.querySelector('summary').click()
-      const fields = [...detail.querySelectorAll('dd')].map(node => node.innerText)
-      return [nodes.length, collapsed && detail.open, !!detail.querySelector('.dct-advice-time'),
-        fields.includes('advisor-local/advisor-reader'), fields.includes('Fixture advice from the second model.'),
+      const fields = [...detail.querySelectorAll('dd')].map(field => field.innerText)
+      return [nodes.length, collapsed, !!node.querySelector('.dct-advice-time'),
+        fields.includes('advisor-local/advisor-reader'),
+        fields.some(field => field.startsWith('Fixture advice from the second model.')),
         fields.includes('Fixture verification completed.')]
     })
     assert.deepEqual(card, [1, true, true, true, true, true])
-    assert.deepEqual(fixture, { manual: 1, delivery: 1, answered: 1, assessed: 1, final: 1, unexpected: 0 })
-    console.log('  PASS private answer, keyboard, automatic review, main assessment and revised answer')
+    assert.deepEqual(fixture, { manual: 2, plan: 1, delivery: 1, answered: 1, assessed: 1, final: 1, unexpected: 0 })
+    stage('a later turn leaves prior cards at the original events')
+    await typeInto(cdp, COMPOSER, 'Fixture follow-up task')
+    await pressKey(cdp, 'Enter')
+    await waitFor(cdp, () => document.body.innerText.includes('Follow-up complete'), { label: 'follow-up reply' })
+    const appended = [...expected, 'manual', 'user', 'delivery']
+    assert.deepEqual(await order(), appended)
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+      .slice(0, 2).map(body => body.scrollTop)), [100, 101])
+    await waitFor(cdp, () => !!document.querySelector('[data-turn-process="2"]:enabled[aria-expanded]'),
+      { label: 'second turn settled' })
+    await evaluate(cdp, () => document.querySelector('[data-turn-process="2"][aria-expanded="false"]')?.click())
+    const secondVisible = () => evaluate(cdp, () => document.body.innerText.includes('Follow-up complete')
+      && !!document.querySelector('[data-chat-turn="2"][data-chat-flow-kind="chat-toolbox-advisor"]:not([data-turn-process-hidden])'))
+    await settle(cdp)
+    assert.ok(await secondVisible())
+    await setProcessOpen(false)
+    assert.ok(await secondVisible())
+    await setProcessOpen(true)
+    await cdp.send('Page.reload')
+    await waitFor(cdp, () => document.querySelectorAll('[data-advisor-trigger="delivery"]').length === 2,
+      { label: 'replayed advisor records', timeoutMs: 15000 })
+    assert.deepEqual(await order(), appended.filter(item => item !== 'manual'))
+    console.log('  PASS independent cards, later turn and durable replay')
   })
 }
 
