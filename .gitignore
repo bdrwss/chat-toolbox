@@ -18,6 +18,12 @@ coverage/
 
 # Local test artifacts
 e2e/artifacts/
+generated-images/
+generated-videos/
+patches/
+
+# Local agent guidance (not part of the published package)
+CLAUDE.md
 # Local knowledge graph output
 graphify-out/
 # A pasted/synthetic env value once produced a literal "undefined" temp path.
