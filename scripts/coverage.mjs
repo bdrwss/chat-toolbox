@@ -19,7 +19,10 @@ const MIN_BRANCH = Number(process.env.COVERAGE_MIN_BRANCH ?? 77)
 const patterns = process.argv.slice(2)
 if (patterns.length === 0) patterns.push('tests/**/*.test.js')
 
-const run = spawnSync(process.execPath, ['--test', '--experimental-test-coverage', ...patterns], {
+// src/anything is vendored dsh-mo-anything; its own tests live upstream, so the
+// toolbox floors should measure only first-party code.
+const EXCLUDE = '--test-coverage-exclude=src/anything/**'
+const run = spawnSync(process.execPath, ['--test', '--experimental-test-coverage', EXCLUDE, ...patterns], {
   encoding: 'utf8',
   maxBuffer: 32 * 1024 * 1024,
 })
