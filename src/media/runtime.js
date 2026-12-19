@@ -1,3 +1,4 @@
+import { mediaVisible } from '../config/media-scope.js'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, stat } from 'node:fs/promises'
@@ -57,7 +58,7 @@ export class MediaRuntime {
   }
 
   enabled(kind) {
-    return this.config()[kind === 'image' ? 'imageEnabled' : 'videoEnabled']
+    return mediaVisible(this.service.config) && this.config()[kind === 'image' ? 'imageEnabled' : 'videoEnabled']
   }
 
   async apiKey(kind) {
@@ -368,7 +369,7 @@ export class MediaRuntime {
     return all.filter(tool => {
       if (tool.name === MEDIA_TOOL_IMAGE) return this.enabled('image')
       if (tool.name === MEDIA_TOOL_VIDEO) return this.enabled('video')
-      return this.enabled('image') || this.enabled('video')
+      return this.config().imageEnabled || this.config().videoEnabled
     })
   }
 

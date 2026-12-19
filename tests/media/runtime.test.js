@@ -63,6 +63,11 @@ test('tool definitions keep object identity across declaration and execution loo
   const second = f.runtime.toolEntries()
   assert.deepEqual(first.map(tool => tool.name), ['media_generate_image', 'media_generate_video', 'media_task'])
   for (let i = 0; i < first.length; i++) assert.equal(second[i], first[i])
+  f.service.config.mediaToolScopeEnabled = true
+  assert.deepEqual(f.runtime.toolEntries(), [first[2]])
+  await assert.rejects(f.runtime.generate('image', { prompt: 'test' }, f.exec), /disabled/)
+  f.service.config.mediaScopeMode = 'media'
+  assert.deepEqual(f.runtime.toolEntries(), first)
 })
 
 test('image tool waits, persists attachment and binds task to session', async () => {

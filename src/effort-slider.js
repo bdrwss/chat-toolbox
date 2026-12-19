@@ -16,28 +16,29 @@ export function effortScale({ current, groups }, t) {
 }
 
 const thumb = `
-  appearance:none; box-sizing:border-box; width:16px; height:24px; border:1px solid #00000012;
-  border-radius:6px; box-shadow:0 1px 4px #30174826;
-  background:linear-gradient(#ccc,#ccc) 5px center/1px 8px no-repeat,
-             linear-gradient(#ccc,#ccc) 9px center/1px 8px no-repeat,white;`
+  appearance:none; box-sizing:border-box; width:16px; height:24px; border:1px solid var(--dsw-alias-border-l3,GrayText);
+  border-radius:6px; box-shadow:0 1px 4px color-mix(in srgb,CanvasText 18%,transparent);
+  background:linear-gradient(GrayText,GrayText) 5px center/1px 8px no-repeat,
+             linear-gradient(GrayText,GrayText) 9px center/1px 8px no-repeat,var(--dsw-alias-switch-thumb,Canvas);`
 const styles = `
 [data-toolbox-effort-row] { display:none!important; }
 .dct-effort { margin:2px 8px 3px; min-width:0; font-size:13px; line-height:20px; }
 .dct-effort-caption { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .dct-effort-caption span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.dct-effort-caption span:last-child { color:var(--dsw-alias-label-tertiary, #8456a6); font-weight:500; }
+.dct-effort-caption span:last-child { color:var(--dsw-alias-label-secondary,GrayText); font-weight:500; }
 .dct-effort-track { display:grid; align-items:center; position:relative; height:34px; direction:ltr; }
 .dct-effort-track > div { position:absolute; inset-inline:0; height:20px; border-radius:6px;
-  background:linear-gradient(112deg,#b277d7 15%,#d6b4e7 37%,#af70d5 53%,#d5afe6 73%,#b67bd9);
+  background:var(--dsw-alias-brand-primary,Highlight);
   display:flex; justify-content:space-between; align-items:center; padding:0 7px; pointer-events:none; }
-.dct-effort-track i { background:#ffffffa8; width:2px; height:8px; border-radius:1px; }
+.dct-effort-track i { background:var(--dsw-alias-label-primary-foreground,HighlightText); width:2px; height:8px; border-radius:1px; }
 .dct-effort-track input[type=range] { appearance:none; position:relative; width:100%; height:100%;
   padding:0; margin:0; background:transparent; border:0; border-radius:6px; cursor:grab; touch-action:pan-y; }
 .dct-effort-track input::-webkit-slider-thumb { ${thumb} }
 .dct-effort-track input::-moz-range-thumb { ${thumb} }
-.dct-effort-track input:focus-visible { outline:2px solid #9954cf; outline-offset:1px; }
-@media (hover:hover) { .dct-effort-track:hover > div { filter:saturate(1.15); } }
-.dct-effort-track input[type=range]:active { cursor:grabbing; filter:drop-shadow(0 1px 2px #55238344); }
+.dct-effort-track input:focus-visible { outline:2px solid var(--dsw-focus-ring-color,Highlight); outline-offset:1px; }
+@media (hover:hover) and (pointer:fine) { .dct-effort-track:has(input:enabled):hover > div { filter:brightness(1.08); } }
+@media (forced-colors:active) { .dct-effort-track input[type=range]{appearance:auto} .dct-effort-track > div{display:none} }
+.dct-effort-track input[type=range]:active { cursor:grabbing; filter:drop-shadow(0 1px 2px color-mix(in srgb,CanvasText 22%,transparent)); }
 .dct-effort-track:has(input:disabled) { opacity:.62; }
 .dct-effort-track input[type=range]:disabled { cursor:default; }
 [data-model-menu]:has(.dct-effort input[aria-busy=true]) .dct-team:disabled { opacity:1; }
@@ -77,7 +78,7 @@ export function EffortSlider({ directory, locked, reportFailure, t }) {
     row.disabled = true
     // DSH's roving focus only recognizes buttons. Include the range in its place.
     const navigate = event => {
-      if (disabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+      if (event.isComposing || disabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
       const items = [...menu.querySelectorAll('button[role=menuitem]:not(:disabled),button[role=menuitemradio]:not(:disabled),button[role=switch]:not(:disabled),.dct-effort input')]
       const at = items.indexOf(event.target)
       if (at < 0) return

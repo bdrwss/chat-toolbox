@@ -271,9 +271,9 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   const instance = Object.create(ChatToolboxService.prototype)
   // Pin this list independently of both generated Remote descriptions.
   const methods = [
-    'advisorReview', 'archiveChild', 'codeReview', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
+    'acceptanceReport', 'advisorReview', 'archiveChild', 'codeReview', 'codingReport', 'continuityReport', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
     'purgeResidues', 'recall', 'restoreVersion',
-    'reviewTools', 'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
+    'reviewFeedback', 'reviewTools', 'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
     'translateSlash', 'uiOptions', 'undoRecall', 'versions',
   ]
   for (const method of methods) markRemote(instance, method)
@@ -286,7 +286,7 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   assert.equal(manifest.face, 'host')
   // The merged bundle publishes one contribution for both services.
   assert.deepEqual(manifest.model.services.map(service => service.key), ['chatToolbox', 'promptEnhancer'])
-  assert.equal(manifest.invocations.length, 27)
+  assert.equal(manifest.invocations.length, methods.length + 3)
   assert.deepEqual(Object.keys(TYPERT_REMOTE.methods).sort(), [
     ...methods.map(method => `chatToolbox/${method}`),
     'promptEnhancer/enhance', 'promptEnhancer/listModels', 'promptEnhancer/preview',
@@ -1221,7 +1221,7 @@ test('saveSlashOverrides merges and persists the dictionary', async t => {
 
 test('recall removes pending next-step steering message in place without forking', async t => {
   const host = await createMockHost(t)
-  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 27), true)
+  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 31), true)
   const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
   host.sessionsMap.set('s-1', session)
   host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

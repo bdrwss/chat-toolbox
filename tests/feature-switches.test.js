@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { ConfigSchema, fields } from '../src/config/schema.js'
 import { DOMAIN_KEYS, SWITCHES, enabled, featureFlags, liveConfig } from '../src/config/domains.js'
-import { SETTINGS_STYLES } from '../src/shared/settings-ui.js'
+import { ACTION_STYLES } from '../src/shared/settings-ui.js'
 import remote from '../remote.js'
 import { mountAstraEfforts } from '../src/host/astra-efforts.js'
 import { mountAstraPersistent } from '../src/host/astra-persistent.js'
@@ -42,7 +42,7 @@ test('every switch is wired through schema, domains, wire protocol and locales',
 test('featureFlags reports every switch and respects live volatile refs', () => {
   const flags = featureFlags(liveConfig(ConfigSchema({})))
   for (const key of SWITCHES) {
-    const optIn = ['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled', 'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'].includes(key)
+    const optIn = ['advisorDiffEnabled', 'advisorErrorsEnabled', 'advisorSourceEnabled', 'advisorUntrackedEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', 'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'].includes(key)
     assert.equal(flags[key], !optIn, key)
     assert.equal(enabled({}, key), !optIn, key)
     assert.equal(enabled({ [key]: { get: () => optIn } }, key), optIn, key)
@@ -132,19 +132,10 @@ test('Astra Persistent switch gates prompt sections and clock tools live', async
   assert.ok(registry.get('clock_curr_time', agent), 're-enable restores clock tools')
 })
 
-test('menu switches distinguish off and on with gray and black tracks', () => {
-  const css = [
-    SETTINGS_STYLES,
-    readFileSync(new URL('src/model-menu.js', root), 'utf8'),
-    readFileSync(new URL('src/multimodal-model.js', root), 'utf8'),
-  ].join('\n')
-  assert.match(css, /\.dsh-mr-switch-track\{[^}]*border-radius:999px;corner-shape:round;background:#000/)
-  assert.match(css, /\.dsh-mr-switch-track::after\{[^}]*background:#fff;box-shadow:none/)
-  assert.match(css, /\.dsh-mr-switch input:checked\+\.dsh-mr-switch-track\{background:#000\}/)
-  assert.match(css, /\.dct-team \{[^}]*box-sizing:border-box; width:100%;[^}]*padding:0 12px/)
-  assert.match(css, /\.dct-mm-switch\{[^}]*box-sizing:border-box;width:100%;[^}]*padding:0 12px/)
-  assert.match(css, /\.dct-team > span \{[^}]*border-radius:999px; corner-shape:round; background:#b8b8b8/)
-  assert.match(css, /\.dct-team\[aria-checked=true\] > span \{ background:#000; \}/)
-  assert.match(css, /\.dct-mm-switch>span\{[^}]*border-radius:999px;corner-shape:round;background:#b8b8b8\}/)
-  assert.match(css, /\.dct-mm-switch\[aria-checked=true\]>span\{background:#000\}/)
+test('settings and menu switches share DSH colors, position, and reduced motion', () => {
+  assert.match(ACTION_STYLES, /\.dsh-mr-switch-track,\.dct-menu-track\{[^}]*width:36px;height:20px;[^}]*--dsw-alias-border-l3/)
+  assert.match(ACTION_STYLES, /:checked\+\.dsh-mr-switch-track,\[aria-checked=true\]>\.dct-menu-track\{[^}]*--dsw-alias-brand-primary/)
+  assert.match(ACTION_STYLES, /\.dct-menu-track::after\{[^}]*translateX\(16px\)/)
+  assert.match(ACTION_STYLES, /prefers-reduced-motion:reduce\)\{[^}]*\.dct-menu-track::after\{transition:none/)
+  assert.match(ACTION_STYLES, /\.dct-menu-row\{[^}]*box-sizing:border-box;width:100%/)
 })

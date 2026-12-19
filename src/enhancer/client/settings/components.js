@@ -1,5 +1,5 @@
 import React from 'react'
-import { iconButton } from '../../../shared/settings-ui.js'
+import { iconButton, Switch } from '../../../shared/settings-ui.js'
 import { TooltipButton } from '../composer/tooltip.js'
 import { DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { modelRouteValue, parseModelRouteValue, routeLabel, sameRoute } from './helpers.js'
@@ -263,16 +263,8 @@ export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, 
     h('div', { className: 'dsh-pe-context-toggle-text' },
       h('label', { id: titleId, htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, title),
       h('p', { id: hintId, className: 'dsh-pe-hint' }, hint)),
-    h('label', { className: 'dsh-pe-switch' },
-      h('input', {
-        id: inputId,
-        type: 'checkbox',
-        checked,
-        disabled,
-        'aria-describedby': hint === undefined ? undefined : hintId,
-        onChange: event => onChange(event.target.checked),
-      }),
-      h('span', { className: 'dsh-pe-switch-track', 'aria-hidden': true })))
+    h(Switch, { inputId, checked, disabled, onChange, labelledBy: titleId,
+      describedById: hint === undefined ? undefined : hintId }))
 }
 
 /** Numeric per-document read cap, kept separate from the on/off switch. */

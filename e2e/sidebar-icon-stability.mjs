@@ -35,6 +35,7 @@ await withIsolatedPage(1000, 900, async cdp => {
         --dsw-alias-label-secondary: #666b73;
         --dsw-alias-label-caption: #9aa0a6;
         --dsw-alias-interactive-bg-hover: rgba(32,33,36,.08);
+        --dsw-alias-interactive-bg-hover-solid: rgba(32,33,36,.14);
         --dsw-alias-border-l3: #dedfe2;
         --dsw-specific-sidebar-fill: #f7f8fa;
         --dsw-alias-button-elevated-fill: #fff;
@@ -400,7 +401,7 @@ await withIsolatedPage(1000, 900, async cdp => {
     await pointer('mouseMoved', point)
     assert.deepEqual(await paint(id), [true, false, highlight, '1', 'none'], id + ' hover')
     await pointer('mousePressed', point, 1)
-    assert.deepEqual(await paint(id), [true, true, highlight, '1', 'none'], id + ' press')
+    assert.deepEqual(await paint(id), [true, true, 'rgba(32, 33, 36, 0.14)', '1', 'none'], id + ' press')
     await pointer('mouseReleased', point)
     await pointer('mouseMoved', { x: 600, y: 200 })
     assert.deepEqual(await paint(id), [false, false, clear, '1', 'none'], id + ' leave')

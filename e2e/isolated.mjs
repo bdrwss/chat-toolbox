@@ -6,16 +6,18 @@ import { tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join, parse, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { spawnOwned, stopOwned } from './lib/process.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const suites = new Map([
   ['smoke', './smoke.mjs'], ['advisor-review', './advisor-review-dom.mjs'], ['hub', './hub-dom.mjs'], ['workspace', './workspace-dom.mjs'],
   ['sidebar-icons', './sidebar-icon-stability.mjs'], ['sidebar-footer', './sidebar-footer-spacing.mjs'],
-  ['sidebar-notices', './sidebar-notices.mjs'], ['sidebar-performance', './sidebar-performance.mjs'],
+  ['sidebar-notices', './sidebar-notices.mjs'], ['sidebar-performance', './sidebar-performance.mjs'], ['touch-ime-scale', './touch-ime-scale.mjs'],
 ])
 const windows = process.platform === 'win32'
-const usage = 'Usage: node e2e/isolated.mjs <absolute-local.tgz> [smoke|advisor-review|hub|workspace|sidebar-icons|sidebar-footer|sidebar-notices|sidebar-performance|all]'
+const usage = 'Usage: node e2e/isolated.mjs <absolute-local.tgz> [smoke|advisor-review|hub|workspace|sidebar-icons|sidebar-footer|sidebar-notices|sidebar-performance|touch-ime-scale|all]'
 
 async function isolate() {
   const parent = join(root, '.validation')
@@ -23,11 +25,8 @@ async function isolate() {
   if (!(await lstat(parent)).isDirectory()) throw new Error('Invalid validation directory')
   const dir = await mkdtemp(join(parent, 'e2e-'))
   const home = join(dir, 'user')
-  // Chrome's Linux ProcessSingleton puts its socket under $TMPDIR; the full
-  // path must fit the ~108-byte sun_path limit. A temp dir inside the deep
-  // .validation/e2e-*/ path overflows it on CI checkouts, so POSIX runs use
-  // a short directory under the system temp root. Windows keeps it local.
-  const temp = windows ? join(dir, 'temp') : await mkdtemp(join(tmpdir(), 'dsh-e2e-'))
+  // Deep checkout paths can break Linux browser sockets and Windows downloads.
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-e2e-'))
   const workspace = join(dir, 'workspace')
   const env = {
     HOME: home, USERPROFILE: home, DSH_HOME: join(dir, 'dsh'),
@@ -170,6 +169,10 @@ export async function runCli(argv, runSmoke) {
         if (name === 'smoke' || name === 'advisor-review') {
           if (name === 'advisor-review') {
             stage = 'preparing loopback advisor models'
+            const git = args => promisify(execFile)('git', args, { cwd: workspace, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))) })
+            await git(['init', '-q'])
+            await writeFile(join(workspace, 'example.js'), 'const fixtureDefect = true\n')
+            await git(['add', 'example.js'])
             fixture = await (await import('./lib/advisor-provider.mjs')).createAdvisorProvider()
             process.env.TOOLBOX_FIXTURE_CREDENTIAL = 'local-fixture-only'
             const configPath = join(profile, 'cordis.patch.yml')
@@ -183,7 +186,19 @@ export async function runCli(argv, runSmoke) {
             await runSmoke(address)
           } else {
             stage = 'advisor menu and conversation reviews'
-            await (await import('./advisor-review-dom.mjs')).run(address, fixture.stats)
+            const prepareReview = async () => {
+              const { readdir } = await import('node:fs/promises')
+              let folder = workspace
+              for (let depth = 0; depth < 6; depth++) {
+                const dirs = (await readdir(folder, { withFileTypes: true })).filter(d => d.isDirectory() && d.name !== '.git')
+                if (!dirs.length) break
+                if (dirs.length !== 1) throw new Error('Ambiguous synthetic workspace')
+                folder = join(folder, dirs[0].name)
+                await writeFile(join(folder, 'example.js'), 'const fixtureDefect = true\n', { flag: 'wx' })
+                await promisify(execFile)('git', ['add', 'example.js'], { cwd: folder, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k))) })
+              }
+            }
+            await (await import('./advisor-review-dom.mjs')).run(address, fixture.stats, prepareReview)
           }
         } else {
           // Bundle fixture inputs from the installed tarball, not a stale checkout.

@@ -58,7 +58,7 @@ export function currentPlan(ctx, session) {
 
 // Old clients may still send a history field. Only the Host knows which log the
 // caller may read and which messages came from a human, so it never trusts it.
-export function advisorContext(events, incoming = [], plan) {
+export function advisorContext(events, incoming = [], plan, evidence = []) {
   const rows = []
   const calls = new Map()
   let first, latest, goal, todos, omitted = false
@@ -100,6 +100,13 @@ export function advisorContext(events, incoming = [], plan) {
     head.push('Task progress:\n' + advisorText(tasks.join('\n'), 4000))
   }
   let available = MAX_BYTES - bytes(head.join('\n')) - 128
+  for (const section of evidence) {
+    if (available < 32) { omitted = true; break }
+    const text = advisorText(section, available - 1)
+    head.push(text)
+    available -= bytes(text) + 1
+    if (text !== section.trim()) omitted = true
+  }
   const tail = []
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]

@@ -15,7 +15,14 @@ export async function createAdvisorProvider() {
       const hasTask = input.includes('Fixture task for delivery')
       let content = 'Fixture title'
       let call
-      if (model === 'advisor-reader') {
+      if (input.includes('fixtureDefect') && !tools?.length) {
+        stats.reviewCalls = (stats.reviewCalls ?? 0) + 1
+        if (input.includes('Independently check each claim')) {
+          const id = input.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i)?.[0]
+          content = JSON.stringify([{ id, status: 'dismissed', reason: 'Fixture guarded' }])
+        } else content = JSON.stringify({ text: 'Synthetic review', findings: [{ file: 'example.js', line: 1, title: 'Synthetic finding',
+          severity: 'high', category: 'correctness', evidence: 'Fixture change', impact: 'Example', verification: 'Inspect' }] })
+      } else if (model === 'advisor-reader') {
         if (input.includes('Fixture private question')) stats.manual++
         else if (hasTask && input.includes('Fixture answer before review')) stats.delivery++
         else if (input.includes('Fixture plan question')) stats.plan++
@@ -60,7 +67,10 @@ export async function createAdvisorProvider() {
     '        displayName: Advisor Fixture', '        api: openai-completions',
     '        apiKeyEnv: TOOLBOX_FIXTURE_CREDENTIAL', `        baseURL: http://127.0.0.1:${server.address().port}/v1`,
     '        models:', '          - id: advisor-writer', '          - id: advisor-reader',
-    '- id: chat-toolbox', '  config:', '    tools:', '      advisorRequiredEnabled: true', '      advisorMaxCalls: 2', '',
+    '- id: chat-toolbox', '  config:', '    tools:', '      advisorRequiredEnabled: true', '      advisorMaxCalls: 2',
+    '      codingResumeEnabled: true', '      codingContinuityPanelEnabled: true', '      codingDecisionEnabled: true',
+    '      acceptanceEnabled: true', '      acceptancePanelEnabled: true', '      acceptanceEvidenceEnabled: true',
+    '      reviewEnabled: true', '      reviewFindingsEnabled: true', '      reviewFeedbackEnabled: true', '',
   ].join('\n')
   return { patch, stats, dispose() { server.close(); server.closeAllConnections() } }
 }

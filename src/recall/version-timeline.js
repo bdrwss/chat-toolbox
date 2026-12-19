@@ -36,7 +36,7 @@ function VersionList({ history, selected, onSelect, disabled, t }) {
     list.current?.children[index]?.scrollIntoView?.({ block: 'nearest' })
   }, [index])
   const move = event => {
-    if (disabled || event.isComposing) return
+    if (disabled || event.isComposing || event.nativeEvent?.isComposing) return
     const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key]
     if (typeof target !== 'number') return
     event.preventDefault()

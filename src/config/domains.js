@@ -1,5 +1,7 @@
 import { readLive, RETENTION_DEFAULTS } from './retention-settings.js'
 
+export const evidenceSwitches = Object.freeze(['advisorDiffEnabled', 'advisorErrorsEnabled', 'advisorSourceEnabled', 'advisorUntrackedEnabled'])
+
 // This map is also the complete import allowlist for 4.x profiles.
 export const DOMAIN_KEYS = Object.freeze({
   tools: Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'panelPins',
@@ -8,10 +10,10 @@ export const DOMAIN_KEYS = Object.freeze({
     'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
     'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
     'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
-    'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled',
+    'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled', ...evidenceSwitches,
     'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled',
     'advisorManualFeedbackEnabled',
-    'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewModel',
+    'mediaScopeMode', 'advisorTriggerPolicy', 'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', 'reviewModel',
     'imageEnabled', 'videoEnabled', 'imageProvider', 'imageModel', 'imageBaseUrl',
     'imageSize', 'imageCount', 'videoProvider', 'videoModel', 'videoBaseUrl',
     'videoResolution', 'videoRatio', 'videoDuration', 'mediaOutputDir']),
@@ -30,10 +32,10 @@ export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled'
   'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
   'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
   'advisorEnabled', 'advisorModelMenuEnabled',
-  'advisorManualEnabled', 'advisorContextEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled',
-  'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled',
+  'advisorManualEnabled', 'advisorContextEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled',
+  'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled',
   'imageEnabled', 'videoEnabled'])
-const optIn = new Set(['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled',
+const optIn = new Set(['reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled',
   'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'])
 export function enabled(config, key) {
   const value = readLive(config?.[key], key.startsWith('advisor') ? false : undefined)

@@ -254,7 +254,7 @@ export const MediaGenerationRow = memo(function MediaGenerationRow(props) {
     h('p', { className: 'dsh-media-prompt' }, facts.prompt || t('media.title')),
     meta ? h('span', { className: 'dsh-media-meta' }, meta) : null),
   h('div', { className: 'dsh-media-status' },
-    h('span', null, statusLabel(status, t)),
+    h('span', { role: 'status' }, statusLabel(status, t)),
     active
       ? h(React.Fragment, null,
         h('span', {

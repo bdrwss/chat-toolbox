@@ -15,6 +15,8 @@ export function advisorPolicy(config) {
   else if (!ready) hint = 'advisorPaused'
   else if (smart && required) hint = 'advisorCombined'
   else hint = required ? 'advisorRequiredOn' : 'advisorSmartOn'
+  const policy = readLive(config?.advisorTriggerPolicy)
   return { model, hint, smart: smart && ready, required: required && ready,
+    policy: ['lean', 'deep'].includes(policy) ? policy : 'legacy',
     shareManual: manual && enabled(config, 'advisorManualFeedbackEnabled'), limit: advisorMaxCalls(config) }
 }

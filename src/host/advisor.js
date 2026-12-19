@@ -1,5 +1,9 @@
 import { failure } from '../shared/remote-error.js'
-import { enabled } from '../config/domains.js'
+import { enabled, evidenceSwitches } from '../config/domains.js'
+import { recordCost } from './coding-diagnostics.js'
+import { compactContext } from './advisor-compact.js'
+import { advisorEvidence } from './advisor-evidence.js'
+import { evidenceWorkspace } from './change-evidence.js'
 import { readLive } from '../config/retention-settings.js'
 import { parseModelRoute } from '../config/model-route.js'
 import { advisorContext, advisorText, currentPlan } from './advisor-context.js'
@@ -49,12 +53,23 @@ export async function runAdvisorReview(service, request, callerSignal, collect, 
   }
   const route = advisorRoute(service, request, agent)
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 300_000)
-  const signal = AbortSignal.any([callerSignal, service.lifetime?.signal, timeout].filter(Boolean))
+  const revoked = new AbortController()
+  const signal = AbortSignal.any([callerSignal, service.lifetime?.signal, timeout, revoked.signal].filter(Boolean))
   signal.throwIfAborted()
   const start = Date.now()
   const withContext = enabled(service.config, 'advisorContextEnabled')
+  const sharing = withContext ? evidenceSwitches.filter(key => enabled(service.config, key)) : []
+  const sameRoute = () => {
+    const selected = advisorRoute(service, { sessionId }, agent)
+    return selected.provider === route.provider && selected.model === route.model
+  }
+  let cwd, monitor, finishCost
   const check = () => {
     signal.throwIfAborted()
+    service.assertSessionAccess(sessionId)
+    if (sharing.some(key => !enabled(service.config, key)) || (cwd && evidenceWorkspace(service, sessionId).cwd !== cwd)) {
+      throw failure('cancelled', 'Advisor sharing changed')
+    }
     if (service.ctx.agents.get(sessionId) !== agent || !enabled(service.config, 'advisorEnabled')
       || (!options.automatic && !enabled(service.config, 'advisorManualEnabled'))
       || (withContext && !enabled(service.config, 'advisorContextEnabled')) || options.active?.() === false) {
@@ -64,10 +79,34 @@ export async function runAdvisorReview(service, request, callerSignal, collect, 
   async function review() {
     const events = withContext ? await agent.session.readEvents() : []
     check()
-    const context = withContext ? advisorContext(events, options.incoming, currentPlan(service.ctx, agent.session)) : ''
+    const share = sharing.length && sameRoute()
+    if (share) monitor = setInterval(() => {
+      try {
+        check()
+        if (!sameRoute()) revoked.abort()
+      } catch { revoked.abort() }
+    }, 250)
+    const evidence = share ? await advisorEvidence(events, options.incoming, options.trigger ?? 'manual', {
+      diff: sharing.includes('advisorDiffEnabled'), errors: sharing.includes('advisorErrorsEnabled'),
+      source: sharing.includes('advisorSourceEnabled'), untracked: sharing.includes('advisorUntrackedEnabled'),
+    }, () => { cwd = evidenceWorkspace(service, sessionId).cwd; return cwd }, signal) : []
+    check()
+    const plan = withContext ? currentPlan(service.ctx, agent.session) : undefined
+    if (options.duplicate?.(events, evidence, plan)) {
+      recordCost(service, agent, 'duplicate')
+      return null
+    }
+    const compact = withContext && enabled(service.config, 'advisorCompactContextEnabled')
+    const acceptance = compact && enabled(service.config, 'acceptanceEnabled') && {
+      sessionId, cwd: agent.session.header?.cwd, evidence: enabled(service.config, 'acceptanceEvidenceEnabled'),
+    }
+    const context = !withContext ? '' : compact ? compactContext(events, options.incoming, plan, evidence, options.trigger, acceptance)
+      : advisorContext(events, options.incoming, plan, evidence)
     const body = JSON.stringify({ context, question: advisorText(question, MAX_QUESTION_BYTES) })
     const call = await service.ctx.llm.prepareCall({ ...route, maxTokens: MAX_OUTPUT_TOKENS }, signal)
     check()
+    if (evidence.length && !sameRoute()) throw failure('cancelled', 'Advisor model changed')
+    finishCost = recordCost(service, agent, options.trigger ?? 'manual', context)
     const answer = await collect(call.stream({
       ...call.config,
       messages: [{ role: 'user', content: [{ type: 'text', text: ADVISOR_SYSTEM + '\n\n' + body }] }],
@@ -93,6 +132,8 @@ export async function runAdvisorReview(service, request, callerSignal, collect, 
     if (signal.aborted || error?.code === 'chatToolbox/cancelled') throw failure('cancelled', 'Advisor request was cancelled')
     throw failure('advisor-failed', 'Advisor could not complete the review')
   } finally {
+    finishCost?.()
+    clearInterval(monitor)
     signal.removeEventListener('abort', abort)
   }
 }

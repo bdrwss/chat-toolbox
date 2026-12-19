@@ -40,6 +40,35 @@ function makeService(overrides = {}) {
   }
 }
 
+test('error evidence requires opt-in and the configured route, and revocation aborts pending work', async () => {
+  const service = makeService({ advisorModel: 'custom/selected', events: [
+    { type: 'tool/call', data: { name: 'pwsh', callId: '1' } },
+    { type: 'tool/result', data: { message: { toolCallId: '1', isError: true, content: 'TypeError: hidden' } } },
+  ] })
+  const ask = model => runAdvisorReview(service, { sessionId: 's1', question: 'review', model }, undefined, collect)
+  let sent
+  service.ctx.llm.prepareCall = async () => ({ stream(input) {
+    sent = input.messages[0].content[0].text
+    return streamOf('done')
+  } })
+  await ask()
+  assert.doesNotMatch(sent, /TypeError/)
+  service.config.advisorErrorsEnabled = true
+  await ask()
+  assert.match(sent, /TypeError/)
+  assert.doesNotMatch(sent, /hidden/)
+  await ask('other/route')
+  assert.doesNotMatch(sent, /TypeError/)
+  let signal
+  service.ctx.llm.prepareCall = (_, pending) => {
+    signal = pending
+    service.config.advisorErrorsEnabled = false
+    return new Promise(() => {})
+  }
+  await assert.rejects(ask(), { code: 'chatToolbox/cancelled' })
+  assert.ok(signal.aborted)
+})
+
 test('advisor uses the saved independent model route, not the session model', async () => {
   const service = makeService({ advisorModel: 'custom/advisor-model' })
   const result = await runAdvisorReview(service, { sessionId: 's1', question: 'Review this plan' }, new AbortController().signal, collect)

@@ -22,8 +22,9 @@ import { readReviewTools } from './src/host/review-tools.js'
 import { mountAstraEfforts } from './src/host/astra-efforts.js'
 import { mountAstraPersistent } from './src/host/astra-persistent.js'
 import { mountAnything } from './src/anything/lib/index.js'
+import { acceptanceReport, mountAcceptance } from './src/host/acceptance.js'
 import { createAdvisorRuntime } from './src/host/advisor-loop.js'
-import { runCodeReview } from './src/host/code-review.js'
+import { runCodeReview, reviewFeedback } from './src/host/code-review.js'
 import { collectEnhancedText } from './src/enhancer/host/stream.js'
 import { createMediaHost } from './src/media/host.js'
 export { ConfigSchema }
@@ -203,8 +204,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
       () => this.ctx.typert.register(createHostManifest()),
       'chat-toolbox: strict Remote metadata',
     )
-
-    // The enhancement half owns its own abort/drain effect; it runs in this fiber.
+    this.ctx.inject(['agents'], ctx => { mountAcceptance(this, ctx); this.continuity.mount(ctx) })
     this.enhancer?.init()
     this.ctx.effect(() => this.advisor.dispose, 'chat-toolbox: advisor lifetime')
     this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => this.advisor.mount(ctx))
@@ -413,4 +413,29 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     void work.then(remove, remove)
     return work
   }
+
+  reviewFeedback(request, signal) {
+    return reviewFeedback(this, request, signal, collectEnhancedText)
+  }
+
+  acceptanceReport(request, signal) {
+    return acceptanceReport(this, request, signal)
+  }
+
+  codingReport(request, signal) {
+    return codingReport(this, request, signal)
+  }
+
+  continuity = continuityRuntime(this, SNAPSHOT_STATE_DIR)
+
+  continuityReport(request, signal) {
+    return this.continuity.report(request, signal)
+  }
+
+  syncCodingDiagnostics() {
+    diagnosticsEnabled(this)
+  }
 }
+
+import { continuityRuntime } from './src/host/continuity-runtime.js'
+import { codingReport, diagnosticsEnabled } from './src/host/coding-diagnostics.js'

@@ -162,7 +162,7 @@ test('embedded image model picker manages providers and keeps the same saved con
   const click = async node => act(async () => { await node.props.onClick() })
   const byText = text => root.findAllByType('button').findLast(node =>
     node.children.includes(text) || node.findAllByType('span').some(span => span.children.includes(text)))
-  await click(byText('media.category.image'))
+  assert.equal(byText('media.category.image'), undefined, 'do not ask for the selected category twice')
   const providerRow = byText('form.provider')
   assert.ok(providerRow, 'provider row is present in the embedded image picker')
   await click(providerRow)

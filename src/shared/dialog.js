@@ -17,7 +17,7 @@ import { createPortal } from 'react-dom'
 const h = React.createElement
 
 /** Everything Tab can reach inside a panel. */
-const FOCUSABLE = 'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])'
+const FOCUSABLE = 'a[href],summary,button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])'
 
 /** True when a real DOM exists; the unit tests render without one. */
 function hasDom() {
@@ -72,7 +72,7 @@ export function Modal({ title, titleId, closeLabel, onClose, busy = false, child
     const opener = document.activeElement
     // A control that autofocuses itself already owns the
     // focus; anything else hands it to the first control in the panel.
-    if (!panel.contains(opener)) (panel.querySelector(FOCUSABLE) ?? panel).focus?.()
+    if (!panel.contains(opener)) (panel.querySelector('[data-ct-initial-focus]') ?? panel.querySelector(FOCUSABLE) ?? panel).focus?.()
     return () => {
       if (opener?.isConnected === true) opener.focus?.()
     }
@@ -93,10 +93,11 @@ export function Modal({ title, titleId, closeLabel, onClose, busy = false, child
   }, [busy])
 
   const keepFocusInside = event => {
-    if (event.key !== 'Tab' || !hasDom()) return
+    if (event.key !== 'Tab' || event.defaultPrevented || event.nativeEvent?.isComposing || !hasDom()) return
     const panel = panelRef.current
     if (panel === null) return
-    const focusable = [...panel.querySelectorAll(FOCUSABLE)]
+    const focusable = [...panel.querySelectorAll(FOCUSABLE)].filter(node =>
+      !node.disabled && node.tabIndex !== -1 && !node.closest?.('[hidden],[inert]') && node.checkVisibility?.() !== false)
     if (focusable.length === 0) {
       event.preventDefault()
       panel.focus?.()
@@ -125,6 +126,7 @@ export function Modal({ title, titleId, closeLabel, onClose, busy = false, child
       type: 'button',
       className: 'dsh-ct-dialog-close',
       'aria-label': closeLabel,
+      title: closeLabel,
       disabled: busy,
       onClick: requestClose,
     }, '\u00d7')),
@@ -195,13 +197,21 @@ export const DIALOG_STYLES = `
 .dsh-ct-dialog-close:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,Highlight));outline-offset:2px}
 .dsh-ct-dialog-close:disabled{opacity:.5;cursor:default}
 .dsh-ct-dialog-body{display:flex;flex-direction:column;gap:10px;flex:1 1 auto;min-height:0;padding:0 16px 14px;overflow-y:auto;overscroll-behavior:contain}
-.dsh-ct-dialog-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;padding:10px 16px 14px;border-top:.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
+.dsh-ct-dialog-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;flex:none;padding:10px 16px 14px;border-top:.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
+.dsh-ct-dialog-foot>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.dsh-ct-dialog-close:enabled:active{background:var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,CanvasText 14%,Canvas))}
+@media(max-width:480px),(max-height:450px){
+  .dsh-ct-dialog-backdrop{padding:10px}
+  .dsh-ct-dialog-panel{max-height:calc(100dvh - 20px)}
+  .dsh-ct-dialog-foot{max-height:35dvh;overflow:auto}
+}
+@media(pointer:coarse){.dsh-ct-dialog-close{width:40px;height:40px}}
 .dsh-ct-dialog-foot-start{margin-right:auto}
 .dsh-ct-dialog-message{margin:0;color:var(--dsw-alias-label-secondary,GrayText);font-size:13px;line-height:20px;overflow-wrap:anywhere}
 .dsh-ct-btn-danger{background:var(--dsw-alias-state-error-primary,Firebrick);border-color:transparent;color:white;font-weight:500}
 .dsh-ct-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary,Firebrick) 86%,CanvasText);border-color:transparent}
 @keyframes dsh-ct-dialog-fade{from{opacity:0}to{opacity:1}}
-@keyframes dsh-ct-dialog-rise{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes dsh-ct-dialog-rise{from{transform:translateY(4px)}to{transform:none}}
 @media(prefers-reduced-motion:reduce){
   .dsh-ct-dialog-backdrop,.dsh-ct-dialog-panel{animation:none}
 }

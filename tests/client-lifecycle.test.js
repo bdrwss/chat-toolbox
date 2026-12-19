@@ -98,6 +98,56 @@ async function harness(t, { forms = true, loading = false, connectors = false, a
   }
 }
 
+test('all media category transitions keep the menu, settings and picker in sync without a reload', async t => {
+  const h = await harness(t)
+  const kinds = ['image', 'audio', 'video']
+  const show = async mask => {
+    h.save({ modelMenuEnabled: true, multimodalMenuEnabled: true,
+      anythingImage: !!(mask & 1), anythingAudio: !!(mask & 2), anythingVideo: !!(mask & 4) })
+    await settle()
+  }
+  for (let from = 0; from < 8; from++) {
+    for (let to = 0; to < 8; to++) {
+      await show(from)
+      await show(to)
+      const expected = kinds.filter((_, index) => to & (1 << index))
+      const menu = h.slots.get('conversation.input.model.options/chat-toolbox-multimodal')
+      const picker = h.slots.get('shell.overlay/mo-anything-media-model-host')
+      assert.deepEqual(menu?.inject().sections ?? [], expected, `menu ${from} → ${to}`)
+      assert.deepEqual(picker?.inject().sections.map(section => section.kind) ?? [], expected)
+      assert.deepEqual(kinds.filter(kind => h.slots.has('settings.models.footer/chat-toolbox-models-' + kind)), expected)
+    }
+  }
+  assert.deepEqual(h.duplicate, [])
+  assert.deepEqual(h.writes, [])
+})
+
+test('the picker follows provider reuse even when the visible categories stay the same', async t => {
+  const h = await harness(t)
+  for (const anythingDshProviders of [false, true, false]) {
+    h.save({ anythingDshProviders, anythingImage: true })
+    await settle()
+    for (const slot of ['shell.overlay/mo-anything-media-model-host', 'settings.models.footer/chat-toolbox-models-image']) {
+      assert.equal(h.slots.get(slot).inject().dshEnabled, anythingDshProviders)
+    }
+  }
+  assert.deepEqual(h.duplicate, [])
+})
+
+test('coding tools keep one slot for either independent panel and release it when both are off', async t => {
+  const h = await harness(t)
+  for (const [checklist, panel, records] of [[true, true, false], [true, true, true], [true, false, true], [false, true, false], [false, false, false]]) {
+    h.save({ acceptanceEnabled: checklist, acceptancePanelEnabled: panel, codingContinuityPanelEnabled: records })
+    await settle()
+    const slot = h.slots.get('conversation.input.right/chat-toolbox-coding')
+    assert.equal(!!slot, (checklist && panel) || records)
+    assert.equal(typeof slot?.inject().acceptance === 'function', checklist && panel)
+    assert.equal(typeof slot?.inject().records === 'function', records)
+  }
+  assert.deepEqual(h.duplicate, [])
+  assert.deepEqual(h.writes, [])
+})
+
 test('live form mounts each feature once, applies newer switches before a late poll and unloads everything', async t => {
   const h = await harness(t)
   assert.deepEqual(h.mounts, ['dsh-chat-toolbox'])

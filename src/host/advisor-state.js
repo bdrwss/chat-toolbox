@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { humanRequest, isAdvisorTool } from './advisor-context.js'
 
@@ -23,7 +24,7 @@ const stateSchema = z.object({
     turn: number, step: number, human: z.boolean(), plan: z.boolean(), complex: z.boolean(), timeline: z.boolean(),
     failures: number, changes: number, calls: z.array(z.object({ id: z.string(), name: z.string() })),
     count: number, lastStep: number, delivery: z.boolean(), reviewedPlan: z.boolean(),
-    lastTrigger: z.string(),
+    lastTrigger: z.string(), failureKey: line.optional(), repeated: number.optional(),
   }).nullable(),
 })
 
@@ -48,7 +49,7 @@ function admit(state, raw, callId) {
   const records = [...state.records.slice(-23), row]
   if (row.trigger === 'manual') return { ...state, records }
   return { ...state, records, open: { ...open, count: open.count + 1, failures: 0, changes: 0,
-    lastStep: open.step, lastTrigger: row.trigger, complex: false,
+    lastStep: open.step, lastTrigger: row.trigger, complex: false, failureKey: '', repeated: 0,
     reviewedPlan: open.reviewedPlan || row.trigger === 'plan', delivery: open.delivery || row.trigger === 'delivery' } }
 }
 
@@ -78,7 +79,14 @@ function toolResult(state, data) {
     if (failed) return next
     return call.name === 'consult_advisor' ? admit(next, data.meta?.advisor, call.id) : assess(next, data.meta?.advisorFeedback)
   }
-  return { ...state, open: { ...cleared, failures: failed ? open.failures + 1 : 0,
+  let failureKey = ''
+  if (failed && !['glob', 'grep', 'find', 'search'].includes(call.name)) {
+    const content = data.message.content
+    const text = Array.isArray(content) ? content.find(block => block?.type === 'text')?.text : content
+    if (typeof text === 'string' && text.trim()) failureKey = createHash('sha256').update(call.name + '\n' + text.trim().slice(0, 4096)).digest('hex')
+  }
+  const repeated = failureKey ? (failureKey === open.failureKey ? (open.repeated ?? 0) + 1 : 1) : 0
+  return { ...state, open: { ...cleared, failureKey, repeated, failures: failed ? open.failures + 1 : 0,
     plan: open.plan || (!failed && call.name === 'timeline_tasks'),
     timeline: open.timeline || (!failed && call.name === 'timeline_tasks'),
     changes: open.changes + (!failed && edits.has(call.name) ? 1 : 0) } }
@@ -96,7 +104,7 @@ function apply(state, { type, data, surfaceOp }) {
     case 'step/start': return { ...state, open: { ...open, step: data.step, timeline: false } }
     case 'user/message':
       if (data.source?.kind === ADVISOR_SOURCE) return admit(state, data.source.advisor)
-      if (!open.human && humanRequest(data)) return { ...state, open: { ...open, human: true } }
+      if (humanRequest(data)) return { ...state, open: { ...open, human: true, failureKey: '', repeated: 0 } }
       return state
     case 'assistant/message': {
       if (open.plan || data.interrupted) return state

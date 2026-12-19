@@ -200,6 +200,8 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   advisorModelMenuEnabled: optional(bool()),
   advisorManualEnabled: optional(bool()),
   advisorContextEnabled: optional(bool()),
+  advisorDiffEnabled: optional(bool()), advisorErrorsEnabled: optional(bool()),
+  advisorSourceEnabled: optional(bool()), advisorUntrackedEnabled: optional(bool()),
   advisorSmartEnabled: optional(bool()),
   advisorRequiredEnabled: optional(bool()),
   advisorRecordsEnabled: optional(bool()),
@@ -208,6 +210,15 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   advisorMaxCalls: optional(field(() => z.number().int().min(1).max(5), { type: 'integer', minimum: 1, maximum: 5 })),
   advisorModel: optional(text()),
   reviewEnabled: optional(bool()),
+  reviewFindingsEnabled: optional(bool()), reviewFeedbackEnabled: optional(bool()),
+  codingDecisionEnabled: optional(bool()), codingFailuresEnabled: optional(bool()),
+  codingResumeEnabled: optional(bool()), codingContinuityPanelEnabled: optional(bool()),
+  codingDiagnosticsEnabled: optional(bool()),
+  mediaToolScopeEnabled: optional(bool()), mediaPromptScopeEnabled: optional(bool()),
+  advisorDedupEnabled: optional(bool()), advisorCompactContextEnabled: optional(bool()),
+  acceptanceEnabled: optional(bool()), acceptanceEvidenceEnabled: optional(bool()),
+  acceptancePreflightEnabled: optional(bool()), acceptancePanelEnabled: optional(bool()),
+  reviewRepairEnabled: optional(bool()), reviewVerificationEnabled: optional(bool()), reviewRecheckEnabled: optional(bool()),
   reviewModel: optional(text()),
   imageEnabled: optional(bool()),
   videoEnabled: optional(bool()),
@@ -478,12 +489,59 @@ const codeReviewRequest = requestType('CodeReviewRequest', () => ({
   question: optional(boundedText(2000)),
   model: optional(nonempty()),
 }))
+const findingFields = () => ({
+  severity: choice('critical', 'high', 'medium', 'low'),
+  category: choice('correctness', 'security', 'compatibility', 'performance', 'maintainability'),
+  file: boundedText(512), line: optional(integer(1)), title: boundedText(160),
+  evidence: boundedText(1200), impact: boundedText(600), verification: boundedText(600),
+})
+export const reviewOutput = cached(object({ text: boundedText(4000), findings: array(object(findingFields(), true), 12) }, true).create)
 const codeReviewResult = resultType('CodeReviewResult', {
   text: text(),
+  findings: optional(array(object({ ...findingFields(), id: optional(nonempty()), revision: optional(nonempty()),
+    status: optional(choice('pending', 'checking', 'confirmed', 'dismissed', 'insufficient', 'deferred', 'modified', 'verified', 'failed', 'stale')),
+  }, true), 12)),
   changed: bool(),
   provider: optional(nonempty()),
   model: optional(nonempty()),
 })
+
+const continuityRequest = requestType('ContinuityRequest', () => ({
+  sessionId: nonempty(), action: choice('view', 'resume', 'clear'), token: optional(boundedText(64)),
+}))
+const continuityResult = resultType('ContinuityResult', {
+  token: boundedText(64), summary: boundedText(8192), damaged: optional(bool()),
+  records: array(object({
+    seq: integer(), version: optional(integer()), time: optional(integer()), summary: boundedText(512),
+    source: choice('user', 'tool', 'assistant', 'advisor'),
+    kind: choice('constraint', 'decision', 'task', 'uncertain', 'test', 'failure', 'next', 'excluded', 'hypothesis', 'suggestion'),
+    status: choice('required', 'confirmed', 'pending', 'unverified', 'observed', 'passed', 'proposed', 'historical'),
+  }, true), 64),
+})
+const codingRequest = requestType('CodingRequest', () => ({ sessionId: nonempty() }))
+const codingResult = resultType('CodingResult', {
+  advisor: integer(), review: integer(), elapsedMs: integer(), bytes: integer(), omissions: integer(),
+  manual: integer(), plan: integer(), decision: integer(), failures: integer(), changes: integer(),
+  complex: integer(), delivery: integer(), duplicate: integer(), budget: integer(),
+})
+const acceptanceRequest = requestType('AcceptanceRequest', () => ({ sessionId: nonempty() }))
+const acceptanceResult = resultType('AcceptanceResult', {
+  omitted: integer(), items: array(object({
+    description: boundedText(512), seq: integer(), updatedSeq: integer(), revision: integer(1),
+    kind: choice('feature', 'constraint', 'compatibility', 'test', 'delivery'),
+    status: choice('pending', 'uncertain', 'cancelled', 'modified', 'failed', 'verified', 'unavailable'),
+    evidence: array(object({ kind: choice('edit', 'test', 'review'), seq: integer() }, true), 6),
+  }, true), 100),
+})
+const reviewFeedbackRequest = requestType('ReviewFeedbackRequest', () => ({
+  sessionId: nonempty(), ids: array(nonempty(), 12), mode: choice('check', 'repair', 'verify', 'recheck'), confirmed: confirmed(),
+}))
+const assessment = object({ id: nonempty(), status: choice('confirmed', 'dismissed', 'insufficient'), reason: boundedText(800) }, true)
+export const reviewAssessments = cached(array(assessment, 12).create)
+const reviewFeedbackResult = resultType('ReviewFeedbackResult', { assessments: array(object({
+  id: nonempty(), status: choice('confirmed', 'dismissed', 'insufficient', 'requested', 'modified', 'verified', 'failed', 'stale', 'rechecked'), reason: boundedText(800),
+  verdict: optional(choice('confirmed', 'dismissed', 'insufficient')),
+}, true), 12) })
 
 const advisorReviewRequest = requestType('AdvisorReviewRequest', () => ({
   sessionId: nonempty(),
@@ -581,6 +639,27 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     description: 'Review the current workspace uncommitted git diff with a one-shot model call, without staging, writing, or posting a Session message.',
     request: codeReviewRequest('Session whose workspace to review, an optional review focus, and an optional model route override.'),
     result: codeReviewResult('The review text, whether changes were found, and the model route used.'),
+  },
+  continuityReport: {
+    file: 'index.js', line: 431,
+    description: 'View, schedule a one-time restore or clear authorized task records.',
+    request: continuityRequest('Active session and snapshot action.'), result: continuityResult('Bounded task records.'),
+  },
+  codingReport: {
+    file: 'index.js', line: 425,
+    description: 'Read aggregate counters for one authorized live session.',
+    request: codingRequest('Active session.'), result: codingResult('Aggregate counts without model inputs.'),
+  },
+  acceptanceReport: {
+    file: 'index.js', line: 421,
+    description: 'Read the current authorized task checklist and evidence references.',
+    request: acceptanceRequest('Active session.'), result: acceptanceResult('Bounded checklist snapshot.'),
+  },
+  reviewFeedback: {
+    file: 'index.js', line: 417,
+    description: 'Check selected findings with the session model without tools.',
+    request: reviewFeedbackRequest('Session and explicitly confirmed Host finding IDs.'),
+    result: reviewFeedbackResult('Independent assessments for the selected findings.'),
   },
   advisorReview: {
     file: 'index.js', line: 400,

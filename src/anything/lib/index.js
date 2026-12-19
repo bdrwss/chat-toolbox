@@ -763,7 +763,7 @@ function installPromptRecipe(ctx, store, settingsMemory, settingsRegistered, ima
       try {
         target.effect(() => target.systemPrompt.variable(CONFIG_STATE_VARIABLE, (context) => {
           try {
-            return stateText(context, activeImageState(store));
+            return image() ? stateText(context, activeImageState(store)) : '';
           } catch (error) {
             logHost('config state marker error: ' + String(error && error.message ? error.message : error));
             return configStateText('unread', settingsRegistered);
@@ -1082,6 +1082,7 @@ async function modelsForRequest(store, body) {
 }
 
 import { enabled } from '../../config/domains.js';
+import { mediaVisible } from '../../config/media-scope.js';
 
 export function mountAnything(ctx, config) {
   const image = () => enabled(config, 'anythingImage');
@@ -1096,8 +1097,9 @@ export function mountAnything(ctx, config) {
     mo_video_read: () => enabled(config, 'anythingVideoRead')
   };
   const tools = new Map();
+  const visible = name => switches[name]() && (name.endsWith('_read') || mediaVisible(config));
   function register(tool) {
-    const active = switches[tool.name];
+    const active = () => visible(tool.name);
     tools.set(tool.name, { ...tool, async execute(args, exec) {
       if (!active()) throw new Error('Media tool disabled.');
       return tool.execute(args, exec);
@@ -1804,12 +1806,12 @@ export function mountAnything(ctx, config) {
 
   // 避免同名工具已由其他插件注册时，额外注入一套读不到它们状态的提示词。
   if (imageToolRegistered) {
-    installPromptRecipe(ctx, store, settingsMemory, settingsRegistered, image);
+    installPromptRecipe(ctx, store, settingsMemory, settingsRegistered, () => image() && mediaVisible(config, 'mediaPromptScopeEnabled'));
     installBundledSkills(ctx);
   }
 
   const proactiveRead = () => readConfigSync(store).defaults.proactiveRead;
-  try { installMediaContext(ctx, switches, proactiveRead); }
+  try { installMediaContext(ctx, switches, proactiveRead, () => mediaVisible(config, 'mediaPromptScopeEnabled')); }
   catch (error) { logHost('media context registration failed: ' + error.message); }
 
   try {
@@ -1850,7 +1852,7 @@ export function mountAnything(ctx, config) {
     }
   } catch { ctx.logger?.warn?.('chat-toolbox: audio/video registration failed'); }
   ctx.tools.include({
-    get: name => tools.has(name) && switches[name]() ? tools.get(name) : undefined,
-    getAll: () => [...tools.values()].filter(tool => switches[tool.name]())
+    get: name => tools.has(name) && visible(name) ? tools.get(name) : undefined,
+    getAll: () => [...tools.values()].filter(tool => visible(tool.name))
   });
 }

@@ -3,14 +3,16 @@ import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore }
 import {
   BOOLEAN_KEYS, INTEGER_KEYS, normalizeRetention, parseIntegerSetting, RETENTION_DEFAULTS, RETENTION_LIMITS,
 } from './config/retention-settings.js'
+import { remoteValueOf } from './shared/utils.js'
 import { advisorMaxCalls, enabled, SWITCHES } from './config/domains.js'
 import { advisorPolicy } from './config/advisor.js'
 import { collectDiagnostics, isDsBotActive } from './shared/dom-probes.js'
 import { findOpenSection } from './enhancer/settings-navigation.js'
 import {
-  ChevronIcon, collectModelRoutes, Details, iconButton, ModelRouteSelect, Notice, Segmented, SETTINGS_STYLES,
+  ChevronIcon, collectModelRoutes, Details, format, iconButton, ModelRouteSelect, Notice, Segmented, SETTINGS_STYLES,
   SettingsCard, SettingsRow, Switch, ToggleCell,
 } from './shared/settings-ui.js'
+import { SwitchSettings } from './switch-settings.js'
 import { Modal } from './shared/dialog.js'
 import {
   SlashDictionarySection,
@@ -29,10 +31,6 @@ export const TOOL_KEYS = Object.freeze([...SWITCHES, 'slashMenuZh'])
 
 export { settingsZh, settingsEn } from './locale/toolbox.js'
 
-function format(text, values) {
-  return String(text).replace(/\{(\w+)\}/g, (_, key) => (values[key] === undefined ? `{${key}}` : String(values[key])))
-}
-
 function useConfig(form) {
   const subscribe = useCallback(listener => form.subscribe(listener), [form])
   const snapshot = useCallback(() => form.getSnapshot(), [form])
@@ -45,7 +43,7 @@ function useConfig(form) {
  * the active session or the directory contents change. Returns an empty list
  * when the directory is unavailable, so settings still open and work.
  */
-export function useModelRoutes(modelDirectories, sessions, uiWorkspace) {
+function useSelectedSession(sessions, uiWorkspace) {
   const selection = uiWorkspace?.selection
   const readSessionId = useCallback(
     () => pickScanSessionId(sessions, selection) ?? undefined, [sessions, selection])
@@ -62,6 +60,11 @@ export function useModelRoutes(modelDirectories, sessions, uiWorkspace) {
     if (typeof selection?.subscribe === 'function') unsubscribers.push(selection.subscribe(update))
     return () => { active = false; for (const stop of unsubscribers) { try { stop?.() } catch {} } }
   }, [sessions, selection, readSessionId])
+  return sessionId
+}
+
+export function useModelRoutes(modelDirectories, sessions, uiWorkspace) {
+  const sessionId = useSelectedSession(sessions, uiWorkspace)
   // Rebind to the current session's directory whenever the session changes,
   // so catalog loads in the newly selected session are not missed.
   const read = useCallback(() => {
@@ -200,7 +203,30 @@ const TABS = Object.freeze([
 const tabElementId = id => `dsh-mr-tab-${id}`
 const panelElementId = id => `dsh-mr-panel-${id}`
 
-export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, sessions, uiWorkspace }) {
+function CodingStats({ sessions, uiWorkspace, remote, t }) {
+  const id = useSelectedSession(sessions, uiWorkspace)
+  const [result, setResult] = useState(null)
+  const [version, refresh] = useState(0)
+  useEffect(() => {
+    if (!id || !remote?.codingReport) return
+    const controller = new AbortController()
+    const { signal } = controller
+    async function load() {
+      try {
+        const value = remoteValueOf(await remote.codingReport({ sessionId: id }, signal))
+        if (!signal.aborted) setResult({ id, value })
+      } catch { if (!signal.aborted) setResult(null) }
+    }
+    void load()
+    return () => controller.abort()
+  }, [id, remote, version])
+  const value = result?.id === id && result?.value
+  return h('div', { className: 'dsh-mr-page-sub' },
+    h('p', { role: 'status' }, value ? format(t('codingSummary'), value) : t('codingUnavailable')),
+    h('button', { type: 'button', className: 'dsh-mr-btn', disabled: !id, onClick: () => { setResult(null); refresh(n => n + 1) } }, t('codingRefresh')))
+}
+
+export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, sessions, uiWorkspace, remote }) {
   const snapshot = useConfig(form)
   const modelRoutes = useModelRoutes(modelDirectories, sessions, uiWorkspace)
   const { settings: stored, issues } = normalizeRetention(snapshot.value ?? {})
@@ -210,6 +236,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
   const [checks, setChecks] = useState(() => collectDiagnostics())
   const dsBot = isDsBotActive()
   const [busy, setBusy] = useState(false)
+  const writing = useRef(false)
   const [notice, setNotice] = useState(undefined)
   const [error, setError] = useState(undefined)
   const [activeTab, setActiveTab] = useState(0)
@@ -231,7 +258,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
       h('p', { className: 'dsh-mr-page-sub' }, snapshot.status === 'error' ? t('unavailable') : t('loading')))
   }
 
-  const writable = snapshot.writable !== false
+  const writable = snapshot.writable !== false && snapshot.status !== 'error' && snapshot.status !== 'loading'
   const validation = validateRetentionDraft(draft)
   const keys = activeTab === 1 ? ['maxMessages', 'maxRedo', 'maxAgeDays', 'persist']
     : ['pruneIntervalMinutes', 'pruneOnLimit', 'pruneOnStartup']
@@ -243,7 +270,8 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
     setNotice(undefined)
   }
   const commit = async (ops, immediate) => {
-    if (busy || !writable) return
+    if (writing.current || !writable) return
+    writing.current = true
     setBusy(true)
     setError(undefined)
     setNotice(undefined)
@@ -258,10 +286,19 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
     } catch {
       setError(t('saveFailed'))
     } finally {
+      writing.current = false
       setBusy(false)
     }
   }
   const saveTool = (key, value) => commit([{ op: 'set', path: [key], value }], true)
+  const modeRow = (key, values) => {
+    const id = 'dsh-mr-' + key
+    return h(SettingsRow, { key, title: t(key), hint: t(key + 'Hint'), titleId: id + '-title', hintId: id + '-hint', controlId: id,
+      control: h('select', { id, disabled, className: 'dsh-mr-input', 'aria-describedby': id + '-hint',
+        value: values.includes(snapshot.value?.[key]) ? snapshot.value[key] : values[0],
+        onChange: event => saveTool(key, event.target.value) },
+      values.map(value => h('option', { key: value, value }, t(key + '_' + value)))) })
+  }
   const write = value => commit(keys.map(key => ({ op: 'set', path: [key], value: value[key] })), false)
 
   const disabled = busy || !writable
@@ -298,23 +335,6 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
         'aria-invalid': errorKey === undefined ? undefined : true,
         'aria-describedby': errorKey === undefined ? hintId : `${hintId} ${errorId}`,
         onChange: event => update(key, event.target.value),
-      }),
-    })
-  }
-
-  const toolRow = key => {
-    const sidebarBlocked = key === 'sidebarActivityBar' && dsBot
-    const blocked = sidebarBlocked || (key.startsWith('advisor') && key !== 'advisorEnabled' && !tools.advisorEnabled)
-      || (key === 'advisorManualFeedbackEnabled' && !tools.advisorManualEnabled)
-      || (key === 'advisorPinnedHeadersEnabled' && !tools.advisorRecordsEnabled)
-    const id = 'dsh-mr-all-' + key
-    return h(SettingsRow, {
-      key, title: t(key), hint: t(sidebarBlocked ? 'sidebar.dsBotDisabled' : key + 'Hint'),
-      titleId: id + '-title', hintId: id + '-hint', controlId: id,
-      control: h(Switch, {
-        inputId: id, checked: tools[key], disabled: disabled || blocked,
-        onChange: value => saveTool(key, value),
-        labelledBy: id + '-title', describedById: id + '-hint',
       }),
     })
   }
@@ -372,6 +392,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
   }
 
   const onTabKeyDown = (event, index) => {
+    if (event.nativeEvent?.isComposing) return
     const last = TABS.length - 1
     let next
     if (event.key === 'ArrowRight') next = index === last ? 0 : index + 1
@@ -392,21 +413,12 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
     role: 'tabpanel',
     'aria-labelledby': tabElementId(id),
     hidden: activeTab !== index,
-  }, children)
+  }, ...children)
 
-  // “Switch settings” dialog. It is the single home for every feature switch and
-  // reads the same form snapshot, so toggles write through immediately and stay
-  // in sync with the rest of the page without extra state.
-  const allSwitchesDialog = showAll ? h(Modal, {
-    title: t('allSwitches'),
-    titleId: 'dsh-mr-all-switches-title',
-    closeLabel: t('close'),
+  const allSwitchesDialog = showAll && h(SwitchSettings, {
+    t, tools, advisorModel: snapshot.value?.advisorModel, dsBot, writable, busy, notice, error, saveTool,
     onClose: () => setShowAll(false),
-  },
-  h('style', null, SETTINGS_STYLES),
-  h('p', { className: 'dsh-mr-page-sub' }, format(t('allSwitchesHint'), { count: SWITCHES.length })),
-  h(SettingsCard, { title: t('sectionTools'), titleId: 'dsh-mr-all-features-title' },
-    SWITCHES.map(toolRow))) : null
+  })
 
   return h('div', { className: 'dsh-mr-settings-page' },
     h('style', null, SETTINGS_STYLES),
@@ -446,17 +458,16 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
             h(SettingsCard, {
               key: 'features', title: t('sectionTools'), titleId: 'dsh-mr-features-title',
               className: 'dsh-mr-card-tools',
-              // The “Switch settings” button lives in the card header beside the
-              // title; every feature switch is managed from its dialog. It stays
-              // openable while read-only so saved values remain viewable; the
-              // dialog's own switches stay disabled through `disabled`.
+              // Keep the opener focusable when Escape dismisses a pending write.
+              hint: format(t('switchOverview'), { count: SWITCHES.length }),
               control: h('button', {
                 type: 'button',
                 className: 'dsh-mr-btn',
                 id: 'dsh-mr-more-switches',
                 'aria-haspopup': 'dialog',
                 'aria-expanded': showAll,
-                disabled: busy,
+                disabled: false,
+                title: t('switchSettings'),
                 onClick: () => setShowAll(true),
               }, t('switchSettings')),
             },
@@ -487,6 +498,9 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
                 onChange: event => saveTool('advisorMaxCalls', Number(event.target.value)),
               }, [1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, format(t('advisorMaxCallsOption'), { count })))),
             }) : null,
+            tools.advisorEnabled && (tools.advisorSmartEnabled || tools.advisorRequiredEnabled) ? modeRow('advisorTriggerPolicy', ['legacy', 'lean', 'deep']) : null,
+            tools.mediaToolScopeEnabled || tools.mediaPromptScopeEnabled ? modeRow('mediaScopeMode', ['coding', 'media']) : null,
+            tools.codingDiagnosticsEnabled ? h(CodingStats, { t, remote, sessions, uiWorkspace }) : null,
             tools.reviewEnabled ? h(SettingsRow, {
               key: 'reviewModel',
               className: 'dsh-mr-row-input',
@@ -594,7 +608,7 @@ export function registerRetentionSettings(ctx, form) {
     // settings fiber. Reading it as a direct property would throw "cannot get
     // property ... without inject" and blank the whole section. The registry
     // lookup returns undefined when the service is absent.
-    inject: () => ({ form, slashTools: makeSlashTools(ctx), modelDirectories: ctx.get?.('modelDirectories'), sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace }),
+    inject: () => ({ form, remote: ctx.remote?.chatToolbox, slashTools: makeSlashTools(ctx), modelDirectories: ctx.get?.('modelDirectories'), sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace }),
   }, RetentionSettingsPage)))
   guarded('settings.models.footer', () => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
     name: 'settings.models.footer', id: 'chat-toolbox-legacy-media', order: 100, locale: NS, inject: () => ({ form }),

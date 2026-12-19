@@ -42,7 +42,9 @@ const PERSISTENT_STATUS = `
   cursor:pointer; padding:2px 5px; border-radius:5px; user-select:none;
 }
 .dsh-pt-status summary span { display:inline-block; max-inline-size:100% }
-.dsh-pt-status summary span + span { margin-inline-start:10px }
+.dsh-pt-status summary span + span { margin-inline-start:10px; max-inline-size:calc(100% - 10px) }
+.dsh-pt-status summary .dsh-pt-elapsed { white-space:normal; font-variant-numeric:tabular-nums }
+@media (forced-colors:active) { .dsh-pt-status summary:focus-visible { outline-color:Highlight } }
 .dsh-pt-status summary:hover { background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.10)) }
 .dsh-pt-status summary:active { background:var(--dsw-alias-interactive-bg-hover-solid, rgba(127,127,127,.16)) }
 .dsh-pt-status summary:focus-visible { outline:2px solid var(--dsw-alias-brand-primary, Highlight); outline-offset:1px }

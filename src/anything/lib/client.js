@@ -381,6 +381,11 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       [data-mo-image-settings] [data-param-table="common"] > [data-param-grid] { min-width: 26rem !important; }
       [data-mo-image-settings] [data-param-grid$=":head"] > span { white-space: normal !important; overflow-wrap: anywhere; }
       [data-mo-image-dialog] { box-sizing: border-box; max-height: calc(100vh - 32px); overflow-y: auto !important; }
+      [data-mo-picker-dialog]::backdrop { background: color-mix(in srgb, CanvasText 35%, transparent); }
+      [data-mo-picker-dialog] [data-mo-media-model-menu] { width: 100%; min-width: 0; }
+      [data-mo-picker-dialog] #mo-media-model-menu { min-width: 0; box-shadow: none; border: 0; animation: none; }
+      [data-mo-picker-dialog] [role^=menuitem]:focus-visible { outline: 2px solid var(--dsw-focus-ring-color,Highlight); outline-offset: -2px; }
+      @media (pointer: coarse) { [data-mo-picker-dialog] [role^=menuitem] { min-height: 44px; } }
       [data-mo-media-seat] > button {
         display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 4px;
       }
@@ -8722,6 +8727,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         providerRows.length ? null : h('div', { className: 'cmes-empty' }, modelList.emptyHint))) : null;
       const modelPanel = h(PickerModelList, { codex, t, ...modelList });
       const onMenuKeyDown = (event) => {
+        if (event.isComposing || event.defaultPrevented) return;
         if (event.target === searchRef.current && (event.key === 'Home' || event.key === 'End')) return;
         if (event.target !== searchRef.current && event.target?.matches?.('input, select, textarea, [role="slider"]')) return;
         if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -8817,6 +8823,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         if (!open) return undefined;
         const onPointerDown = (event) => {
           if (typeof event.target?.closest === 'function' && event.target.closest('[data-mo-provider-dialog]')) return;
+          if (embedded && event.target?.closest?.('dialog') && event.target !== menuRef.current?.closest('dialog')) return;
           if (menuRef.current?.contains(event.target)) return;
           const focused = document.activeElement;
           if (focused?.hasAttribute('data-mo-media-option-input') && menuRef.current?.contains(focused)) focused.blur();
@@ -8825,7 +8832,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           else closeMenu();
         };
         const onKey = (event) => {
-          if (event.key !== 'Escape') return;
+          if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || embedded) return;
           if (globalThis.document?.querySelector?.('[data-mo-provider-dialog][open]')) return;
           event.preventDefault();
           closeMenu();
@@ -8838,7 +8845,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           document.removeEventListener('pointerdown', onPointerDown, true);
           window.removeEventListener('keydown', onKey);
         };
-      }, [open, canReturnOnBackground, openPanel, closeMenu]);
+      }, [open, canReturnOnBackground, openPanel, closeMenu, embedded]);
       const categoryActive = panel === 'categories';
       const browsing = panel === 'model' || panel === 'provider';
       const providerPage = panel === 'provider';
@@ -8904,7 +8911,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           style: embedded ? { position: 'static', width: '100%', maxWidth: 'none', boxSizing: 'border-box',
             maxHeight: 'none', overflow: 'visible' }
             : inline ? undefined : menuStyle, role: 'group',
-          'aria-label': t('media.models') }, categoryActive ? null : previous(backPanel), errorMessage, content);
+          'aria-label': t('media.models') }, categoryActive || (embedded && backPanel === 'categories') ? null : previous(backPanel), errorMessage, content);
       }
       if (embedded) return h('div', { className: codex ? 'cmes-root' : MS.root, 'data-mo-media-model-menu': '' }, menu);
       return h('div', { className: codex ? 'cmes-root' : MS.root, 'data-mo-media-seat': '' },
@@ -8938,7 +8945,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const embedded = props.embedded === true;
       const [open, setOpen] = React.useState(embedded);
       const [kind, setKind] = React.useState(props.sections[0].kind);
-      const [panel, setPanel] = React.useState('categories');
+      const [panel, setPanel] = React.useState(embedded && props.sections.length === 1 ? 'settings' : 'categories');
       const [editingPresets, setEditingPresets] = React.useState(false);
       const [providerPageId, setProviderPageId] = React.useState('');
       const [query, setQuery] = React.useState('');
@@ -9308,8 +9315,13 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const section = available.find((entry) => entry.kind === request.kind);
       if (!section) return null;
       const close = () => setRequest(null);
-      return h(PresetDialog, { title: mediaSectionName(section.kind, t), onClose: close },
-        h('div', { style: { width: 'min(520px, 86vw)', maxHeight: 'calc(100vh - 96px)',
+      const title = mediaSectionName(section.kind, t);
+      return h(PresetDialog, { title, onClose: close, marker: 'data-mo-picker-dialog' },
+        h('header', { className: 'dsh-ct-dialog-head', style: { padding: '0 0 10px' } },
+          h('h3', { className: 'dsh-ct-dialog-title' }, title),
+          h('button', { type: 'button', className: 'dsh-ct-dialog-close', 'aria-label': t('picker.close'),
+            title: t('picker.close'), onClick: close }, '×')),
+        h('div', { style: { width: '100%', maxHeight: 'calc(80dvh - 96px)',
           overflowX: 'hidden', overflowY: 'auto', overscrollBehavior: 'contain' } },
           h(MediaModelPicker, {
             key: request.id, embedded: true, dialogAdd: true, sections: [section], t,
@@ -13805,5 +13817,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           }, settings));
         });
       });
-      scopes.set('anythingPicker', sections.map(({ kind }) => kind).join(','), ctx => mountAnythingPicker(ctx, sections, options.anythingDshProviders !== false));
+      const dshEnabled = options.anythingDshProviders !== false;
+      const pickerKey = sections.length && [dshEnabled, ...sections.map(({ kind }) => kind)].join(',');
+      scopes.set('anythingPicker', pickerKey, ctx => mountAnythingPicker(ctx, sections, dshEnabled));
     }

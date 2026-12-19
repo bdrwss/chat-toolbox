@@ -153,7 +153,7 @@ await withIsolatedPage(900, 820, async cdp => {
     const dispose = globalThis.Guards.mountFootActionTooltipPlacement()
     const row = document.createElement('div')
     row.innerHTML = `<div data-slot="sidebar.session.action"><button>New</button>
-      <div><button aria-label="Import" aria-describedby="tip"><svg></svg></button></div></div>`
+      <button aria-label="Import" aria-describedby="tip"><svg></svg></button></div>`
     document.documentElement.style.setProperty('--dsh-mr-dock-count', '2')
     document.querySelector('.root').append(row)
     const button = row.querySelector('[aria-label]')
@@ -207,12 +207,13 @@ await withIsolatedPage(900, 820, async cdp => {
     button.remove()
     await Promise.resolve()
     const detached = tip.getBoundingClientRect().top
-    const head = row.querySelector('button')
-    head.setAttribute('aria-label', 'New')
-    head.setAttribute('aria-describedby', 'tip')
+    // Move the visible action to the top to exercise the tooltip's fallback placement.
+    row.style.justifyContent = 'flex-start'
+    row.firstElementChild.append(button)
+    button.setAttribute('aria-describedby', 'tip')
     tip.style.height = '64px'
-    head.focus()
-    const below = tip.getBoundingClientRect().top - head.getBoundingClientRect().bottom
+    button.focus()
+    const below = tip.getBoundingClientRect().top - rect().bottom
     dispose()
     const disposed = tip.getBoundingClientRect().top
     return { action, initial, left, streamReads, focused, dock, released, hovered, ambiguous, resumed, detached, below, disposed, menuStyle: portal.firstElementChild.style.cssText }

@@ -55,19 +55,27 @@ export function createReviewController(deps) {
         notify(run, 'info', 'review.noChanges')
         return
       }
+      if (deps.cards && result.value.findings?.length) {
+        const order = ['critical', 'high', 'medium', 'low']
+        const rows = [...result.value.findings].sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity))
+        publish(run.id, { rows, open: true })
+        return
+      }
       notify(run, 'success', 'review.result')
       try { run.facade?.notify?.('info', result.value.text) } catch { /* gone */ }
     } catch (error) {
       if (signal.aborted) return
       if (current(run)) notify(run, 'error', 'error.failed', error)
     } finally {
+      run.detach?.()
+      if (current(run)) publish(run.id, undefined)
       signal.removeEventListener('abort', onAbort)
     }
   }
 
   function start(id, facade, question, parentSignal) {
     if (parentSignal?.aborted) return false
-    if (getSnapshot(id)) {
+    if (getSnapshot(id)?.run || getSnapshot(id)?.pending) {
       try { facade?.notify?.('info', deps.t('review.running')) } catch { /* gone */ }
       return false
     }
@@ -84,14 +92,52 @@ export function createReviewController(deps) {
   function cancel(id) {
     const state = getSnapshot(id)
     if (!state) return false
-    state.run.controller.abort()
-    state.run.detach?.()
+    state.pending?.abort()
+    state.run?.controller.abort()
+    state.run?.detach?.()
     publish(id, undefined)
     return true
   }
 
   return {
-    active, getSnapshot, start, cancel,
+    active, getSnapshot, start, cancel, canCheck: !!deps.feedback,
+    canRepair: !!deps.repair, canVerify: !!deps.verify, canRecheck: !!deps.recheck,
+    async check(id, mode = 'check', target) {
+      const state = getSnapshot(id)
+      if (!deps.feedback || state?.pending || !state?.rows) return
+      const ids = state.rows.filter(row => {
+        if (mode === 'recheck') return deps.recheck && row.status === 'verified'
+        if (mode === 'repair') return deps.repair && row.id === target && row.status === 'confirmed'
+        if (mode === 'verify') return deps.verify && row.id === target && ['requested', 'modified', 'verified', 'failed'].includes(row.status)
+        return row.selected && row.status === 'pending' && !row.ignored
+      }).map(row => row.id)
+      if (!ids.length) return
+      const pending = new AbortController()
+      publish(id, { ...state, pending, error: false })
+      try {
+        const { assessments } = await deps.feedback({ sessionId: id, ids, mode, confirmed: true }, pending.signal)
+        const current = getSnapshot(id)
+        if (current?.pending !== pending) return
+        const rows = current.rows.map(row => ids.includes(row.id)
+          ? { ...row, ...assessments.find(a => a.id === row.id), selected: false } : row)
+        publish(id, { ...current, rows, pending: undefined })
+      } catch {
+        const current = getSnapshot(id)
+        if (current?.pending === pending) publish(id, { ...current, pending: undefined, error: true })
+      }
+    },
+    show(id, open) {
+      const state = getSnapshot(id)
+      if (state?.rows) publish(id, { ...state, open })
+    },
+    toggle(id, index, field) {
+      const state = getSnapshot(id)
+      const item = state?.rows?.[index]
+      if (!item?.id || item.status !== 'pending' || !['selected', 'ignored'].includes(field)) return
+      const next = field === 'ignored' ? { ...item, selected: false, ignored: !item.ignored }
+        : { ...item, selected: !item.ignored && !item.selected }
+      publish(id, { ...state, rows: state.rows.map((row, i) => i === index ? next : row) })
+    },
     async matchEnter(session, line, signal) {
       if (typeof line !== 'string' || !/^\/review(?=$|\s)/u.test(line)) return undefined
       const id = session?.sessionId

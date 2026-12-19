@@ -43,7 +43,7 @@ export const HUB_STYLES = `
 .dsh-ct-hub-item-desc{margin:0;color:var(--dsw-alias-label-secondary,GrayText);font-size:13px;line-height:20px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .dsh-ct-hub-item-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:auto;padding-top:6px;border-top:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
 .dsh-ct-hub-btn-use{margin-inline-end:auto;color:var(--dsw-alias-link,#2563eb);border-color:transparent;background:color-mix(in srgb,currentColor 9%,transparent)}
-.dsh-ct-hub-empty{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border:1px dashed var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px}
+.dsh-ct-hub-empty{display:flex;flex-wrap:wrap;overflow-wrap:anywhere;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border:1px dashed var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px}
 
 /* ---------- Dialog content and form fields ---------- */
 /* The dialog body scrolls, so a document shown in it is never cut off. */
@@ -53,13 +53,16 @@ export const HUB_STYLES = `
 .dsh-ct-hub-detail-label{color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:16px}
 .dsh-ct-hub-field{display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
 .dsh-ct-hub-field label{color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px}
-.dsh-ct-hub-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.dsh-ct-hub-field-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .dsh-ct-hub-count{color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
 .dsh-ct-hub-count-over{color:var(--dsw-alias-state-error-primary,#dc2626)}
 .dsh-ct-hub-field input,.dsh-ct-hub-field select,.dsh-ct-hub-field textarea{box-sizing:border-box;width:100%;padding:6px 9px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:8px;background:var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas));color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px}
 .dsh-ct-hub-field textarea{min-height:120px;resize:vertical}
 .dsh-ct-hub-field input:focus,.dsh-ct-hub-field select:focus,.dsh-ct-hub-field textarea:focus{outline:none;border-color:var(--dsw-alias-link,#2563eb);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-link,#2563eb) 18%,transparent)}
-.dsh-ct-hub-field input:disabled{opacity:.6;cursor:default}
+.dsh-ct-hub-field :is(input,select,textarea):disabled{opacity:.6;cursor:default}
+.dsh-ct-hub-field :is(input,select,textarea)[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,Firebrick)}
+@media (forced-colors:active){.dsh-ct-hub-field :focus-visible{outline:2px solid Highlight;outline-offset:-2px}}
+@media (pointer:coarse){.dsh-ct-hub-field :is(input,select),.dsh-ct-hub-checks label{min-height:40px}}
 .dsh-ct-hub-field-hint{margin:0;color:var(--dsw-alias-label-tertiary,GrayText);font-size:12px;line-height:18px}
 .dsh-ct-hub-field-error{margin:0;color:var(--dsw-alias-state-error-primary,#dc2626);font-size:12px;line-height:18px}
 .dsh-ct-hub-checks{display:flex;flex-wrap:wrap;gap:16px;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:20px}

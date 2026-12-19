@@ -2,6 +2,7 @@
 /** Real PromptCraft checks. Only the isolated launcher supplies a live target. */
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { SWITCHES } from '../src/config/domains.js'
 import { en, ja, ko, zh } from '../src/enhancer/client/locale.js'
 import { settingsZh, settingsEn } from '../src/locale/toolbox.js'
 import {
@@ -150,7 +151,7 @@ async function checkEditor(cdp, expanded) {
 
 async function closeAndClear(cdp) {
   await pressKey(cdp, 'Escape')
-  await waitFor(cdp, () => !document.querySelector('.dsh-pe-settings-page'), { label: 'settings panel to close' })
+  await waitFor(cdp, () => !document.querySelector('.dsh-pe-settings-page,.dsh-mr-settings-page'), { label: 'settings panel to close' })
   await settleUi(cdp)
   assert.equal(await composerText(cdp), DRAFT)
   await pressKey(cdp, 'ControlA')
@@ -230,23 +231,39 @@ async function checkToolPersistence(cdp) {
       control.click()
       return true
     }, { args: [[settingsZh.settingsNav, settingsEn.settingsNav]], label: 'toolbox navigation' })
-    await waitFor(cdp, () => ['recallEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled']
-      .every(name => document.getElementById('dsh-mr-' + name)?.disabled === false), { label: 'five live switches' })
+    await waitFor(cdp, () => {
+      const button = document.querySelector('#dsh-mr-more-switches:enabled')
+      if (!button) return false
+      button.focus()
+      button.click()
+      return true
+    }, { label: 'switch settings button' })
+    await waitFor(cdp, keys => keys.every(key => document.getElementById('dsh-mr-all-' + key))
+      && ['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'zhEnabled', 'enhancerEnabled', 'hubEnabled']
+        .every(name => document.getElementById('dsh-mr-all-' + name)?.disabled === false),
+    { args: [SWITCHES], label: 'complete switch list and six live switches' })
+  }
+  const closeTools = async () => {
+    await pressKey(cdp, 'Escape')
+    await waitFor(cdp, () => document.activeElement.matches('#dsh-mr-more-switches[aria-expanded=false]'),
+      { label: 'return focus to switch settings' })
+    await closeAndClear(cdp)
   }
   const checkBar = expected => waitFor(cdp, on => {
-    const toggle = document.getElementById('dsh-mr-sidebarActivityBar')
+    const toggle = document.getElementById('dsh-mr-all-sidebarActivityBar')
     const sheets = document.head.querySelectorAll('style[data-dsh-toolbox-activity-bar]')
     return toggle?.checked === on && !toggle.disabled && sheets.length === Number(on)
-      && document.getElementById('dsh-mr-enhancerEnabled')?.checked === true
+      && !toggle.matches('[aria-disabled=true]') && !!toggle.closest('[aria-busy=false]')
+      && document.getElementById('dsh-mr-all-enhancerEnabled')?.checked === true
   }, { args: [expected], label: 'saved activity bar setting and style ownership' })
-  const toggle = () => evaluate(cdp, () => document.getElementById('dsh-mr-sidebarActivityBar').click())
-  console.log('  Open the native toolbox section and check all five switches')
+  const toggle = () => evaluate(cdp, () => document.getElementById('dsh-mr-all-sidebarActivityBar').click())
+  console.log('  Open the toolbox switch dialog and check the complete switch list')
   await openTools()
   await checkBar(true)
   console.log('  Turn off the activity bar in the isolated profile')
   await toggle()
   await checkBar(false)
-  await closeAndClear(cdp)
+  await closeTools()
   console.log('  Reload the client and confirm the saved choice')
   await Promise.all([cdp.once('Page.loadEventFired', 30_000), cdp.send('Page.reload', { ignoreCache: true })])
   await openTools()
@@ -254,7 +271,7 @@ async function checkToolPersistence(cdp) {
   console.log('  Re-enable the activity bar and check a single stylesheet')
   await toggle()
   await checkBar(true)
-  await closeAndClear(cdp)
+  await closeTools()
 }
 
 export async function runSmoke(address) {

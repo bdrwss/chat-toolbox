@@ -6,6 +6,7 @@ import { registerRetentionSettings, RetentionSettingsPage, settingsZh, useModelR
 import { collectModelRoutes, ModelRouteSelect, parseModelRoute, SETTINGS_STYLES } from '../src/shared/settings-ui.js'
 import { AdvisorPane, AdvisorSummary, createAdvisorStore } from '../src/advisor-model.js'
 import { commonZh } from '../src/locale/toolbox.js'
+import { SWITCHES } from '../src/config/domains.js'
 
 const { act } = renderer
 const h = React.createElement
@@ -119,7 +120,7 @@ test('advisor picker respects permissions, handles missing routes and retries a 
   let tree
   act(() => { tree = renderer.create(view()) })
   const options = () => tree.root.findAllByProps({ role: 'menuitemradio' })
-  const summary = () => tree.root.findByProps({ role: 'menuitem' })
+  const summary = () => tree.root.findByProps({ 'data-model-menu-pane': 'advisor-model' })
   const pick = () => tree.root.findByProps({ role: 'menuitemradio', title: 'Advisor Model' }).props.onClick()
   const hint = () => tree.root.findByProps({ role: 'status' }).children[0]
   assert.equal(summary().props.title, 'gone/old')
@@ -180,6 +181,13 @@ test('switches persist separate opt-ins and communicate active modes, dependenci
   for (const key of ['advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled']) {
     assert.equal(byId('all-' + key).props.checked, false)
   }
+  for (const key of ['advisorDiffEnabled', 'advisorErrorsEnabled', 'advisorSourceEnabled', 'advisorUntrackedEnabled']) {
+    assert.equal(byId('all-' + key).props.checked, false)
+    await toggle(key, true)
+    assert.deepEqual(saved.at(-1), [key, true])
+    assert.ok(tree.root.findAllByProps({ role: 'status' }).some(node => node.children.join('').includes(settingsZh[key])))
+    await toggle(key, false)
+  }
   await toggle('advisorSmartEnabled', true)
   assert.equal(byId('advisorMaxCalls').props.value, 2)
   assert.deepEqual(byId('advisorMaxCalls').findAllByType('option').map(node => node.props.value), [1, 2, 3, 4, 5])
@@ -206,6 +214,80 @@ test('switches persist separate opt-ins and communicate active modes, dependenci
   await toggle('advisorEnabled', true)
   assert.equal(byId('advisorModel').props.value, 'custom/reader')
   act(() => tree.unmount())
+})
+
+test('switch search includes group names, labels and hints and clearing restores expanded sections', async t => {
+  const form = createStore({ value: {}, writable: true, status: 'ready' })
+  let tree
+  await act(async () => { tree = renderer.create(h(RetentionSettingsPage, { form, t: createTranslator(settingsZh) })) })
+  t.after(() => act(() => tree.unmount()))
+  act(() => tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick())
+  const dialog = tree.root.findByProps({ role: 'dialog' })
+  const groups = () => dialog.findAllByProps({ className: 'dct-switch-group' })
+  const expanded = () => groups().map(g => g.props['aria-expanded'])
+  const search = value => act(() => dialog.findByProps({ type: 'search' }).props.onChange({ target: { value } }))
+  const keys = () => dialog.findAllByProps({ type: 'checkbox' }).map(node => node.props.id.slice('dsh-mr-all-'.length))
+  assert.deepEqual(groups().map(g => g.props['data-count']), [7, 6, 7, 10, 15, 7, 4, 5])
+  assert.deepEqual(keys().sort(), [...SWITCHES].sort())
+  act(() => groups()[4].props.onClick())
+  const before = expanded()
+  assert.deepEqual(before, [true, false, false, false, true, false, false, false])
+  search('  验收  ')
+  assert.deepEqual(keys(), SWITCHES.filter(key => key.startsWith('acceptance')))
+  assert.deepEqual(expanded(), [true])
+  search('promptcraft')
+  assert.deepEqual(keys(), ['enhancerEnabled'])
+  search('gh/GLAB')
+  assert.deepEqual(keys(), ['reviewDiagnosticsEnabled'])
+  search('non-existent-switch')
+  assert.equal(keys().length, 0)
+  assert.ok(JSON.stringify(tree.toJSON()).includes(settingsZh.switchEmpty))
+  act(() => dialog.findByProps({ 'aria-label': settingsZh.switchClear }).props.onClick())
+  assert.deepEqual(expanded(), before)
+})
+
+test('switch dependency hints preserve children, and a failed save can be retried without stale or duplicate writes', async t => {
+  const form = createStore({ value: { advisorDiffEnabled: true, advisorContextEnabled: false }, writable: true, status: 'ready' })
+  const writes = []
+  let done, tree
+  form.mutate = ops => {
+    writes.push(ops)
+    if (writes.length === 1) return new Promise(resolve => { done = resolve })
+    if (writes.length === 2) throw Error('fixture private data')
+    const { path: [key], value } = ops[0]
+    form.set({ ...form.getSnapshot(), value: { ...form.getSnapshot().value, [key]: value } })
+    return true
+  }
+  await act(async () => { tree = renderer.create(h(RetentionSettingsPage, { form, t: createTranslator(settingsZh) })) })
+  t.after(() => act(() => tree.unmount()))
+  act(() => tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick())
+  const dialog = tree.root.findByProps({ role: 'dialog' })
+  const byKey = key => dialog.findByProps({ id: 'dsh-mr-all-' + key })
+  const toggle = (key, checked) => byKey(key).props.onChange({ target: { checked } })
+  const retry = () => dialog.findByProps({ id: 'dct-switch-retry' }).props.onClick()
+  act(() => { toggle('modelMenuEnabled', false); toggle('modelMenuEnabled', false) })
+  assert.equal(writes.length, 1)
+  assert.ok(dialog.findByProps({ 'aria-busy': true }))
+  assert.equal(byKey('modelMenuEnabled').props.checked, true)
+  await act(async () => done(false))
+  assert.ok(dialog.findByProps({ role: 'alert' }))
+  assert.equal(byKey('modelMenuEnabled').props.checked, true)
+  await act(async () => retry())
+  assert.equal(JSON.stringify(tree.toJSON()).includes('fixture private data'), false)
+  await act(async () => retry())
+  assert.equal(writes.length, 3)
+  for (const ops of writes) assert.deepEqual(ops, [{ op: 'set', path: ['modelMenuEnabled'], value: false }])
+  assert.equal(byKey('modelMenuEnabled').props.checked, false)
+  for (const key of ['effortSliderEnabled', 'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'advisorModelMenuEnabled']) {
+    assert.equal(byKey(key).props.disabled, true)
+    assert.ok(byKey(key + '-hint').children.join('').includes(settingsZh.modelMenuEnabled))
+  }
+  assert.equal(byKey('modelLabelEnabled').props.checked, true)
+  await act(async () => toggle('modelMenuEnabled', true))
+  assert.equal(byKey('modelLabelEnabled').props.disabled, false)
+  assert.equal(byKey('advisorDiffEnabled').props.disabled, false)
+  await act(async () => toggle('advisorDiffEnabled', false))
+  assert.equal(byKey('advisorDiffEnabled').props.disabled, true)
 })
 
 test('directory updates reach both selectors live', async () => {

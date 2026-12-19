@@ -989,7 +989,10 @@ ${ICON_BUTTON_LIST} {
     background-color: var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 7%,transparent)) !important;
     color: var(--dsw-alias-label-primary,CanvasText) !important;
     transform: none !important;
+    &:active { background-color: var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,CanvasText 12%,transparent)) !important; }
+    @media (forced-colors: active) { outline: 1px solid Highlight; outline-offset: -3px; }
   }
+  @media (prefers-reduced-motion: reduce) { transition: none !important; }
   button:focus-visible:is(&) {
     outline: var(--dsw-focus-ring-width, 1.5px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary,Highlight));
     outline-offset: -2px;

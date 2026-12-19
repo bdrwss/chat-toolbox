@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react'
+import React, { useEffect, useId, useMemo, useState } from 'react'
 
 /**
  * The Host publishes this Client projection key only while a Persistent run is
@@ -142,6 +142,9 @@ export function PersistentStatusDock({
     state?.startedAt, state?.endedAt, state?.deadline, state?.phase, frozen, tickMs, now,
   ])
 
+  const deadlineText = useMemo(() => state ? formatDeadline(state.deadline, locale, timeZone) : '',
+    [state?.deadline, locale, timeZone])
+
   if (!state) return null
 
   const at = frozenAt(state, clock)
@@ -150,7 +153,6 @@ export function PersistentStatusDock({
   const remainingText = remaining < 0
     ? `${formatDuration(-remaining)} ${t('persistent.overdue')}`
     : formatDuration(remaining)
-  const deadlineText = formatDeadline(state.deadline, locale, timeZone)
   const deadlineIso = new Date(state.deadline).toISOString()
   const tone = phaseToneOf(state.phase)
   const due = !frozen && state.anchorAt !== null && state.refreshIntervalMs !== null && at - state.anchorAt >= state.refreshIntervalMs
@@ -167,7 +169,7 @@ export function PersistentStatusDock({
     'data-phase': state.phase,
     'data-overdue': String(remaining < 0),
     onKeyDown(event) {
-      if (event.key === 'Escape' && event.currentTarget.open) {
+      if (event.key === 'Escape' && !event.nativeEvent?.isComposing && event.currentTarget.open) {
         event.stopPropagation()
         event.currentTarget.open = false
       }

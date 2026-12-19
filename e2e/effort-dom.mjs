@@ -64,6 +64,21 @@ await withIsolatedPage(400, 300, async cdp => {
   assert.deepEqual(await stable(), [0, true, '1'])
   assert.equal(await evaluate(cdp, () => !!document.querySelector('[data-model-menu]')), true)
 
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await cdp.send('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 })
+  }
+  await waitFor(cdp, () => globalThis.EffortTest.calls.length === 3)
+  assert.deepEqual(await inspect(), ['Medium', 3])
+  await evaluate(cdp, () => globalThis.EffortTest.finishSelection({ ok: true }))
+  await waitFor(cdp, () => !!document.querySelector('input[aria-busy=false]'))
+  assert.deepEqual(await stable(), [0, true, '1'])
+  await evaluate(cdp, () => {
+    const slider = document.querySelector('input')
+    slider.valueAsNumber = 0
+    slider.dispatchEvent(new Event('input'))
+    slider.dispatchEvent(new PointerEvent('pointercancel'))
+  })
+  assert.deepEqual(await inspect(), ['Medium', 3], 'cancelled gestures never change the committed value')
   await pressKey(cdp, 'Escape')
   await waitFor(cdp, () => !document.querySelector('[data-model-menu]'))
   await evaluate(cdp, () => document.querySelector('#trigger').click())

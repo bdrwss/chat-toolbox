@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
-import { mountMultimodalModelMenu, setMultimodalEnabled } from '../src/multimodal-model.js'
+import React from 'react'
+import { act, create } from 'react-test-renderer'
+import { mountMultimodalModelMenu, MultimodalSummary, MultimodalSwitch, setMultimodalEnabled } from '../src/multimodal-model.js'
 
 test('multimodal switch writes only its own config field', async () => {
   const writes = []
@@ -40,4 +42,60 @@ test('multimodal model menu mounts after agent team without a composer button', 
   assert.equal(row.order, 10)
   assert.deepEqual(row.inject().sections, ['image', 'audio', 'video'])
   assert.equal(slots.has('conversation.input.right/mo-anything-model-seat'), false)
+})
+
+test('media detail guards pending changes, reports rejected writes and retries without touching model choices', async t => {
+  const writes = []
+  let state = { status: 'ready', writable: false, value: { multimodalMenuEnabled: false, advisorModel: 'custom/model' } }
+  const wait = Promise.withResolvers()
+  const form = {
+    getSnapshot: () => state, subscribe: () => () => {},
+    mutate(ops) {
+      writes.push(ops)
+      if (writes.length === 1) return wait.promise
+      if (writes.length === 2) throw Error('fixture private error')
+      state = { ...state, value: { ...state.value, multimodalMenuEnabled: ops[0].value } }
+      return true
+    },
+  }
+  const original = globalThis.window
+  globalThis.window = new EventTarget()
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ config: {}, presets: {} }))
+  let pane, tree
+  const props = { form, t: key => key, tMedia: key => key, sections: ['image', 'audio'], openPane: value => { pane = value } }
+  const render = (locked = false) => React.createElement(MultimodalSwitch, { ...props, locked })
+  await act(async () => { tree = create(React.createElement(MultimodalSummary, props)) })
+  t.after(() => {
+    act(() => tree.unmount())
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  })
+  tree.root.findByType('button').props.onClick()
+  assert.deepEqual(pane, { key: 'chat-toolbox-multimodal', title: 'multimodalMenuEnabled' })
+  const button = () => tree.root.findByProps({ role: 'switch' }).props
+  const retry = () => tree.root.findAllByProps({ role: 'menuitem' }).find(b => b.children.includes('switchRetry')).props.onClick()
+  const categories = () => tree.root.findAllByProps({ role: 'menuitem' }).map(row => row.props['data-model-menu-media']).filter(Boolean)
+  act(() => tree.update(render()))
+  assert.equal(button().disabled, true)
+  await act(async () => button().onClick())
+  state = { ...state, writable: true }
+  act(() => tree.update(render(true)))
+  assert.equal(button().disabled, true)
+  act(() => tree.update(render()))
+  act(() => { void button().onClick(); void button().onClick() })
+  assert.equal(button()['aria-busy'], true)
+  assert.equal(writes.length, 1)
+  await act(async () => wait.resolve(false))
+  assert.equal(button()['aria-checked'], false)
+  assert.deepEqual(tree.root.findByProps({ role: 'alert' }).children, ['saveFailed'])
+  await act(async () => retry())
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()), /fixture private error/)
+  await act(async () => retry())
+  assert.equal(button()['aria-checked'], true)
+  assert.deepEqual(categories(), props.sections)
+  await act(async () => button().onClick())
+  assert.equal(categories().length, 0)
+  assert.deepEqual(state.value, { multimodalMenuEnabled: false, advisorModel: 'custom/model' })
+  assert.deepEqual(writes.map(ops => ops[0].value), [true, true, true, false])
+  assert.ok(writes.every(ops => ops.length === 1 && ops[0].path.join('.') === 'multimodalMenuEnabled'))
 })

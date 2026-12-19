@@ -7,5 +7,5 @@
  * (reasoning, tool, command rows). The indent mirrors the row's leading icon.
  */
 export const CHAT_ZH_STYLES = `
-.dsh-chat-zh-line{display:block;flex-basis:100%;min-width:0;margin:2px 0 0 22px;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;white-space:normal;word-break:break-word}
+.dsh-chat-zh-line{display:block;flex-basis:100%;min-width:0;margin:2px 0 0 22px;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;white-space:normal;overflow-wrap:anywhere;unicode-bidi:plaintext}
 `

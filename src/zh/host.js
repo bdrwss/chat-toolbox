@@ -103,7 +103,7 @@ export const withTranslation = Base => class TranslationHost extends Base {
   async uiOptions(signal) {
     signal?.throwIfAborted()
     this.syncExpertPresets()
-    const flags = featureFlags(this.config)
+    const flags = featureFlags(this.config); this.syncCodingDiagnostics?.()
     return {
       ...flags,
       slashMenuZh: readToggle(this.config?.zhEnabled) && readToggle(this.config?.slashMenuZh),

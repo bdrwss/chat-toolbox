@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { enabled } from '../config/domains.js'
+import { recordCost } from './coding-diagnostics.js'
 import { advisorPolicy } from '../config/advisor.js'
 import { failure } from '../shared/remote-error.js'
 import { advisorText, currentPlan, humanRequest } from './advisor-context.js'
@@ -27,8 +28,10 @@ function eligible(open, mode, count, trigger) {
 // straight to delivery review, without charging twice for the same text.
 export function nextCheckpoint(open, mode) {
   if (!open?.human || open.delivery || !open.step || open.step === open.lastStep) return
-  if (mode.required && !open.reviewedPlan && (open.plan || open.changes)) return 'plan'
+  if (mode.required && !open.reviewedPlan && (open.plan || (mode.policy !== 'lean' && open.changes))) return 'plan'
   if (!mode.smart) return
+  if (mode.policy === 'lean') return open.repeated >= 2 ? 'failures' : undefined
+  if (mode.policy === 'deep' && open.plan && !open.reviewedPlan && !open.count && !mode.required) return 'complex'
   if (open.failures >= 2) return 'failures'
   if (open.changes >= 2) return 'changes'
   if (open.complex || open.step - open.lastStep >= 6) return 'complex'
@@ -129,12 +132,16 @@ export function createAdvisorRuntime(service, collect) {
     const open = read(agent)?.open
     if (!open || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length) return
     const reservation = reserve(agent, open)
-    if (reservation.delivery || !eligible(open, mode, reservation.count, trigger)) return
+    if (reservation.delivery || !eligible(open, mode, reservation.count, trigger)) {
+      if (!reservation.delivery && reservation.count >= mode.limit - Number(mode.required && trigger !== 'delivery')) recordCost(service, agent, 'budget')
+      return
+    }
     // DSH captures available tools before pre-step. A consultation just injected
     // by that hook must also rule out a stale tool choice in this same step.
     if (trigger !== 'delivery' && (reservation.lastStep === open.step || open.lastStep === open.step)) return
     // Reserve before the first await, including failed attempts. A parallel call
     // or retry cannot overdraw the turn before its result reaches the log.
+    const priorStep = reservation.lastStep
     reservation.count++
     reservation.lastStep = open.step
     if (trigger === 'delivery') reservation.delivery = true
@@ -143,7 +150,7 @@ export function createAdvisorRuntime(service, collect) {
     const joined = AbortSignal.any([shutdown.signal, controller.signal, signal])
     const isCurrent = () => {
       const next = modeOf()
-      return !joined.aborted && local(agent) && next.model === mode.model && read(agent)?.open?.turn === open.turn
+      return !joined.aborted && local(agent) && next.model === mode.model && next.policy === mode.policy && read(agent)?.open?.turn === open.turn
         && (trigger === 'delivery' || trigger === 'plan' ? next.required : next.smart)
     }
     const reason = advisorText(focus, 1000)
@@ -153,7 +160,28 @@ export function createAdvisorRuntime(service, collect) {
     let route
     try {
       route = advisorRoute(service, request, agent)
-      const answer = await runAdvisorReview(service, request, joined, collect, { automatic: true, agent, incoming, active: isCurrent })
+      let key
+      const duplicate = (events, evidence, plan) => {
+        if (!enabled(config, 'advisorDedupEnabled') || ['delivery', 'plan'].includes(trigger)) return false
+        const hash = createHash('sha256')
+        hash.update(JSON.stringify([route, trigger, reason, open.failureKey, evidence, plan?.text]))
+        const hasPatch = evidence.some(text => text.startsWith('Workspace changes'))
+        for (const event of events.slice(events.findLastIndex(e => e.type === 'turn/start') + 1)) {
+          if (event.surfaceOp && event.surfaceOp !== 'append') continue
+          if (event.type === 'user/message' && humanRequest(event.data)) hash.update(JSON.stringify(humanRequest(event.data)))
+          if (event.type === 'goal/change') hash.update(JSON.stringify(event.data.goal ?? null))
+          if (!hasPatch && event.type === 'tool/call' && ['edit', 'write', 'apply_patch', 'edit_file', 'write_file'].includes(event.data.name)) hash.update(String(event.data.callId))
+        }
+        key = hash.digest('hex')
+        return reservation.seen?.has(key)
+      }
+      const answer = await runAdvisorReview(service, request, joined, collect, { automatic: true, agent, incoming, trigger, active: isCurrent, duplicate })
+      if (!answer) {
+        reservation.count--
+        reservation.lastStep = priorStep
+        return
+      }
+      if (key && isCurrent()) (reservation.seen ??= new Set()).add(key)
       if (isCurrent()) return { id, trigger, reason, ...answer, text: advisorText(answer.text, 8000), status: 'pending' }
     } catch (error) {
       if (!isCurrent()) return
@@ -240,7 +268,7 @@ export function createAdvisorRuntime(service, collect) {
       if (!mode.smart && !mode.required) return decision
       const open = read(agent)?.open
       if (open?.turn !== turn) return decision
-      const trigger = nextCheckpoint(open, mode) ?? (mode.smart && open.human && open.timeline && !open.count
+      const trigger = nextCheckpoint(open, mode) ?? (mode.smart && mode.policy !== 'lean' && open.human && open.timeline && !open.count
         && currentPlan(ctx, agent.session)?.count >= 3 ? 'complex' : undefined)
       if (!trigger) return decision
       const askedAt = agent.session.seq

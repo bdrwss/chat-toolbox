@@ -1,5 +1,5 @@
 // node e2e/advisor-loop.mjs <directory containing DSH 0.3.0-rc.2 dependencies>
-// Only the two model responses and unrelated workspace services are fixtures.
+// The models, shell output and unrelated workspace services are fixtures.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -206,6 +206,25 @@ try {
   assert.equal(records().length, before.length + 2)
   assert.equal(advisorCalls.length, 6)
   console.log('PASS user steering cancels in-flight delivery and suppresses late feedback')
+  await fiber.update(profile({ advisorSmartEnabled: false, advisorRequiredEnabled: false,
+    acceptanceEnabled: true, acceptanceEvidenceEnabled: true, acceptancePanelEnabled: true }), true)
+  const command = 'node --test search.test.js'
+  const outputs = ['ℹ pass 1\nℹ fail 0\n[still running after 5ms; moved to background job 1]', 'ℹ pass 1\nℹ fail 0']
+  const shell = {
+    name: 'pwsh', host: 'independent', description: 'Return synthetic test results without executing commands.',
+    parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false },
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    async execute() { return outputs.shift() },
+  }
+  ctx.get('tools').include({ get: name => name === shell.name ? shell : undefined, getAll: () => [shell] })
+  for (const [text, status] of [['Run ' + command, 'unavailable'], ['Continue', 'verified']]) {
+    script.push(['pwsh', { command }], 'Checked')
+    handle.agent.followup(user(text))
+    await checkTurn()
+    const report = await ctx.get('chatToolbox').acceptanceReport({ sessionId })
+    assert.deepEqual(report.items.map(item => item.status), [status])
+  }
+  console.log('PASS real DSH tool events reject background output and verify a foreground retry')
   await fiber.dispose()
   script.push('Ordinary answer')
   handle.agent.followup(user('Continue without the plugin'))

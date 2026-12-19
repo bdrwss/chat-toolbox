@@ -59,11 +59,11 @@ export const MESSAGE_RECALL_STYLES = `
   background: transparent;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary,GrayText));
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease, transform 120ms ${EASE};
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
 }
 
 .dsh-mr-action:active:not([aria-disabled='true']) {
-  transform: scale(0.92);
+  background: var(--dsw-alias-interactive-bg-hover-solid, color-mix(in srgb, CanvasText 12%, transparent));
 }
 
 .dsh-mr-action svg {
@@ -71,7 +71,7 @@ export const MESSAGE_RECALL_STYLES = `
   height: calc(15px + var(--dsh-content-font-delta, 0px));
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dsh-mr-action:hover:not([aria-disabled='true']) {
     background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 7%, transparent));
     color: var(--dsw-alias-label-secondary,GrayText);
@@ -101,11 +101,11 @@ export const MESSAGE_RECALL_STYLES = `
   background: transparent;
   color: var(--dsw-alias-label-secondary,GrayText);
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease, transform 120ms ${EASE};
+  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
 }
 
 .dsh-mr-header-btn:active:not([aria-disabled='true']) {
-  transform: scale(0.92);
+  background: var(--dsw-alias-interactive-bg-hover-solid, color-mix(in srgb, CanvasText 12%, transparent));
 }
 
 .dsh-mr-header-btn svg {
@@ -113,7 +113,7 @@ export const MESSAGE_RECALL_STYLES = `
   height: 15px;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dsh-mr-header-btn:hover:not([aria-disabled='true']) {
     background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 7%, transparent));
     color: var(--dsw-alias-label-primary,CanvasText);
@@ -231,12 +231,6 @@ ${DIALOG_STYLES}
   to { transform: rotate(360deg); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .dsh-mr-spinner { animation: none; }
-  .dsh-mr-actions, .dsh-mr-action, .dsh-mr-header-btn { transition: none; }
-  .dsh-mr-toast, .dsh-mr-toast-progress, .dsh-mr-dock-panel, .dsh-mr-dock-row { animation: none; transition: none; }
-}
-
 .dsh-mr-dock {
   box-sizing: border-box;
   flex: none;
@@ -257,6 +251,7 @@ ${DIALOG_STYLES}
 }
 
 .dsh-mr-dock-panel {
+  box-sizing: border-box;
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -267,13 +262,13 @@ ${DIALOG_STYLES}
   background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1,Canvas));
   backdrop-filter: var(--dsw-menu-backdrop-filter, none);
   box-shadow: var(--dsw-elevation-soft, 0 2px 10px color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 8%, transparent));
-  animation: dsh-mr-dock-in 180ms ${EASE};
+  animation: dsh-mr-dock-in 140ms ${EASE};
 }
 
 @keyframes dsh-mr-dock-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -347,11 +342,11 @@ ${DIALOG_STYLES}
   font-weight: 500;
   line-height: 18px;
   cursor: pointer;
-  transition: background-color 100ms ease, opacity 100ms ease, transform 120ms ${EASE};
+  transition: background-color 100ms ease, opacity 100ms ease;
 }
 
 .dsh-mr-dock-btn:active:not([aria-disabled='true']) {
-  transform: scale(0.96);
+  background: var(--dsw-alias-interactive-bg-hover-solid, color-mix(in srgb, CanvasText 12%, transparent));
 }
 
 .dsh-mr-dock-btn svg {
@@ -359,7 +354,7 @@ ${DIALOG_STYLES}
   height: 13px;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dsh-mr-dock-btn:hover:not([aria-disabled='true']) {
     background: var(--dsw-alias-interactive-bg-hover-solid, color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 8%, var(--dsw-alias-bg-layer-2,color-mix(in srgb,CanvasText 4%,Canvas))));
   }
@@ -420,23 +415,23 @@ ${DIALOG_STYLES}
   font-size: 13px;
   line-height: 19px;
   box-shadow: var(--dsw-elevation-panel, 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 14%, transparent));
-  animation: dsh-mr-toast-in 200ms ${EASE};
+  animation: dsh-mr-toast-in 160ms ${EASE};
   transition: opacity 150ms ease, transform 150ms ${EASE};
 }
 
 .dsh-mr-toast[data-leaving='true'] {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(4px);
 }
 
 @keyframes dsh-mr-toast-in {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.98);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -525,6 +520,8 @@ ${DIALOG_STYLES}
 
 .dsh-mr-toast-actions {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   flex: none;
@@ -545,11 +542,11 @@ ${DIALOG_STYLES}
   line-height: 18px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 100ms ease, opacity 100ms ease, transform 120ms ${EASE};
+  transition: background-color 100ms ease, opacity 100ms ease;
 }
 
 .dsh-mr-toast-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  background: var(--dsw-alias-interactive-bg-hover-solid, color-mix(in srgb, CanvasText 12%, transparent));
 }
 
 .dsh-mr-toast-btn[data-primary='true'] {
@@ -558,7 +555,7 @@ ${DIALOG_STYLES}
   color: var(--dsw-alias-label-primary-inverted, var(--dsw-alias-bg-base,Canvas));
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dsh-mr-toast-btn:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-alias-bg-layer-1,Canvas));
   }
@@ -592,7 +589,7 @@ ${DIALOG_STYLES}
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dsh-mr-toast-close:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, var(--dsw-alias-label-primary,CanvasText) 7%, transparent));
     color: var(--dsw-alias-label-primary,CanvasText);
@@ -621,5 +618,24 @@ ${DIALOG_STYLES}
   .dsh-mr-toast-actions {
     margin-inline-start: auto;
   }
+}
+
+@media (pointer: coarse) {
+  .dsh-mr-dock-btn, .dsh-mr-toast-btn, .dsh-mr-toast-close, .dsh-mr-versions-list li { min-height: 40px; }
+  .dsh-mr-toast-close { min-width: 40px; }
+}
+@media (forced-colors: active) {
+  .dsh-mr-versions-list li[aria-selected='true'] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .dsh-mr-action[aria-disabled='true'], .dsh-mr-header-btn[aria-disabled='true'] { color: GrayText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-mr-dock-btn, .dsh-mr-toast-btn, .dsh-mr-toast-close,
+  .dsh-mr-spinner, .dsh-mr-actions, .dsh-mr-action, .dsh-mr-header-btn,
+  .dsh-mr-toast, .dsh-mr-toast-progress, .dsh-mr-dock-panel, .dsh-mr-dock-row {
+    animation: none;
+    transition: none;
+  }
+  .dsh-mr-toast-progress { display: none; }
+  .dsh-mr-toast[data-leaving] { transform: none; }
 }
 `

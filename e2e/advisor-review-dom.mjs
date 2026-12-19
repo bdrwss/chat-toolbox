@@ -23,7 +23,7 @@ async function dismissSignIn(cdp) {
   }
 }
 
-export async function run(address, fixture) {
+export async function run(address, fixture, prepareReview) {
   await withIsolatedPage(1280, 900, async (cdp, resize) => {
     await navigate(cdp, address)
     await settle(cdp)
@@ -38,6 +38,42 @@ export async function run(address, fixture) {
       .some(button => !local || button.title.includes('advisor-writer')), { args: [!!fixture], label: 'ready model menu' })
     await evaluate(cdp, local => [...document.querySelectorAll('button[aria-haspopup="menu"][aria-busy][title]:not([disabled])')]
       .find(button => !local || button.title.includes('advisor-writer')).click(), !!fixture)
+    if (fixture) {
+      stage('multimodal detail, save, back and keyboard focus')
+      const entry = '[data-model-menu-pane="chat-toolbox-multimodal"]'
+      const toggle = '[data-model-menu-multimodal]'
+      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'multimodal summary' })
+      const click = s => evaluate(cdp, s => document.querySelector(s).click(), s)
+      assert.equal(await evaluate(cdp, () => document.querySelectorAll('[data-model-menu-media]').length), 0)
+      await click(entry)
+      await waitFor(cdp, s => document.querySelector(s)?.getAttribute('aria-checked') === 'false', { args: [toggle], label: 'media hidden' })
+      await waitFor(cdp, () => document.activeElement.matches('.dct-menu-back'), { label: 'detail keyboard entry' })
+      await pressKey(cdp, 'ArrowDown')
+      await waitFor(cdp, s => document.activeElement.matches(s), { args: [toggle], label: 'reach media switch with keyboard' })
+      await pressKey(cdp, 'Space')
+      await waitFor(cdp, () => document.querySelectorAll('[data-model-menu-media]:enabled').length === 3, { label: 'available media' })
+      await click('.dct-menu-back')
+      await waitFor(cdp, s => document.activeElement.matches(s), { args: [entry], label: 'back to multimodal' })
+      await pressKey(cdp, 'Enter')
+      await waitFor(cdp, () => !!document.querySelector('[data-model-menu-media="image"]'), { label: 'media choice persisted' })
+      await click('[data-model-menu-media="image"]')
+      await waitFor(cdp, () => !!document.querySelector('dialog[data-mo-picker-dialog][open] #mo-media-model-menu'), { label: 'image picker' })
+      assert.ok(await evaluate(cdp, () => {
+        const modal = document.querySelector('dialog[data-mo-picker-dialog]')
+        return modal.contains(document.activeElement) && modal.scrollWidth <= modal.clientWidth + 1
+      }), 'picker fits its dialog and owns focus')
+      await pressKey(cdp, 'Escape')
+      await waitFor(cdp, () => !document.querySelector('dialog[data-mo-picker-dialog][open]')
+        && document.activeElement.matches('button[aria-haspopup="menu"][title="advisor-writer"]'), { label: 'picker returns to main model trigger' })
+      await pressKey(cdp, 'Enter')
+      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'reopened model menu' })
+      await click(entry)
+      await waitFor(cdp, s => !!document.querySelector(s), { args: [toggle], label: 'media controls' })
+      await click(toggle)
+      await waitFor(cdp, s => document.querySelector(s)?.matches('[aria-checked=false][aria-busy=false]'), { args: [toggle], label: 'media hidden again' })
+      await pressKey(cdp, 'Escape')
+      await waitFor(cdp, s => document.activeElement.matches(s), { args: [entry], label: 'Escape restores menu row focus' })
+    }
     stage('advisor model detail pane')
     await waitFor(cdp, () => !!document.querySelector('[data-model-menu-pane="advisor-model"]'), { label: 'advisor menu' })
     await evaluate(cdp, () => document.querySelector('[data-model-menu-pane="advisor-model"]').click())
@@ -226,6 +262,86 @@ export async function run(address, fixture) {
     await setProcessOpen(false)
     assert.ok(await secondVisible())
     await setProcessOpen(true)
+    const openTool = async index => {
+      await evaluate(cdp, () => document.querySelector('.dct-coding-tools').click())
+      await waitFor(cdp, () => document.querySelectorAll('.dct-coding-menu [role=menuitem]').length === 2, { label: 'two coding tools' })
+      await evaluate(cdp, i => document.querySelectorAll('.dct-coding-menu [role=menuitem]')[i].click(), index)
+    }
+    stage('current acceptance checklist')
+    await openTool(0)
+    await waitFor(cdp, () => document.querySelector('.dct-checklist summary')?.textContent.includes('Fixture follow-up task'), { label: 'current requirements' })
+    assert.equal(await evaluate(cdp, () => document.querySelector('.dct-checklist').textContent.includes('Fixture task for delivery')), false)
+    await evaluate(cdp, () => document.querySelector('.dct-checklist summary').click())
+    await waitFor(cdp, () => !!document.querySelector('.dct-checklist details[open]'), { label: 'source reference' })
+    await pressKey(cdp, 'Escape')
+    await waitFor(cdp, () => !document.querySelector('.dct-checklist'), { label: 'closed panel' })
+    stage('coding records preview and clear')
+    await waitFor(cdp, () => document.activeElement.matches('.dct-coding-tools'), { label: 'return to coding tools' })
+    await openTool(1)
+    await waitFor(cdp, () => document.querySelector('.dct-checklist summary')?.textContent.includes('Fixture follow-up task'), { label: 'task record' })
+    await evaluate(cdp, () => [...document.querySelectorAll('.dct-accept')].find(b => /恢复摘要|Restore summary/u.test(b.textContent)).click())
+    await waitFor(cdp, () => document.querySelector('.dct-checklist')?.textContent.includes('不授予任何操作权限'), { label: 'bounded preview' })
+    await pressKey(cdp, 'Escape')
+    await waitFor(cdp, () => !document.querySelector('.dct-checklist'), { label: 'cancel preview' })
+    await waitFor(cdp, () => document.activeElement.matches('.dct-coding-tools'), { label: 'return to coding tools' })
+    await openTool(1)
+    await waitFor(cdp, () => !!document.querySelector('.dct-checklist summary'), { label: 'retained records' })
+    await evaluate(cdp, () => [...document.querySelectorAll('.dct-accept')].find(b => /清除记录|Clear records/u.test(b.textContent)).click())
+    await waitFor(cdp, () => [...document.querySelectorAll('.dct-accept')].some(b => /^(确认|Confirm)$/u.test(b.textContent)), { label: 'explicit clear' })
+    await evaluate(cdp, () => [...document.querySelectorAll('.dct-accept')].find(b => /^(确认|Confirm)$/u.test(b.textContent)).click())
+    await waitFor(cdp, () => /已清除|Records cleared/u.test(document.querySelector('.dct-checklist')?.textContent), { label: 'cleared task' })
+    await pressKey(cdp, 'Escape')
+    stage('review in active session')
+    await prepareReview()
+    await settle(cdp)
+    await typeInto(cdp, COMPOSER, '/review fixture')
+    await pressKey(cdp, 'Enter')
+    // The fixture returns one finding, then rejects it in the independent check.
+    await waitFor(cdp, () => !!document.querySelector('.dct-review input:enabled'), { label: 'selectable finding' }).catch(async error => {
+      console.log('  Review state', await evaluate(cdp, () => ({ button: !!document.querySelector('.dct-review-btn'),
+        card: !!document.querySelector('.dct-review'), draft: document.querySelector('[data-composer-input]')?.textContent.includes('/review'),
+        plain: document.body.innerText.includes('Synthetic review') })))
+      throw error
+    })
+    stage('select and submit')
+    await evaluate(cdp, () => document.querySelector('.dct-review input').click())
+    await pressKey(cdp, 'Escape')
+    await waitFor(cdp, () => !document.querySelector('.dct-review'), { label: 'closed review' })
+    stage('composer controls coexist with a draft and review results')
+    await settle(cdp)
+    await typeInto(cdp, COMPOSER, 'abc')
+    for (const width of [320, 375, 480, 768, 900, 1280]) {
+      await resize(width)
+      const metrics = await evaluate(cdp, async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const tools = document.querySelector('.dct-coding-tools')
+        const review = document.querySelector('.dct-review-btn[aria-haspopup]')
+        const send = document.querySelector('button[class*="_primary"][aria-busy]')
+        const model = document.querySelector('button[aria-haspopup="menu"][title="advisor-writer"]')
+        const enhance = document.querySelector('.dsh-pe-button')
+        return [tools, review, send, model, enhance].map(node => {
+          if (!node) return null
+          const r = node.getBoundingClientRect()
+          return [Math.round(r.left), Math.round(r.right), Math.round(r.top), Math.round(r.bottom),
+            node.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))]
+        })
+      })
+      assert.ok(metrics.every(box => box && box[0] >= 0 && box[1] <= width && box[4]),
+        'composer controls must be visible and clickable at ' + width + 'px ' + JSON.stringify(metrics))
+      for (const [i, a] of metrics.entries()) {
+        for (const b of metrics.slice(i + 1)) {
+          assert.ok(a[1] <= b[0] || b[1] <= a[0] || a[3] <= b[2] || b[3] <= a[2], 'overlap at ' + width)
+        }
+      }
+    }
+    await settle(cdp)
+    await pressKey(cdp, 'ControlA')
+    await pressKey(cdp, 'Backspace')
+    await evaluate(cdp, () => document.querySelector('.dct-review-btn[aria-haspopup]').click())
+    await waitFor(cdp, () => !!document.querySelector('.dct-review input:checked'), { label: 'retained selection' })
+    await evaluate(cdp, () => document.querySelector('[role="dialog"] .dct-review-btn:not(article button)').click())
+    await waitFor(cdp, () => document.querySelector('.dct-review')?.innerText.includes('Fixture guarded'), { label: 'independent verdict' })
+    console.log('  PASS structured review, selection, Escape and read-only feedback')
     await cdp.send('Page.reload')
     await waitFor(cdp, () => document.querySelectorAll('[data-advisor-trigger="delivery"]').length === 2,
       { label: 'replayed advisor records', timeoutMs: 15000 })

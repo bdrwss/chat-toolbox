@@ -985,6 +985,14 @@ export const WORKSPACE_SWITCHER_STYLES = `
   color: var(--dsw-alias-label-primary,CanvasText);
 }
 
+[${SWITCHER_ATTR}] button:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,CanvasText 12%,transparent));
+}
+
+@media (forced-colors: active) {
+  [${SWITCHER_ATTR}] button[aria-expanded='true'] { outline: 1px solid Highlight; outline-offset: -2px; }
+}
+
 [${SWITCHER_ATTR}] button:focus-visible {
   outline: var(--dsw-focus-ring-width, 1.5px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary,Highlight));
   outline-offset: -2px;

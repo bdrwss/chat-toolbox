@@ -13,6 +13,8 @@ import { mountAdvisorModel } from './advisor-model.js'
 import { mountMultimodalModelMenu } from './multimodal-model.js'
 import { createAdvisorController, createAdvisorJournal, registerAdvisorCommand } from './advisor/client.js'
 import { mountAdvisorRecords } from './advisor/records.js'
+import { CodingTools } from './coding-tools.js'
+import { ReviewCards } from './review/cards.js'
 import { createReviewController, registerReviewCommand, registerReviewEnter } from './review/client.js'
 import { registerHub } from './hub-surface.js'
 import { recallEn, recallZh } from './recall/locale.js'
@@ -602,11 +604,10 @@ function mountToolbox(child) {
       undefined, ctx => mountModelMenu(ctx, { labelEnabled: true, teamEnabled: false }))
     scopes.set('agentTeam', value.modelMenuEnabled !== false && value.agentTeamEnabled !== false,
       ['remote.agentTeams'], ctx => mountModelMenu(ctx, { labelEnabled: false, teamEnabled: true }))
-    // The multimodal switch always sits after Agent Team. It only controls the
-    // visibility of the three model rows; their saved selections are untouched.
+    // The registered pane closes over the enabled categories, just like the picker.
     const mediaMenuSections = ['image', 'audio', 'video'].filter((kind) =>
       value[`anything${kind[0].toUpperCase()}${kind.slice(1)}`] !== false)
-    scopes.set('multimodalModelMenu', value.modelMenuEnabled !== false && mediaMenuSections.length > 0,
+    scopes.set('multimodalModelMenu', value.modelMenuEnabled !== false && mediaMenuSections.join(','),
       ['configForms'], ctx => mountMultimodalModelMenu(ctx, { sections: mediaMenuSections }))
     // The advisor model picker is its own model-menu feature: a summary row opens
     // a detail pane that writes only the independent advisorModel config field.
@@ -642,13 +643,31 @@ function mountToolbox(child) {
         ctx.effect(() => () => controller.dispose(), 'chat-toolbox: cancel manual reviews')
         ctx.effect(() => registerAdvisorCommand(ctx, controller, t), 'chat-toolbox: /advisor')
       })
-    // /review is an independent, read-only git-diff review. Its own switch mounts
-    // the slash trigger; the Host RPC is disabled when the switch is off.
-    scopes.set('codeReview', value.reviewEnabled,
-      ['remote.chatToolbox', 'inputTriggers'], ctx => {
+    const acceptanceOn = value.acceptanceEnabled && value.acceptancePanelEnabled
+    const recordsOn = value.codingContinuityPanelEnabled
+    const toolsKey = (acceptanceOn || recordsOn) && [
+      acceptanceOn, acceptanceOn && value.acceptanceEvidenceEnabled, recordsOn,
+      recordsOn && value.codingDecisionEnabled, recordsOn && value.codingFailuresEnabled, recordsOn && value.codingResumeEnabled,
+    ].join(':')
+    scopes.set('codingTools', toolsKey, ['remote.chatToolbox', 'slots', 'locale'], ctx => {
+      const acceptance = acceptanceOn && (async (request, signal) => remoteValueOf(await ctx.remote.chatToolbox.acceptanceReport(request, signal)))
+      const records = recordsOn && (async (request, signal) => remoteValueOf(await ctx.remote.chatToolbox.continuityReport(request, signal)))
+      ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+        name: 'conversation.input.right', id: 'chat-toolbox-coding', order: 33, locale: NS,
+        inject: () => ({ acceptance, records }),
+      }, CodingTools))
+    })
+    // /review remains independent of the two coding panels.
+    const cards = value.reviewFindingsEnabled === true
+    const feedback = cards && value.reviewFeedbackEnabled === true
+    const repair = feedback && value.reviewRepairEnabled === true
+    const verify = feedback && value.reviewVerificationEnabled === true
+    const recheck = verify && value.reviewRecheckEnabled === true
+    scopes.set('codeReview', value.reviewEnabled && `review:${cards}:${feedback}:${repair}:${verify}:${recheck}`,
+      ['remote.chatToolbox', 'inputTriggers', 'slots', 'locale'], ctx => {
         const reviewText = {
           'review.menuLabel': 'Review changes',
-          'review.commandDescription': 'Review uncommitted local changes (read-only; nothing is sent).',
+          'review.commandDescription': 'Send local changes to the review model for read-only analysis.',
           'review.running': 'A code review is already running for this session.',
           'review.noChanges': 'No uncommitted changes to review.',
           'review.result': 'Code review ready:',
@@ -656,15 +675,21 @@ function mountToolbox(child) {
           'error.failed': 'Code review failed',
         }
         const controller = createReviewController({
+          cards, repair, verify, recheck,
+          feedback: feedback && (async (request, signal) => remoteValueOf(await ctx.remote.chatToolbox.reviewFeedback(request, signal))),
           t: key => reviewText[key] ?? key,
           review: (request, signal) => ctx.remote.chatToolbox.codeReview(request, signal)
-            .then(value => ({ ok: true, value }))
+            .then(result => result?.ok === false ? result : { ok: true, value: remoteValueOf(result) })
             .catch(error => ({ ok: false, error })),
           inputFor: id => {
             const scope = ctx.get('sessions')?.scope?.(id)
             return scope ? ctx.get('conversation')?.input?.for?.(scope) : undefined
           },
         })
+        if (cards) ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right', id: 'chat-toolbox-review', order: 32, locale: NS,
+          inject: () => ({ controller }),
+        }, ReviewCards))
         const disposeCommand = registerReviewCommand(child, { t: key => reviewText[key] ?? key })
         const disposeEnter = registerReviewEnter(child, controller, key => reviewText[key] ?? key)
         ctx.effect(() => () => { disposeCommand?.(); disposeEnter?.(); controller.dispose() }, 'chat-toolbox: /review')

@@ -24,6 +24,7 @@ test('Anything mounts private routes, services, skills and live tool switches', 
     anythingAudioRead: ['mo_audio_read'], anythingVideoRead: ['mo_video_read'],
   }
   const tools = Object.fromEntries(Object.keys(groups).map(key => [key, { get: () => flags[key] }]))
+  for (const key of ['mediaScopeMode', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled']) tools[key] = { get: () => flags[key] }
   mountAnything(ctx, liveConfig({ tools }))
   assert.ok(services.get('moImageStatus').describe())
   assert.ok(services.has('moAnythingMedia'))
@@ -47,6 +48,16 @@ test('Anything mounts private routes, services, skills and live tool switches', 
   }
   const initial = registry.getAll()
   assert.equal(initial.length, 10)
+  flags.mediaToolScopeEnabled = true
+  assert.deepEqual(registry.getAll().map(tool => tool.name).sort(), ['mo_audio_read', 'mo_video_read'])
+  assert.equal(registry.get('mo_image_generate'), undefined)
+  await assert.rejects(initial.find(tool => tool.name === 'mo_image_generate').execute({}), /disabled/)
+  assert.ok(prompts.get('mo-anything:media-on-demand').text({}))
+  flags.mediaPromptScopeEnabled = true
+  for (const prompt of prompts.values()) assert.equal(prompt.text({}), '')
+  flags.mediaScopeMode = 'media'
+  assert.deepEqual(registry.getAll(), initial)
+  assert.ok(prompts.get('mo-anything:media-on-demand').text({}))
   for (const [key, names] of Object.entries(groups)) {
     flags[key] = false
     assert.deepEqual(registry.getAll(), initial.filter(tool => !names.includes(tool.name)))

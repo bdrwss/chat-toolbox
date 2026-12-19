@@ -48,6 +48,17 @@ test('all review reasons, bilingual labels and decisions render as selectable te
   }
 })
 
+test('the collapsed summary keeps a full long model and never invents missing or invalid elapsed time', () => {
+  const model = 'a'.repeat(84)
+  for (const elapsedMs of [undefined, -1, NaN, 0]) {
+    const tree = render(h(AdvisorRecord, { row: { ...opinion, model, elapsedMs }, t }))
+    const header = tree.root.findByType('summary')
+    assert.deepEqual(header.findByProps({ className: 'dct-advice-model' }).children, [model])
+    assert.equal(header.findAllByProps({ className: 'dct-advice-time' }).length, elapsedMs === 0 ? 1 : 0)
+    act(() => tree.unmount())
+  }
+})
+
 test('Escape returns focus to the summary and records follow the right turn or local session only', () => {
   const journal = createAdvisorJournal()
   journal.add('other', { ...opinion, id: 'other-session', text: 'other-secret' })

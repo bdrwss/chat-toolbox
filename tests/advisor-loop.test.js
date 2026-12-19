@@ -97,6 +97,54 @@ test('the opt-in gates fail closed for missing or damaged volatile settings and 
   assert.equal(h.calls.length, 1)
 })
 
+test('fixed seven-turn replay measures model requests and retains necessary diagnoses', async t => {
+  for (const advisorTriggerPolicy of ['legacy', 'lean', 'deep']) {
+    const h = await setup(t, { advisorSmartEnabled: true, advisorTriggerPolicy })
+    const replay = async (tools, step = 2) => {
+      h.begin()
+      for (const [i, [name, content]] of tools.entries()) {
+        const callId = String(i)
+        h.emit('tool/call', { name, callId })
+        h.emit('tool/result', { message: { toolCallId: callId, isError: !!content, content } })
+      }
+      h.emit('step/start', { step })
+      const decision = await h.preStep(step)
+      h.emit('turn/end')
+      return decision.messages.length
+    }
+    const outcomes = [await replay([['edit'], ['write']]), await replay([['grep', 'miss'], ['glob', 'miss']]),
+      await replay([['pwsh', 'error A'], ['pwsh', 'error B']]), await replay([['pwsh', 'error A'], ['pwsh', 'error A']]),
+      await replay([['read']], 6), await replay([['bash', 'failed build'], ['bash', 'failed build']]), await replay([])]
+    assert.deepEqual(outcomes, advisorTriggerPolicy === 'lean' ? [0, 0, 0, 1, 0, 1, 0] : [1, 1, 1, 1, 1, 1, 0])
+    assert.equal(h.calls.length, advisorTriggerPolicy === 'lean' ? 2 : 6)
+    h.begin()
+    h.emit('todo/write', { todos: [{ status: 'pending' }] })
+    assert.equal((await h.preStep()).messages.length, Number(advisorTriggerPolicy === 'deep'))
+  }
+})
+
+test('duplicate failures return quota, new evidence and required delivery still run', async t => {
+  const h = await setup(t, { advisorSmartEnabled: true, advisorRequiredEnabled: true, advisorTriggerPolicy: 'lean', advisorDedupEnabled: true, advisorMaxCalls: 3 })
+  h.begin()
+  async function fail(step, content) {
+    h.emit('step/start', { step })
+    for (const id of ['a', 'b']) {
+      h.emit('tool/call', { name: 'pwsh', callId: id })
+      h.emit('tool/result', { message: { toolCallId: id, isError: true, content } })
+    }
+    const decision = await h.preStep(step)
+    for (const message of decision.messages) h.emit('user/message', message)
+    return decision.messages.length
+  }
+  assert.equal(await fail(2, 'build failure'), 1)
+  assert.equal(await fail(3, 'build failure'), 0)
+  assert.equal(await fail(4, 'new failure'), 1)
+  assert.equal(await fail(5, 'third failure'), 0)
+  await h.stop()
+  assert.equal(h.calls.length, 3)
+  assert.equal(h.steered[0].source.advisor.trigger, 'delivery')
+})
+
 test('smart reviews react to consecutive failures, edits and long tasks and honor prior hook decisions', async t => {
   const h = await setup(t, { advisorSmartEnabled: true, advisorMaxCalls: 5 })
   h.begin()

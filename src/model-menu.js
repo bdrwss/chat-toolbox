@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 
 const h = React.createElement
 const teamPane = 'conversation.input.model.pane'
@@ -23,29 +23,14 @@ export function ModelLabel({ model, placement, resolveText }) {
     outline: { border: '0.5px solid var(--dsw-alias-border-l4,#8886)', color: 'var(--dsw-alias-label-tertiary,inherit)' },
     quiet: { color: 'var(--dsw-alias-label-tertiary,inherit)' },
   }[tone]
-  const badge = h('span', { 'data-tone': tone, style: { ...appearance, flex: 'none', borderRadius: 999,
-    fontSize: 11, lineHeight: '17px', fontWeight: 500, padding: '1px 8px', whiteSpace: 'nowrap' } }, resolveText(text))
-  const label = h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, name)
+  const caption = resolveText(text)
+  const badge = h('span', { 'data-tone': tone, title: caption, style: { ...appearance, flex: 'none', borderRadius: 999,
+    maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', boxSizing: 'border-box',
+    fontSize: 11, lineHeight: '17px', fontWeight: 500, padding: '1px 8px', whiteSpace: 'nowrap' } }, caption)
+  const label = h('span', { title: model.name, style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, name)
   return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%', whiteSpace: 'nowrap' } },
     placement === 'trigger' ? badge : label, placement === 'trigger' ? label : badge)
 }
-
-const css = `
-.dct-team { display:flex; align-items:center; justify-content:space-between; gap:8px;
-  box-sizing:border-box; width:100%; min-height:34px; padding:0 12px; border:0; border-radius:var(--dsw-radius-md); background:transparent;
-  color:var(--dsw-alias-label-primary,inherit); font-size:13px; line-height:20px; text-align:left; cursor:pointer; }
-.dct-team:enabled:hover,.dct-team:focus-visible { background:var(--dsw-alias-interactive-bg-hover,#8882); }
-.dct-team:focus-visible { outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary,#4074f0)); outline-offset:-2px; }
-.dct-team:disabled,.dct-team[aria-disabled=true] { cursor:default; opacity:.5; }
-.dct-team > span { box-sizing:border-box; width:36px; height:20px; flex:none; padding:2px;
-  border-radius:999px; corner-shape:round; background:#b8b8b8; }
-.dct-team > span::before { content:''; display:block; width:16px; height:16px; border-radius:50%;
-  background:#fff; box-shadow:none; transition:transform 120ms ease; }
-.dct-team[aria-checked=true] > span { background:#000; }
-.dct-team[aria-checked=true] > span::before { transform:translateX(16px); background:#fff; }
-.dct-team:enabled:active > span { filter:brightness(.93); }
-@media (prefers-reduced-motion:reduce) { .dct-team > span::before { transition:none; } }
-`
 
 export function TeamSwitch(props) {
   const child = props.useSession(snapshot => snapshot.subagent !== null)
@@ -53,35 +38,36 @@ export function TeamSwitch(props) {
   return child || listed ? null : h(RootSwitch, props)
 }
 
-function RootSwitch({ useProjection, t, locked, dismiss, reportFailure, actions, openPane }) {
+function RootSwitch({ useProjection, t, fallback, locked, dismiss, reportFailure, actions, openPane }) {
   const mode = useProjection('agentTeam')
   const selection = useProjection('modelSelection')
   const [pending, setPending] = useState(false)
+  const saving = useRef(false)
   if (!mode) return null
   const title = t('command.title')
   if (!actions?.selectTeamMode || !actions.requestDisableConfirmation) {
-    return h('button', { type: 'button', role: 'menuitem', disabled: locked,
+    return h('button', { type: 'button', role: 'menuitem', className: 'dct-menu-row', 'data-model-menu-pane': 'agent-team', disabled: locked,
       onClick: () => openPane({ key: 'agent-team', title }) }, title, ' ', t(mode.enabled ? 'mode.on' : 'mode.off'))
   }
   const toggle = async () => {
-    if (locked || pending || !selection) return
+    if (locked || saving.current || !selection) return
     if (mode.enabled && selection.lastUsed !== null) {
       dismiss()
       actions.requestDisableConfirmation()
       return
     }
+    saving.current = true
     setPending(true)
     try {
       const message = await actions.selectTeamMode(!mode.enabled)
       if (message !== null) reportFailure(t('mode.failed', { message }))
-    } catch (error) {
-      reportFailure(t('mode.failed', { message: error instanceof Error ? error.message : String(error) }))
-    } finally { setPending(false) }
+    } catch {
+      reportFailure(fallback ?? t('mode.failed', { message: title }))
+    } finally { saving.current = false; setPending(false) }
   }
-  return h(React.Fragment, null, h('style', null, css),
-    h('button', { className: 'dct-team', type: 'button', role: 'switch', 'aria-checked': mode.enabled,
-      'data-model-menu-pane': 'agent-team', disabled: locked || !selection, 'aria-disabled': pending || locked || !selection,
-      title: t('mode.description'), onClick: toggle }, title, h('span', { 'aria-hidden': true })))
+  return h('button', { className: 'dct-menu-row dct-team', type: 'button', role: 'switch', 'aria-checked': mode.enabled,
+      'data-model-menu-pane': 'agent-team', disabled: locked || !selection, 'aria-disabled': pending || locked || !selection, 'aria-busy': pending,
+      title: t('mode.description'), onClick: toggle }, title, h('span', { className: 'dct-menu-track', 'aria-hidden': true }))
 }
 
 export function mountModelMenu(ctx, { labelEnabled = true, teamEnabled = true } = {}) {
@@ -99,6 +85,7 @@ export function mountModelMenu(ctx, { labelEnabled = true, teamEnabled = true } 
     ctx.slots.inject(name, () => ctx.slots.register({
       name, id: 'agent-team', priority: -1, locale: 'agent-team',
       inject: sessionId => ({
+        fallback: ctx.locale.bind('chat-toolbox')('saveFailed'),
         actions: ctx.slots.entriesOfSlot(teamPane)
           .find(entry => entry.options.key === 'agent-team')?.inject?.(sessionId),
       }),

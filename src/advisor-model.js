@@ -1,4 +1,5 @@
 import React, { useSyncExternalStore } from 'react'
+import { ChevronIcon, ModelMenuBack } from './shared/settings-ui.js'
 import { scopedForm } from './config/domains.js'
 import { advisorPolicy } from './config/advisor.js'
 import { modelGroups } from './config/model-route.js'
@@ -12,34 +13,21 @@ const EMPTY_GROUPS = Object.freeze([])
 // Match DSH's detail-pane CSS without depending on its hashed class names:
 // DSW tokens give the same surfaces, hover/press/disabled and focus ring.
 const STYLES = `
-.dct-advisor-summary{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:34px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
-.dct-advisor-summary:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 6%,transparent))}
-.dct-advisor-summary:active:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,CanvasText 10%,transparent))}
-.dct-advisor-summary:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:-2px}
-.dct-advisor-summary:disabled{opacity:.5;cursor:default}
-.dct-advisor-summary-label{flex:none;color:var(--dsw-alias-label-secondary,GrayText)}
-.dct-advisor-summary-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
-.dct-advisor-summary-chevron{flex:none;width:14px;height:14px;color:var(--dsw-alias-label-tertiary,GrayText)}
 .dct-advisor-pane{display:flex;flex-direction:column;gap:6px;padding:0 2px 4px}
 .dct-advisor-description{margin:0 10px 2px;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dct-advisor-options{display:flex;flex-direction:column}
 .dct-advisor-group{display:flex;flex-direction:column}
-.dct-advisor-group-label{padding:8px 10px 2px;color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:16px;font-weight:500}
+.dct-advisor-group-label{overflow-wrap:anywhere;padding:8px 10px 2px;color:var(--dsw-alias-label-tertiary,GrayText);font-size:11px;line-height:16px;font-weight:500}
 .dct-advisor-option{display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;min-height:36px;padding:6px 10px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
 .dct-advisor-option:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 6%,transparent))}
 .dct-advisor-option:active:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-solid,color-mix(in srgb,CanvasText 10%,transparent))}
 .dct-advisor-option:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:-2px}
 .dct-advisor-option[aria-checked=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#3964FE) 12%,transparent);color:var(--dsw-alias-brand-primary,var(--dsw-alias-link,#2563eb))}
 .dct-advisor-option:disabled{opacity:.5;cursor:default}
-.dct-advisor-option-copy{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dct-advisor-option-copy{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .dct-advisor-option-check{flex:none;display:inline-flex;width:16px;height:16px;align-items:center;justify-content:center}
-@media (prefers-reduced-motion:reduce){.dct-advisor-summary,.dct-advisor-option{transition:none}}
+@media (prefers-reduced-motion:reduce){.dct-advisor-option{transition:none}}
 `
-
-function Chevron({ className }) {
-  return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true, className },
-    h('path', { d: 'm6 3 5 5-5 5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
 
 function Check() {
   return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
@@ -83,7 +71,7 @@ export function createAdvisorStore(form, directory) {
     const { model, hint } = advisorPolicy(formSnap?.value)
     return {
       value: typeof model === 'string' ? model.trim() : '', groups, hint,
-      writable: !!formSnap?.value && formSnap.writable !== false && formSnap.status !== 'loading',
+      writable: !!formSnap?.value && formSnap.writable !== false && formSnap.status !== 'loading' && formSnap.status !== 'error',
       busy: saving !== null, error,
     }
   }
@@ -127,16 +115,14 @@ export function createAdvisorStore(form, directory) {
 export function AdvisorSummary({ store, t, locked, openPane }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const label = routeLabel(state.value, state.groups, t)
-  return h(React.Fragment, null,
-    h('style', null, STYLES),
-    h('button', {
-      type: 'button', role: 'menuitem', className: 'dct-advisor-summary',
+  return h('button', {
+      type: 'button', role: 'menuitem', className: 'dct-menu-row dct-advisor-summary',
       'data-model-menu-pane': ADVISOR_PANE_KEY, disabled: locked, title: label,
       onClick: () => openPane?.({ key: ADVISOR_PANE_KEY, title: t('advisorModel.menuTitle') }),
     },
-      h('span', { className: 'dct-advisor-summary-label' }, t('advisorModel.menuLabel')),
-      h('span', { className: 'dct-advisor-summary-value' }, label),
-      h(Chevron, { className: 'dct-advisor-summary-chevron' })))
+      h('span', null, t('advisorModel.menuLabel')),
+      h('span', { className: 'dct-menu-value' }, label),
+      h(ChevronIcon))
 }
 
 /** Detail pane: a radio list mirroring DSH's own model/effort panes. */
@@ -157,6 +143,7 @@ export function AdvisorPane({ store, t, locked, reportFailure }) {
   return h(React.Fragment, null,
     h('style', null, STYLES),
     h('div', { className: 'dct-advisor-pane', 'aria-busy': state.busy },
+      h(ModelMenuBack, { label: t('menu.back'), title: t('advisorModel.menuLabel') }),
       h('p', { className: 'dct-advisor-description' }, t('advisorModel.description')),
       h('p', { className: 'dct-advisor-description', role: 'status' }, t(state.writable ? state.hint : 'readOnly')),
       state.error && !reportFailure && h('p', { className: 'dct-advisor-description', role: 'alert' }, t('advisorModel.saveFailed')),

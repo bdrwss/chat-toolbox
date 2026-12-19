@@ -31,7 +31,7 @@ const en = {
 export const dictionaries = Object.freeze({ zh, en })
 
 const styles = `
-.ct-json-btn{cursor:pointer;font:inherit;font-size:13px;font-weight:500;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,GrayText);background:transparent;color:inherit;padding:5px 12px;white-space:nowrap}
+.ct-json-btn{cursor:pointer;font:inherit;font-size:13px;font-weight:500;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,GrayText);background:transparent;color:inherit;padding:5px 12px;min-height:32px;max-width:100%;overflow-wrap:anywhere}
 .ct-json-btn:hover:enabled{background:var(--dsw-alias-interactive-bg-hover,ButtonFace)}
 .ct-json-btn:active:enabled{background:var(--dsw-alias-interactive-bg-hover-solid,ButtonShadow)}
 .ct-json-btn:disabled{cursor:default;opacity:.5}
@@ -39,7 +39,10 @@ const styles = `
 .ct-json-body,.ct-json-item{display:grid;gap:10px;min-width:0;overflow-wrap:anywhere;font-size:13px}
 .ct-json-item,.ct-json-body textarea{padding:12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,GrayText)}
 .ct-json-body textarea{box-sizing:border-box;width:100%;resize:vertical;color:inherit;background:transparent;font:13px/1.5 monospace}
-.ct-json-item label{display:flex;align-items:flex-start;gap:6px}
+.ct-json-item label{display:flex;align-items:flex-start;gap:6px;cursor:pointer}
+.ct-json-item label input{flex:none;accent-color:var(--dsw-alias-brand-primary,Highlight)}
+.ct-json-body textarea[aria-invalid=true]{border-color:var(--dsw-alias-state-error-primary,Firebrick)}
+@media(pointer:coarse){.ct-json-item label,.ct-json-btn{min-height:40px}}
 .ct-json-body [role=alert]{color:var(--dsw-alias-state-error-primary,CanvasText)}
 .ct-json-body code{white-space:pre-wrap;unicode-bidi:isolate;direction:ltr}
 `
@@ -150,7 +153,7 @@ export function JsonImportDialog({ remote, t, onClose }) {
       busy && h('div', { role: 'status' }, t(reviewing ? 'stop' : 'loading')),
       !reviewing && h(React.Fragment, null,
         h('label', { htmlFor: `${NS}-text` }, t('source')),
-        h('textarea', { id: `${NS}-text`, rows: 9, spellCheck: false, autoComplete: 'off', value: text, disabled: busy,
+        h('textarea', { id: `${NS}-text`, rows: 9, 'data-ct-initial-focus': '', spellCheck: false, autoComplete: 'off', value: text, disabled: busy,
           placeholder: '{"mcpServers":{"docs":{"url":"https://example.com/mcp"}}}', 'aria-invalid': error === 'invalid',
           onChange: event => { setText(event.target.value); setError('') } })),
       reviewing && h('div', null, t('hint')),

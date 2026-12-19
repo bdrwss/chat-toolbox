@@ -1,4 +1,5 @@
-import React, { useSyncExternalStore, useState } from 'react'
+import React, { useSyncExternalStore, useRef, useState } from 'react'
+import { ChevronIcon, ModelMenuBack } from './shared/settings-ui.js'
 import { scopedForm } from './config/domains.js'
 import { useMediaModels, useImageModels, mediaModelValue, imageModelValue, OPEN_MEDIA_MODEL_EVENT } from './anything/lib/client.js'
 
@@ -7,80 +8,88 @@ const NS = 'chat-toolbox'
 const MEDIA_NS = 'chat-toolbox-anything'
 const OPTION_ID = 'chat-toolbox-multimodal'
 
-const STYLES = `
-.dct-mm-switch{display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;width:100%;min-height:34px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
-.dct-mm-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 6%,transparent))}
-.dct-mm-switch:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:-2px}
-.dct-mm-switch:disabled{opacity:.5;cursor:default}
-.dct-mm-switch>span{box-sizing:border-box;width:36px;height:20px;flex:none;padding:2px;border-radius:999px;corner-shape:round;background:#b8b8b8}
-.dct-mm-switch>span::before{content:'';display:block;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:none;transition:transform 120ms ease}
-.dct-mm-switch[aria-checked=true]>span{background:#000}
-.dct-mm-switch[aria-checked=true]>span::before{transform:translateX(16px);background:#fff}
-.dct-mm-row{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:34px;padding:0 12px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
-.dct-mm-row:hover:not(:disabled),.dct-mm-row:focus-visible{background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 6%,transparent))}
-.dct-mm-row:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:-2px}
-.dct-mm-label{flex:none;color:var(--dsw-alias-label-secondary,GrayText)}
-.dct-mm-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
-.dct-mm-chevron{flex:none;width:14px;height:14px;color:var(--dsw-alias-label-tertiary,GrayText)}
-@media (prefers-reduced-motion:reduce){.dct-mm-switch>span::before{transition:none}}
-`
-
-function Chevron() {
-  return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true, className: 'dct-mm-chevron' },
-    h('path', { d: 'm6 3 5 5-5 5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
-}
-
 export function setMultimodalEnabled(form, value) {
   return form.mutate([{ op: 'set', path: ['multimodalMenuEnabled'], value: !!value }])
 }
 
-export function MultimodalSwitch({ form, t, tMedia, sections }) {
+export function MultimodalSummary({ form, t, tMedia, sections, locked, openPane }) {
   const state = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getSnapshot)
-  const [pending, setPending] = useState(false)
-  const enabled = state.value?.multimodalMenuEnabled === true
-  const writable = !!state.value && state.writable !== false && state.status !== 'loading'
+  const value = state.status === 'error' ? t('unavailable') : !state.value ? t('loading') : state.value.multimodalMenuEnabled === true
+    ? sections.map(kind => tMedia('media.category.' + kind)).join(' / ') : t('menu.hidden')
+  const title = t('multimodalMenuEnabled')
+  return h('button', {
+    type: 'button', role: 'menuitem', className: 'dct-menu-row', disabled: locked,
+    'data-model-menu-pane': OPTION_ID, title: value,
+    onClick: () => openPane({ key: OPTION_ID, title }),
+  }, h('span', null, title), h('span', { className: 'dct-menu-value' }, value), h(ChevronIcon))
+}
+
+function MediaRows({ tMedia, sections, dismiss, locked, reportFailure, t }) {
   const media = useMediaModels(tMedia)
-  const imageStore = useImageModels(tMedia)
-  const valueFor = (kind) => kind === 'image'
-    ? imageModelValue(imageStore.store, tMedia) : mediaModelValue(kind, media, tMedia)
+  const image = useImageModels(tMedia)
+  const open = kind => {
+    // Close the host menu first so the modal returns focus to a live trigger.
+    dismiss()
+    const event = new CustomEvent(OPEN_MEDIA_MODEL_EVENT, { detail: { kind }, cancelable: true })
+    if (window.dispatchEvent(event)) reportFailure?.(t('unavailable'))
+  }
+  return sections.map(kind => {
+    const source = kind === 'image' ? image : media
+    const value = source.error ? t('unavailable') : !source.loaded ? t('loading')
+      : kind === 'image' ? imageModelValue(image.store, tMedia) : mediaModelValue(kind, media, tMedia)
+    return h('button', {
+      key: kind, type: 'button', role: 'menuitem', className: 'dct-menu-row', disabled: locked,
+      'data-model-menu-media': kind, title: value, onClick: () => open(kind),
+    }, h('span', null, tMedia('media.category.' + kind)), h('span', { className: 'dct-menu-value' }, value), h(ChevronIcon))
+  })
+}
 
+export function MultimodalSwitch({ form, t, locked, ...props }) {
+  const state = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getSnapshot)
+  const [save, setSave] = useState(null)
+  const control = useRef(null)
+  const saving = useRef(false)
+  const enabled = state.value?.multimodalMenuEnabled === true
+  const writable = !!state.value && state.writable !== false && state.status !== 'loading' && state.status !== 'error'
+  const pending = save?.status === 'saving'
+  const status = pending || save?.checked === enabled ? save.status : ''
+  const disabled = locked || !writable
   const toggle = async () => {
-    if (!writable || pending) return
-    setPending(true)
-    try {
-      await setMultimodalEnabled(form, !enabled)
-    } finally {
-      setPending(false)
-    }
+    if (disabled || saving.current) return
+    saving.current = true
+    const button = control.current
+    setSave({ status: 'saving' })
+    let ok = false
+    try { ok = await setMultimodalEnabled(form, !enabled) === true } catch { /* show a localized error */ }
+    saving.current = false
+    setSave({ status: ok ? 'updated' : 'saveFailed', checked: ok ? !enabled : enabled })
+    if (!ok && button && !button.isConnected) props.reportFailure?.(t('saveFailed'))
   }
-  const open = (kind) => {
-    if (typeof window === 'undefined' || typeof window.CustomEvent !== 'function') return
-    window.dispatchEvent(new window.CustomEvent(OPEN_MEDIA_MODEL_EVENT, { detail: { kind } }))
-  }
-
   return h(React.Fragment, null,
-    h('style', null, STYLES),
-    h('button', {
-      type: 'button', role: 'switch', className: 'dct-mm-switch', 'aria-checked': enabled,
-      'data-model-menu-multimodal': '', disabled: !writable || pending,
-      'aria-label': t('multimodalMenuEnabled'), title: t('multimodalMenuEnabledHint'), onClick: toggle
-    }, t('multimodalMenuEnabled'), h('span', { 'aria-hidden': true })),
-    enabled ? sections.map((kind) => h('button', {
-      key: kind, type: 'button', role: 'menuitem', className: 'dct-mm-row',
-      'data-model-menu-media': kind, 'aria-label': tMedia(`media.category.${kind}`),
-      onClick: () => open(kind)
-    },
-      h('span', { className: 'dct-mm-label' }, tMedia(`media.category.${kind}`)),
-      h('span', { className: 'dct-mm-value' }, valueFor(kind)),
-      h(Chevron))) : null)
+    h(ModelMenuBack, { label: t('menu.back'), title: t('multimodalMenuEnabled') }),
+    h('button', { ref: control, type: 'button', role: 'switch', 'aria-checked': enabled,
+      'aria-disabled': disabled || pending, 'aria-busy': pending, className: 'dct-menu-row',
+      'data-model-menu-multimodal': '', disabled, title: t('multimodalMenuEnabledHint'), onClick: toggle,
+    }, t('menu.showMedia'), h('span', { className: 'dct-menu-track', 'aria-hidden': true })),
+    h('p', { className: 'dct-menu-hint' }, t('menu.mediaHint')),
+    !writable && h('p', { className: 'dct-menu-hint', role: 'status' },
+      t(state.status === 'loading' ? 'loading' : state.status === 'error' ? 'unavailable' : 'readOnly')),
+    writable && status && h('p', { className: 'dct-menu-hint', role: status === 'saveFailed' ? 'alert' : 'status' }, t(status)),
+    writable && status === 'saveFailed' && h('button', { type: 'button', role: 'menuitem', disabled,
+      className: 'dct-menu-row', onClick: () => { control.current?.focus(); return toggle() } }, t('switchRetry')),
+    enabled && h(MediaRows, { ...props, t, locked: disabled || pending }))
 }
 
 export function mountMultimodalModelMenu(ctx, { sections = [] } = {}) {
   const form = scopedForm(ctx.configForms?.get?.(NS), 'tools')
   if (!form || !sections.length) return
+  const inject = () => ({ form, t: ctx.locale.bind(NS), tMedia: ctx.locale.bind(MEDIA_NS), sections })
   const options = 'conversation.input.model.options'
   ctx.slots.inject(options, () => ctx.slots.register({
-    name: options, id: OPTION_ID, priority: -1, order: 10, locale: NS,
-    inject: () => ({ form, t: ctx.locale.bind(NS), tMedia: ctx.locale.bind(MEDIA_NS), sections }),
+    name: options, id: OPTION_ID, priority: -1, order: 10, locale: NS, inject,
+  }, MultimodalSummary))
+  const pane = 'conversation.input.model.pane'
+  ctx.slots.inject(pane, () => ctx.slots.register({
+    name: pane, key: OPTION_ID, locale: NS, inject,
   }, MultimodalSwitch))
 }
