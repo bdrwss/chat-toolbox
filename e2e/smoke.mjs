@@ -212,9 +212,7 @@ async function measureInteractions(cdp) {
   console.log('PromptCraft samples in ms', JSON.stringify(samples))
 }
 
-// Modify only the disposable web profile. Reach the form through native UI and
-// re-read it after a real browser reload, so local React state cannot pass alone.
-async function checkToolPersistence(cdp) {
+export function toolSwitchDialog(cdp) {
   const openTools = async () => {
     await settleUi(cdp)
     await checkEmpty(cdp)
@@ -249,6 +247,12 @@ async function checkToolPersistence(cdp) {
       { label: 'return focus to switch settings' })
     await closeAndClear(cdp)
   }
+  return { openTools, closeTools }
+}
+
+// Re-read the disposable profile after a real reload so local React state cannot pass alone.
+async function checkToolPersistence(cdp) {
+  const { openTools, closeTools } = toolSwitchDialog(cdp)
   const checkBar = expected => waitFor(cdp, on => {
     const toggle = document.getElementById('dsh-mr-all-sidebarActivityBar')
     const sheets = document.head.querySelectorAll('style[data-dsh-toolbox-activity-bar]')

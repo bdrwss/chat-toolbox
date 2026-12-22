@@ -55,6 +55,16 @@ test('every Remote input and result has a cached validator matching the ordered 
   }
 })
 
+test('the media layout preference is optional for older hosts and strictly boolean', () => {
+  const { result } = remote.methods['chatToolbox/uiOptions']
+  const schema = result.create()
+  const value = example(result.jsonSchema)
+  delete value.multimodalMenuInlineEnabled
+  schema.parse(value)
+  for (const multimodalMenuInlineEnabled of [true, false]) schema.parse({ ...value, multimodalMenuInlineEnabled })
+  for (const multimodalMenuInlineEnabled of [1, null, 'false']) assert.throws(() => schema.parse({ ...value, multimodalMenuInlineEnabled }))
+})
+
 test('the optional automatic advisor budget accepts only one to five whole calls', () => {
   const { result } = remote.methods['chatToolbox/uiOptions']
   assert.deepEqual(result.jsonSchema.properties.advisorMaxCalls, { type: 'integer', minimum: 1, maximum: 5 })
@@ -62,6 +72,13 @@ test('the optional automatic advisor budget accepts only one to five whole calls
   const value = example(result.jsonSchema)
   for (const advisorMaxCalls of [undefined, 1, 2, 5]) schema.parse({ ...value, advisorMaxCalls })
   for (const advisorMaxCalls of [0, 1.5, 6, '2']) assert.throws(() => schema.parse({ ...value, advisorMaxCalls }))
+})
+
+test('legacy video duration is optional and does not cap future models at 30 seconds', () => {
+  const { result } = remote.methods['chatToolbox/uiOptions']
+  const value = example(result.jsonSchema)
+  for (const videoDuration of [undefined, 1, 10, 45, 120]) result.create().parse({ ...value, videoDuration })
+  for (const videoDuration of [0, 1.5, -2, '10']) assert.throws(() => result.create().parse({ ...value, videoDuration }))
 })
 
 test('strict requests reject extra keys even for the four legacy open JSON projections', () => {

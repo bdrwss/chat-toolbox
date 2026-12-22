@@ -66,11 +66,15 @@ function useTooltip(side) {
 }
 
 /** Keep native disabled semantics and a focusable tooltip target for masked actions. */
-export function ActionTooltip({ label, children }) {
+export function ActionTooltip({ label, children, openOnClick = false, describe = true }) {
   const { tip, tooltipId, hideTip, showTip } = useTooltip('top')
+  const onMouseLeave = openOnClick
+    ? event => { if (!event?.nativeEvent?.sourceCapabilities?.firesTouchEvents) hideTip() }
+    : hideTip
   const events = {
-    'aria-describedby': tip ? tooltipId : undefined,
-    onMouseEnter: showTip, onMouseLeave: hideTip, onFocus: showTip, onBlur: hideTip,
+    'aria-describedby': describe && tip ? tooltipId : undefined,
+    onMouseEnter: showTip, onMouseLeave, onFocus: showTip, onBlur: hideTip,
+    ...(openOnClick ? { onClick: showTip } : {}),
   }
   const target = children.props.disabled
     ? React.createElement('span', {

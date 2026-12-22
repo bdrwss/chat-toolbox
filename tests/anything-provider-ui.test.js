@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import React from 'react'
 import { act, create } from 'react-test-renderer'
 import { readFileSync } from 'node:fs'
-import { mountAnything, MediaModelPicker } from '../src/anything/lib/client.js'
+import { mountAnything, MediaModelPicker, OPEN_MEDIA_MODEL_EVENT } from '../src/anything/lib/client.js'
 
 function settings(enabled) {
   const slots = []
@@ -22,6 +22,8 @@ test('media panels bind a DSH provider, preserve manual entries and keep binding
   const disabled = settings(false)
   const original = globalThis.fetch
   globalThis.window = new EventTarget()
+  const opened = []
+  window.addEventListener(OPEN_MEDIA_MODEL_EVENT, event => opened.push(event.detail.kind))
   t.after(() => { delete globalThis.window; globalThis.fetch = original })
   const manual = { id: 'manual', name: 'Manual', models: ['original'], baseUrl: 'https://manual.invalid' }
   const initial = { providers: [manual], active: { providerId: manual.id, model: 'original' } }
@@ -108,6 +110,8 @@ test('media panels bind a DSH provider, preserve manual entries and keep binding
     act(() => view.update(React.createElement(panel.view, disabled.find(p => p.inject().kind === kind).inject())))
     assert.equal(root.findAllByProps({ 'data-mo-dsh-add': '' }).length, 0)
     assert.ok(root.findAllByType('button').some(node => node.children[0]?.startsWith?.('+ ')))
+    await click(root.findByProps({ 'data-mo-media-options': kind }))
+    assert.equal(opened.at(-1), kind)
     act(() => view.unmount())
   }
   assert.equal(ids.size, 3)
@@ -166,6 +170,7 @@ test('embedded image model picker manages providers and keeps the same saved con
   const providerRow = byText('form.provider')
   assert.ok(providerRow, 'provider row is present in the embedded image picker')
   await click(providerRow)
+  assert.equal(root.findAllByProps({ 'data-mo-media-options': 'image' }).length, 0, 'do not nest the picker inside itself')
   await click(root.findByProps({ 'data-mo-dsh-add': '' }))
   const change = (key, value) => act(() => root.findByProps({ 'data-mo-dsh-select': key })
     .props.onChange({ target: { value } }))

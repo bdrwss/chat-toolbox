@@ -142,18 +142,21 @@ export function mediaProcessRunner({ cwd, signal, subprocess, cacheDirectory, co
   };
 }
 
-export async function probeMediaDuration(input, kind, run) {
+export async function probeMediaMetadata(input, kind, run) {
   const { data } = await run('ffprobe', [
     '-v', 'error', '-max_alloc', '134217728', '-protocol_whitelist', 'file,pipe',
     '-format_whitelist', 'wav,mp3,flac,aac,ogg,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
     '-select_streams', kind === 'audio' ? 'a' : 'v',
-    '-show_entries', 'format=duration:stream=duration', '-of', 'json', '-i', input
+    '-show_entries', 'format=duration:stream=duration,width,height', '-of', 'json', '-i', input
   ]);
   const { format, streams = [] } = JSON.parse(data.toString('utf8'));
   if (!streams.length) return undefined;
   const valid = (value) => Number.isFinite(value) && value > 0;
   const duration = Number(format?.duration);
-  return valid(duration) ? duration : streams.map((stream) => Number(stream.duration)).filter(valid).sort((a, b) => b - a)[0];
+  const track = streams.map(stream => Number(stream.duration)).filter(valid).sort((a, b) => b - a)[0];
+  const durationSeconds = kind === 'video' && track ? track : valid(duration) ? duration : track;
+  const { width, height } = streams[0];
+  return { durationSeconds, width, height };
 }
 
 export async function resolveMediaInput(ctx, host, exec, input, signal) {

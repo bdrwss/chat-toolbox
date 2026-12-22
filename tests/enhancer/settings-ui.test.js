@@ -198,10 +198,9 @@ test('panel header merges profile selection and + button without duplicate statu
   // Profile editor is collapsed by default; the header edit icon sits left of Delete and right of the select.
   assert.equal(renderer.root.findAll(node => node.props?.className === 'dsh-pe-editor').length, 0)
   assert.equal(renderer.root.findAll(node => node.props?.id === 'dsh-pe-profile-name').length, 0)
-  const summaryParagraph = renderer.root.findAllByType('p').find(p => textOf(p).includes(t('profileSummary')))
-  assert.ok(summaryParagraph)
-  assert.equal(textOf(summaryParagraph), t('profileSummary'))
-  assert.equal(summaryParagraph.findAllByType('button').length, 0)
+  for (const key of ['profileSummary', 'settingsDescription', 'referenceContextHint', 'documentMaxCharsHint']) {
+    assert.ok(renderer.root.findAllByProps({ className: 'dsh-mr-setting-hint' }).some(icon => icon.props['aria-label'] === t(key)), key)
+  }
   assert.equal(renderer.root.findAllByType('style').length, 0)
   // The header renders the flat plugin mark inside a light rounded tile.
   assert.ok(styles.includes('.dsh-pe-header-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent));border-radius:12px;'))
@@ -367,7 +366,7 @@ test('default profile starts collapsed behind the header edit icon and toggles D
   assert.equal(editor[0].props.id, 'dsh-pe-profile-editor')
   assert.equal(renderer.root.findAll(node => node.props?.className === 'dsh-pe-readonly').length, 1)
   assert.ok(textOf(renderer.root).includes(t('defaultModel')))
-  assert.ok(textOf(renderer.root).includes(t('defaultPromptNote')))
+  assert.ok(renderer.root.findByProps({ 'aria-label': t('defaultPromptNote') }))
   await clickByText(renderer.root, t('showPrompt'))
   assert.equal(renderer.root.findAll(node => node.type === 'textarea').length, 1)
 
@@ -1223,7 +1222,7 @@ test('the General settings row displays the active profile and opens its page', 
     }))
   })
   assert.match(textOf(renderer.root), /Precise/)
-  await act(async () => { renderer.root.findByType('button').props.onClick() })
+  await act(async () => { renderer.root.findByProps({ className: 'dsh-pe-settings-link' }).props.onClick() })
   assert.equal(opened, 1)
 })
 
@@ -1560,7 +1559,7 @@ test('the General settings row shows loading and reports open failures', async (
       t,
     }))
   })
-  await act(async () => { renderer.root.findByType('button').props.onClick() })
+  await act(async () => { renderer.root.findByProps({ className: 'dsh-pe-settings-link' }).props.onClick() })
   assert.ok(textOf(renderer.root).includes(t('openFailed')))
   await unmountRenderer(renderer)
 
@@ -1571,7 +1570,7 @@ test('the General settings row shows loading and reports open failures', async (
       t,
     }))
   })
-  await act(async () => { renderer.root.findByType('button').props.onClick() })
+  await act(async () => { renderer.root.findByProps({ className: 'dsh-pe-settings-link' }).props.onClick() })
   await tick(5)
   assert.ok(textOf(renderer.root).includes(t('openFailed')))
   await unmountRenderer(renderer)

@@ -371,10 +371,14 @@ export function createWorkspaceSwitcher(options) {
       node.className = 'dsh-mr-tooltip'
       node.setAttribute('role', 'tooltip')
       node.textContent = label
-      node.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`
+      node.style.left = '8px'
+      node.style.boxSizing = 'border-box'
+      node.style.overflowWrap = 'anywhere'
       node.style.top = `${rect.bottom + 8}px`
-      node.style.transform = 'translateX(-50%)'
       doc.body.appendChild(node)
+      const width = node.getBoundingClientRect().width
+      const centered = rect.left + (rect.width - width) / 2
+      node.style.left = `${Math.max(8, Math.min(centered, doc.documentElement.clientWidth - width - 8))}px`
       tooltipNode = node
     }, 500)
   }

@@ -1,5 +1,5 @@
 import React, { useSyncExternalStore } from 'react'
-import { ChevronIcon, ModelMenuBack } from './shared/settings-ui.js'
+import { ChevronIcon, ModelMenuBack, SettingHint } from './shared/settings-ui.js'
 import { scopedForm } from './config/domains.js'
 import { advisorPolicy } from './config/advisor.js'
 import { modelGroups } from './config/model-route.js'
@@ -143,9 +143,10 @@ export function AdvisorPane({ store, t, locked, reportFailure }) {
   return h(React.Fragment, null,
     h('style', null, STYLES),
     h('div', { className: 'dct-advisor-pane', 'aria-busy': state.busy },
-      h(ModelMenuBack, { label: t('menu.back'), title: t('advisorModel.menuLabel') }),
-      h('p', { className: 'dct-advisor-description' }, t('advisorModel.description')),
-      h('p', { className: 'dct-advisor-description', role: 'status' }, t(state.writable ? state.hint : 'readOnly')),
+      h('div', { className: 'dct-menu-heading dsh-mr-title-with-hint' },
+        h(ModelMenuBack, { label: t('menu.back'), title: t('advisorModel.menuLabel') }),
+        h(SettingHint, { text: [t('advisorModel.description'), state.writable && t(state.hint)].filter(Boolean).join(' ') })),
+      !state.writable && h('p', { className: 'dct-advisor-description', role: 'status' }, t('readOnly')),
       state.error && !reportFailure && h('p', { className: 'dct-advisor-description', role: 'alert' }, t('advisorModel.saveFailed')),
       h('div', { className: 'dct-advisor-options', role: 'menu', 'aria-label': t('advisorModel.menuTitle') },
         option('', t('advisorModel.followSession')),

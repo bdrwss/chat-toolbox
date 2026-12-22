@@ -26,7 +26,8 @@ export function readMediaConfig(config) {
     videoBaseUrl: text(config?.videoBaseUrl),
     videoResolution: text(config?.videoResolution, MEDIA_DEFAULTS.videoResolution),
     videoRatio: text(config?.videoRatio, MEDIA_DEFAULTS.videoRatio),
-    videoDuration: number(config?.videoDuration, MEDIA_DEFAULTS.videoDuration, 1, 30),
+    // The legacy settings form stores a cleared numeric field as zero. Omit it on the wire.
+    videoDuration: number(config?.videoDuration, MEDIA_DEFAULTS.videoDuration, 1, Number.MAX_SAFE_INTEGER),
     mediaOutputDir: text(config?.mediaOutputDir, MEDIA_DEFAULTS.mediaOutputDir),
   }
 }

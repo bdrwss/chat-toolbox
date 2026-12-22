@@ -83,6 +83,19 @@ test('image tool waits, persists attachment and binds task to session', async ()
   assert.equal(await f.runtime.task(task.taskId, 'other'), undefined)
 })
 
+test('video requests preserve explicit specs, ignore image size and leave missing defaults to the selected provider', async () => {
+  const f = await fixture({ videoDuration: 5, videoResolution: '720P', imageSize: '1:1' })
+  f.session.deriveMessages = () => [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '生成10秒 480P视频' }] }]
+  await f.runtime.generate('video', { prompt: 'clip', duration: 5, resolution: '720P', wait: true }, f.exec)
+  assert.equal(f.calls[0].duration, 10)
+  assert.equal(f.calls[0].resolution, '480P')
+  assert.equal(f.calls[0].size, undefined)
+  assert.equal((await fixture({ videoDuration: 45 })).runtime.config().videoDuration, 45)
+  const empty = (await fixture()).runtime.config()
+  assert.equal(empty.videoDuration, undefined)
+  assert.equal(empty.videoResolution, '')
+})
+
 test('uploaded image is materialized as a provider reference', async () => {
   const f = await fixture()
   f.session.deriveMessages = () => [{ role: 'user', source: { kind: 'user' }, content: [

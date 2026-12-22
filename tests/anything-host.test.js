@@ -31,7 +31,7 @@ test('Anything mounts private routes, services, skills and live tool switches', 
   assert.equal(skills.size, 8)
   assert.ok(guard({ name: 'write', arguments: { file_path: 'mo-image/config.json' } }))
   assert.equal(routes.has('/api/mo-image/update'), false)
-  for (const path of ['/api/mo-image/config', '/api/mo-anything/config']) {
+  for (const path of ['/api/mo-image/config', '/api/mo-anything/config', '/api/mo-image/dsh-models']) {
     const route = routes.get(path)
     assert.equal(route.auth, 'required')
     for (const [peer, expected] of [[null, 401], [{ principal: { kind: 'guest' } }, 403]]) {
@@ -39,9 +39,9 @@ test('Anything mounts private routes, services, skills and live tool switches', 
       await route.handler({ method: 'GET' }, { writeHead(code) { status = code }, end() {} }, peer)
       assert.equal(status, expected)
     }
-    for (const [origin, expected] of [['https://other.example', 403], ['https://toolbox.example', 200]]) {
+    for (const [origin, expected] of [['https://other.example', 403], ['https://toolbox.example', path.endsWith('dsh-models') ? 400 : 200]]) {
       let status
-      await route.handler({ method: 'GET', headers: { host: 'toolbox.example', origin } },
+      await route.handler({ method: 'GET', url: path, headers: { host: 'toolbox.example', origin } },
         { writeHead(code) { status = code }, end() {} }, { principal: { kind: 'owner' } })
       assert.equal(status, expected)
     }

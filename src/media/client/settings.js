@@ -192,7 +192,7 @@ export function MediaSettingsCard(props) {
     })),
   row(t('media.settings.duration'), 'dsh-media-video-duration-title', 'dsh-media-video-duration',
     textInput({
-      id: 'dsh-media-video-duration', value: draft.videoDuration, type: 'number', inputMode: 'numeric', disabled: locked,
+      id: 'dsh-media-video-duration', value: draft.videoDuration || '', type: 'number', inputMode: 'numeric', disabled: locked,
       onChange: number('videoDuration'),
     })))
 
@@ -229,7 +229,6 @@ export function MediaSettingsCard(props) {
     status ? h('span', { className: 'dsh-mr-footer-status' }, status) : null)
 
   return h('div', { className: 'dsh-media-settings', 'data-media-settings': '' },
-    h('p', { className: 'dsh-mr-details-text' }, t('media.settings.hint')),
     imageSection,
     videoSection,
     outputSection,

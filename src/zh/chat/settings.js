@@ -6,7 +6,7 @@
  * live, while translation failures are summarized without source text.
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { Details, iconButton, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../../shared/settings-ui.js'
+import { HintTitle, iconButton, Notice, Segmented, SettingsCard, SettingsRow, Switch } from '../../shared/settings-ui.js'
 import {
   getChatZhActivity, getChatZhLive, resetChatZhActivity, setChatZhLive, subscribeChatZh,
 } from './live.js'
@@ -128,7 +128,7 @@ export function ChatZhSection({ form, t, suspended = false, onDirtyChange, disca
 
   return h(SettingsCard, {
     title: t('chatZh'),
-    hint: t('chatZhScopeHint'),
+    hint: t('chatZhScopeHint'), hintTooltip: true,
     titleId: 'dsh-mr-chatZh-card-title',
     hintId: 'dsh-mr-chatZh-card-hint',
     controlId: 'dsh-mr-chatZh',
@@ -161,7 +161,7 @@ export function ChatZhSection({ form, t, suspended = false, onDirtyChange, disca
   h(SettingsRow, {
     className: 'dsh-mr-row-input',
     title: t('chatZhTarget'),
-    hint: t('chatZhTargetHint'),
+    hint: t('chatZhTargetHint'), hintTooltip: true,
     titleId: 'dsh-mr-chatZhTarget-title',
     hintId: 'dsh-mr-chatZhTarget-hint',
     warning: targetValid && !targetChinese ? t('chatZhTargetMixed') : undefined,
@@ -182,9 +182,7 @@ export function ChatZhSection({ form, t, suspended = false, onDirtyChange, disca
       onChange: event => update({ target: event.target.value }),
     }),
   }),
-  h(Details, { summary: t('chatZhDictDetails') },
-    h('p', { className: 'dsh-mr-details-text' }, t('chatZhHint')),
-    h('p', { className: 'dsh-mr-details-text' }, t('chatZhDictHint'))),
+  h(HintTitle, { hint: t('chatZhHint') + ' ' + t('chatZhDictHint') }, t('chatZhDictDetails')),
   !suspended && live.translator === false ? h(Notice, { kind: 'warn' },
     t(dictionaryActive ? 'chatZhDictionaryActive' : 'chatZhNoTranslator')) : null,
   activity.failed > 0 || activity.skipped > 0 ? h('div', { className: 'dsh-mr-notice-row' },

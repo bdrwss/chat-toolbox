@@ -7,7 +7,8 @@ export const DOMAIN_KEYS = Object.freeze({
   tools: Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'panelPins',
     'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
     'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-    'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+    'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled',
+    'persistentStatusEnabled', 'workspaceSwitcherEnabled',
     'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
     'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
     'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled', ...evidenceSwitches,
@@ -28,7 +29,8 @@ const owners = new Map(Object.entries(DOMAIN_KEYS).flatMap(([domain, keys]) => k
 export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar',
   'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
   'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-  'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'persistentStatusEnabled', 'workspaceSwitcherEnabled',
+  'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled',
+  'persistentStatusEnabled', 'workspaceSwitcherEnabled',
   'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
   'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
   'advisorEnabled', 'advisorModelMenuEnabled',
@@ -36,7 +38,7 @@ export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled'
   'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled',
   'imageEnabled', 'videoEnabled'])
 const optIn = new Set(['reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled',
-  'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled'])
+  'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled'])
 export function enabled(config, key) {
   const value = readLive(config?.[key], key.startsWith('advisor') ? false : undefined)
   return optIn.has(key) ? value === true : value !== false

@@ -134,7 +134,7 @@ export function SlashDictionarySection({
 
   return h(SettingsCard, {
     title: t('slashMenuZh'),
-    hint: t('slashMenuZhShort'),
+    hint: t('slashMenuZhShort'), hintTooltip: true,
     titleId: 'dsh-mr-slashMenuZh-card-title',
     hintId: 'dsh-mr-slashMenuZh-card-hint',
     controlId: 'dsh-mr-slashMenuZh',
@@ -147,12 +147,11 @@ export function SlashDictionarySection({
       describedById: 'dsh-mr-slashMenuZh-card-hint',
     }),
   },
-  slashTools === undefined ? undefined : h(Details, { summary: t('slashDictTools') },
-    h('p', { className: 'dsh-mr-details-text' }, t('slashMenuZhHint')),
-    h('p', { className: 'dsh-mr-details-text' }, t('slashScanHint')),
+  slashTools === undefined ? undefined : h(Details, { summary: t('slashDictTools'),
+    hint: [t('slashMenuZhHint'), t('slashScanHint'), t(dictionaryOnly ? 'dictionaryOnly' : 'slashTranslateHint')].join(' '),
+  },
     h('div', { className: 'dsh-mr-settings-actions' },
       iconButton(busyScan ? 'busy' : 'scan', t('slashScan'), { disabled: busyScan || busyTranslate, onClick: onScan }),
       iconButton(busyTranslate ? 'busy' : 'translate', t('slashTranslate'), { disabled: dictionaryOnly || busyScan || busyTranslate || pendingRows.length === 0, onClick: onTranslate })),
-    h('p', { className: 'dsh-mr-details-text' }, t(dictionaryOnly ? 'dictionaryOnly' : 'slashTranslateHint')),
     notice ? h(Notice, { kind: notice.kind }, notice.text) : null))
 }

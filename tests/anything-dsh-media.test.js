@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createMediaConfigStore } from '../src/anything/lib/media-config.js'
+import { createMediaConfigStore, mediaModelOptions } from '../src/anything/lib/media-config.js'
 import { generateMedia } from '../src/anything/lib/media-providers.js'
 
 async function fixture(t, kind) {
@@ -119,4 +119,45 @@ test('DSH bindings reject endpoint, protocol, template, credential and model ove
   assert.equal(dshProvider, 'host')
   await assert.rejects(store.connection('audio', unbound))
   await assert.rejects(store.save('audio', { ...config, providers: [unbound] }))
+})
+
+test('DSH video capability metadata reaches the v1 videos request', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'media-capability-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const optionSpec = {
+    duration: { type: 'number', default: 5, choices: [5, 10, 15] },
+    resolution: { type: 'string', default: '720P', choices: ['480P', '720P'] },
+  }
+  const dsh = {
+    list: async () => [{ id: 'host', name: 'Fixture', models: [{ id: 'wan3.0-video', protocol: 'vllm-omni-video', optionSpec }] }],
+    resolve: async () => ({ protocol: 'vllm-omni-video', baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture', optionSpec }),
+  }
+  const store = createMediaConfigStore({ directory, dsh, log: () => {}, credentials: () => ({ resolve: async () => ({ value: 'fixture' }) }) })
+  await store.save('video', {
+    active: { providerId: 'binding', model: 'wan3.0-video' },
+    providers: [{ id: 'binding', name: 'Fixture', dshProvider: 'host', protocol: 'vllm-omni-video',
+      baseUrl: 'https://dsh.invalid/v1', models: ['wan3.0-video'] }],
+  })
+  const config = (await store.get()).video
+  assert.deepEqual(config.providers[0].modelOptions['wan3.0-video'].optionSpec.duration.choices, [5, 10, 15])
+  config.providers[0].modelOptions = { 'wan3.0-video': { optionSpec: { duration: { type: 'number', choices: [300] } } } }
+  await store.save('video', config)
+  assert.deepEqual((await store.get()).video.providers[0].modelOptions['wan3.0-video'].optionSpec.duration.choices, [5, 10, 15])
+  optionSpec.duration.choices = [10, 20]
+  optionSpec.duration.default = 20
+  const selected = await store.selection('video')
+  const resolved = mediaModelOptions(selected.provider, selected.model)
+  assert.deepEqual(resolved.optionSpec.duration.choices, [10, 20])
+  const calls = []
+  await generateMedia({ providerId: selected.provider.protocol, model: selected.model, baseUrl: selected.provider.baseUrl,
+    apiKey: selected.apiKey, prompt: 'cat', optionSpec: resolved.optionSpec, options: { duration: 10, resolution: '480P' }, pollIntervalMs: 1,
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), body: init.body })
+      if (init.method === 'POST') return Response.json({ id: 'job', status: 'completed' })
+      return new Response(Buffer.from('000000186674797069736f6d0000020069736f6d', 'hex'), { headers: { 'content-type': 'video/mp4' } })
+    },
+  })
+  assert.deepEqual(Object.fromEntries(calls[0].body), {
+    model: 'wan3.0-video', prompt: 'cat', duration: '10', resolution: '480P',
+  })
 })

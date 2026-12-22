@@ -1,11 +1,16 @@
 import { enabled } from '../../config/domains.js'
 import { PROVIDER_PRESETS, isLikelyImageModel } from './adapters.js'
-import { MEDIA_PRESETS } from './media-providers.js'
+import { MEDIA_PRESETS, mediaOptionSpec } from './media-providers.js'
+import { videoOptionSpec } from './media-model-contract.js'
+import { detectQualityRule, detectSizeRule } from './model-rules.js'
+
+const IMAGE_ASPECT_CHOICES = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
 
 const native = [
   'google-speech', 'google-video', 'zhipu-speech', 'zhipu-video', 'seedance-ark',
   'minimax-speech', 'minimax-music', 'dashscope-video', 'bailian-tts', 'siliconflow-speech',
 ].map(protocol => ({ ...MEDIA_PRESETS[protocol], protocol }))
+native.push({ ...MEDIA_PRESETS['dashscope-wan3'], protocol: 'dashscope-wan3', baseUrl: MEDIA_PRESETS['dashscope-video'].baseUrl })
 for (const preset of Object.values(PROVIDER_PRESETS)) {
   if (['google-gemini', 'dashscope-qwen-image', 'dashscope-wanx'].includes(preset.adapter)) {
     native.push({ ...preset, kind: 'image', protocol: preset.adapter })
@@ -13,7 +18,7 @@ for (const preset of Object.values(PROVIDER_PRESETS)) {
 }
 
 // DSH inputModalities describes chat input. It says nothing about generated media.
-function connection(kind, model, url, api) {
+function connection(kind, model, url, api, outputKind) {
   const baseUrl = url.href.replace(/\/+$/, '')
   const presets = native.filter(item => new URL(item.baseUrl).origin === url.origin)
   const preset = presets.find(item => item.kind === kind && item.models.includes(model))
@@ -30,7 +35,7 @@ function connection(kind, model, url, api) {
   if (kind === 'audio' && /(?:^|\/)(?:tts-1(?:-hd)?|gpt-4o-mini-tts|kokoro|[^/]+-tts)(?:-|$)/i.test(model)) {
     return { protocol: 'openai-compatible-speech', baseUrl }
   }
-  if (kind === 'video' && /(?:^|\/)(?:sora-2(?:-pro)?|wan[\d.]+-t2v|ltx-video)(?:-|$)/i.test(model)) {
+  if (kind === 'video' && (outputKind === 'video' || /(?:^|\/)(?:sora-2(?:-pro)?|wan[\d.]+-t2v|ltx-video)(?:-|$)/i.test(model))) {
     return { protocol: 'vllm-omni-video', baseUrl }
   }
 }
@@ -44,8 +49,45 @@ function profileOf(sections, route) {
   return value
 }
 
+function outputKindOf(entry) {
+  const list = value => Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+  const values = [
+    entry?.kind, entry?.outputKind, entry?.output_kind,
+    ...list(entry?.outputModalities), ...list(entry?.output_modalities),
+    ...list(entry?.supported_endpoint_types), ...list(entry?.supportedEndpointTypes),
+    ...list(entry?.modalities?.output), ...list(entry?.architecture?.output_modalities),
+  ].filter(value => typeof value === 'string').map(value => value.toLowerCase().replaceAll('_', '-'))
+  if (values.some(value => /^(?:video|video-generation|openai-video)$/.test(value))) return 'video'
+  if (values.some(value => /^(?:image|image-generation)$/.test(value))) return 'image'
+  if (values.some(value => /^(?:speech|audio|audio-generation|text-to-speech)$/.test(value))) return 'audio'
+}
+
+function imageOptionSpec(model, baseUrl) {
+  const size = detectSizeRule(model, baseUrl, 'openai-images')
+  const quality = detectQualityRule(model, baseUrl, 'openai-images')
+  const result = {}
+  const allowed = size?.domain?.allowed
+  const defaultSize = size?.domain?.default || (Array.isArray(allowed) && allowed[0])
+  if (size?.size?.mode !== 'none' && defaultSize) result.size = {
+    type: 'string', ...(Array.isArray(allowed) && allowed.length ? { choices: allowed } : {}),
+    default: defaultSize, labelZh: '尺寸'
+  }
+  const declaredAspects = Array.isArray(size?.domain?.aspects) ? size.domain.aspects.filter(value => value !== 'auto') : []
+  const aspects = declaredAspects.length
+    ? declaredAspects
+    : /gpt[-_. ]?image/iu.test(String(model)) ? IMAGE_ASPECT_CHOICES : []
+  if (size?.size?.mode !== 'none' && aspects.length) result.aspect = {
+    type: 'string', choices: ['auto', ...aspects], default: 'auto',
+    labels: { auto: '自动' }, labelZh: '比例'
+  }
+  if (Array.isArray(quality?.quality?.options) && quality.quality.options.length) result.quality = {
+    type: 'string', choices: quality.quality.options, default: quality.quality.default || quality.quality.options[0], labelZh: '质量'
+  }
+  return result
+}
+
 export function createDshProviders(ctx, config) {
-  // Magpie's ordinary /models response contains chat models only.
+  // Magpie's ordinary /models response is not the media directory.
   const pending = new Map()
   async function gatewayModels(baseUrl, ref) {
     const key = JSON.stringify([baseUrl, ref])
@@ -89,18 +131,39 @@ export function createDshProviders(ctx, config) {
         const models = new Map()
         const magpie = local && (url.port === '3425' || /magpie/i.test(`${id} ${name} ${profile.displayName}`)) && /^\/(?:v1\/?)?$/.test(url.pathname)
         const baseURL = magpie ? `${url.origin}/v1` : url.href.replace(/\/+$/, '')
-        function add(entry, typed = false) {
-          const model = entry?.id
+        function add(entry, typed = false, discovered = false) {
+          const model = typeof entry === 'string' ? entry : entry?.id
           if (typeof model !== 'string' || !model.trim() || model === 'auto' || model.length > 256) return
-          if (typed && entry.kind !== (kind === 'audio' ? 'speech' : kind)) return
+          const outputKind = outputKindOf(typeof entry === 'string' ? {} : entry)
+          if (outputKind && outputKind !== kind) return
+          if (typed && outputKind !== kind) return
           const protocol = { image: 'openai-images', video: 'vllm-omni-video', audio: 'openai-compatible-speech' }[kind]
-          const target = typed ? { protocol, baseUrl: baseURL } : connection(kind, model, new URL(baseURL), profile.api)
-          const label = entry.display_name || entry.name || models.get(model)?.name
-          if (target) models.set(model, { id: model, name: typeof label === 'string' && label.trim() ? label : model, ...target })
+          const target = typed ? { protocol, baseUrl: baseURL }
+            : connection(kind, model, new URL(baseURL), profile.api, outputKind)
+              || (kind === 'video' && discovered && selected && model === requested ? { protocol, baseUrl: baseURL } : undefined)
+          const previous = models.get(model)
+          const label = entry?.display_name || entry?.name || previous?.name
+          const capabilities = entry?.capabilities
+          const rawOptions = entry?.mediaOptions ?? entry?.optionSpec
+            ?? capabilities?.[kind] ?? capabilities?.[kind === 'audio' ? 'speech' : kind]
+            ?? capabilities ?? previous?.optionSpec
+          const declared = target?.protocol === 'vllm-omni-video'
+            ? videoOptionSpec(rawOptions, MEDIA_PRESETS[protocol].options)
+            : target?.protocol === 'openai-images' ? imageOptionSpec(model, baseURL)
+              : target && MEDIA_PRESETS[target.protocol]?.kind === kind
+                ? mediaOptionSpec(MEDIA_PRESETS[target.protocol], model)
+                : {}
+          if (target) models.set(model, {
+            ...previous,
+            id: model,
+            name: typeof label === 'string' && label.trim() ? label : model,
+            ...target,
+            ...(Object.keys(declared).length && { optionSpec: { ...previous?.optionSpec, ...declared } }),
+          })
         }
         try { for (const entry of await llm.listModels(id)) add(entry) } catch { /* Discovery can still work. */ }
         let failed = false
-        if (selected && !models.has(requested)) {
+        if (selected && (!models.has(requested) || (kind === 'video' && !models.get(requested)?.optionSpec))) {
           // Request the endpoint explicitly. A known provider id alone can return the bundled chat catalog.
           try {
             const apiKey = ref ? (await ctx.get('credentials')?.resolve(ref))?.value : undefined
@@ -108,7 +171,7 @@ export function createDshProviders(ctx, config) {
             const found = await llm.discoverModels(route.settingsNs, {
               ...(route.declared ? { provider: id } : {}), baseURL, api: profile.api, apiKey,
             }, AbortSignal.timeout(9000))
-            for (const entry of found) add(entry)
+            for (const entry of found) add(entry, false, true)
           } catch { failed = true }
           if (magpie) {
             const entries = await gatewayModels(baseURL, ref)
@@ -129,7 +192,7 @@ export function createDshProviders(ctx, config) {
         const groups = await catalog(kind, selected)
         if (strict && (!groups.length || groups[0].failed)) throw new Error('Discovery failed')
         return groups.map(({ id, name, models }) => ({ id, name,
-          models: models.map(({ id, name, protocol }) => ({ id, name, protocol })),
+          models: models.map(({ id, name, protocol, optionSpec }) => ({ id, name, protocol, ...(optionSpec ? { optionSpec } : {}) })),
         }))
       } catch {
         if (strict) throw new Error('Model discovery failed')
@@ -146,7 +209,9 @@ export function createDshProviders(ctx, config) {
         try { apiKey = (await ctx.get('credentials')?.resolve(group.ref))?.value } catch { apiKey = '' }
         if (!apiKey) throw new Error('无法读取所选 DSH 供应商的凭据，请检查模型设置。')
       }
-      return { name: group.name, protocol: target.protocol, baseUrl: target.baseUrl, apiKey }
+      return { name: group.name, protocol: target.protocol, baseUrl: target.baseUrl, apiKey,
+        ...(target.upstreamMaximum && { upstreamMaximum: true }),
+        ...(target.optionSpec && { optionSpec: target.optionSpec }) }
     },
   }
 }

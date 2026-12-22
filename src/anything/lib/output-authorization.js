@@ -85,6 +85,7 @@ export function createOutputAuthorization(ctx) {
         const previous = batch.slots.get(index);
         if (previous?.state === 'pending') throw new Error('该序号的任务正在排队或进行中，请等待结果。');
         if (previous?.state === 'done') throw new Error('该序号已经尝试过并成功完成，不能重复生成或编辑。');
+        if (previous?.state === 'unsupported') throw new Error('当前模型不支持所需视频规格，请先向用户确认其他规格。');
         if (previous?.state === 'blocked') throw new Error('该序号的任务已中断或可能已受理，不能重复提交。请先核实原任务。');
         if (previous?.remaining === 0) throw new Error(exhausted);
         if (previous?.model && (previous.providerId !== provider?.id || previous.model !== model)) {
@@ -104,6 +105,10 @@ export function createOutputAuthorization(ctx) {
           slot.state = 'done';
           return result;
         } catch (error) {
+          if (error?.code === 'unsupported_video_spec') {
+            slot.state = 'unsupported';
+            throw error;
+          }
           const retryable = isCurrent() && !exec?.signal?.aborted && canRetry(error);
           slot.state = retryable ? 'failed' : 'blocked';
           if (retryable && session && error instanceof Error) {

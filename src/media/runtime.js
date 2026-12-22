@@ -8,7 +8,8 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import { readMediaConfig } from './config.js'
 import { mediaResultMessage, MEDIA_TOOL_IMAGE, MEDIA_TOOL_TASK, MEDIA_TOOL_VIDEO, publicTask } from './contracts.js'
-import { latestHumanMessage, resolveReferenceSelection } from './session-context.js'
+import { latestHumanMessage, messageText, resolveReferenceSelection } from './session-context.js'
+import { videoRequest } from '../shared/video-request.js'
 
 export const MEDIA_CREDENTIAL_SCOPE = 'chat-toolbox-media'
 
@@ -139,6 +140,16 @@ export class MediaRuntime {
       throw new MediaError(`Provider "${providerId}" does not support ${kind} generation.`, 'MEDIA_PROVIDER_UNAVAILABLE')
     }
     const message = latestHumanMessage(session)
+    if (kind === 'video') {
+      const requested = videoRequest(messageText(message))
+      const inferred = videoRequest(prompt)
+      const duration = requested.duration ?? args.duration ?? inferred.duration ?? config.videoDuration
+      const resolution = requested.resolution ?? args.resolution ?? inferred.resolution ?? config.videoResolution
+      if (duration === 'max' || resolution === 'max') {
+        throw new ToolArgsError(['旧版自定义连接没有提供模型上限，请明确指定时长和分辨率。'])
+      }
+      args = { ...args, duration, resolution }
+    }
     const explicitTask = args.reference_task_id ? this.store.get(String(args.reference_task_id)) : undefined
     if (args.reference_task_id && explicitTask?.sessionId !== session.id) {
       throw new MediaError('Reference task not found in this conversation.', 'MEDIA_REFERENCE_NOT_FOUND')
@@ -194,11 +205,11 @@ export class MediaRuntime {
       model: args.model || (kind === 'image' ? config.imageModel : config.videoModel) || undefined,
       baseUrl: (kind === 'image' ? config.imageBaseUrl : config.videoBaseUrl) || undefined,
       apiKey: await this.apiKey(kind),
-      size: args.size || config.imageSize,
+      size: kind === 'image' ? args.size || config.imageSize : args.size,
       count: args.count ?? config.imageCount,
-      resolution: args.resolution || config.videoResolution,
+      resolution: args.resolution,
       ratio: args.ratio || config.videoRatio,
-      duration: args.duration ?? config.videoDuration,
+      duration: args.duration,
       negativePrompt: args.negative_prompt,
       usePrevious: args.use_previous === true
         || (kind === 'video' && args.video_action === 'edit')

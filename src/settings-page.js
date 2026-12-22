@@ -10,7 +10,7 @@ import { collectDiagnostics, isDsBotActive } from './shared/dom-probes.js'
 import { findOpenSection } from './enhancer/settings-navigation.js'
 import {
   ChevronIcon, collectModelRoutes, Details, format, iconButton, ModelRouteSelect, Notice, Segmented, SETTINGS_STYLES,
-  SettingsCard, SettingsRow, Switch, ToggleCell,
+  SettingsCard, SettingHint, SettingsRow, Switch, ToggleCell,
 } from './shared/settings-ui.js'
 import { SwitchSettings } from './switch-settings.js'
 import { Modal } from './shared/dialog.js'
@@ -131,11 +131,11 @@ export function RetentionSettingsRow({ form, openPage, t }) {
     })
   return h('div', { className: 'dsh-mr-settings-row' },
     h('style', null, SETTINGS_STYLES),
-    h('button', { type: 'button', className: 'dsh-mr-settings-link', onClick: () => { try { openPage() } catch {} } },
-      h('span', { className: 'dsh-mr-settings-text' },
-        h('span', { className: 'dsh-mr-settings-title' }, t('settingsRow')),
-        h('span', { className: 'dsh-mr-settings-desc' }, t('settingsRowDescription'))),
-      h('span', { className: 'dsh-mr-settings-value' }, value, h(ChevronIcon))))
+    h('div', { className: 'dsh-mr-entry' },
+      h('button', { type: 'button', className: 'dsh-mr-settings-link', onClick: () => { try { openPage() } catch {} } },
+        h('span', { className: 'dsh-mr-settings-title' }, t('settingsRow'))),
+      h(SettingHint, { text: t('settingsRowDescription') + ' ' + value }),
+      h('span', { className: 'dsh-mr-settings-value' }, h(ChevronIcon))))
 }
 
 function LegacyMediaSettings({ form, t }) {
@@ -179,7 +179,7 @@ function LegacyMediaSettings({ form, t }) {
   }
   return h('div', { className: 'dsh-media-legacy' },
     h('style', null, SETTINGS_STYLES),
-    h(Details, { summary: t('media.settings.title') },
+    h(Details, { summary: t('media.settings.title'), hint: t('media.settings.hint') },
       snapshot.value === undefined
         ? h('p', null, t(snapshot.status === 'error' ? 'unavailable' : 'loading'))
         : h(MediaSettingsCard, {
@@ -425,13 +425,12 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
     h('div', { className: 'dsh-mr-page-head' },
       h('div', { className: 'dsh-mr-page-icon' }, h(ToolboxSectionIcon, { size: 26 })),
       h('div', { className: 'dsh-mr-page-head-text' },
-        h('h2', null, t('settingsNav')),
-        h('p', { className: 'dsh-mr-page-sub' }, summaryText))),
-    h('details', { className: 'dsh-mr-about' },
-      h('summary', null,
-        h(ChevronIcon, { className: 'dsh-mr-about-chevron' }),
-        h('span', null, t('aboutSettings'))),
-      h('p', null, t('settingsDescription'))),
+        h('div', { className: 'dsh-mr-title-with-hint' },
+          h('h2', null, t('settingsNav')),
+          h(SettingHint, { text: summaryText })),
+        h('p', { id: 'dsh-mr-settings-summary', className: 'dsh-mr-page-sub dsh-mr-sr-only' }, summaryText))),
+    h('div', { className: 'dsh-mr-about dsh-mr-title-with-hint' },
+      t('aboutSettings'), h(SettingHint, { text: t('settingsDescription') })),
     !writable ? h(Notice, { kind: 'error' }, t('readOnly')) : null,
     issues.length > 0 ? h(Notice, { kind: 'error' }, t('invalidStored')) : null,
     h('div', { className: 'dsh-mr-tabs', role: 'tablist', 'aria-label': t('tabsLabel') },
@@ -459,7 +458,8 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               key: 'features', title: t('sectionTools'), titleId: 'dsh-mr-features-title',
               className: 'dsh-mr-card-tools',
               // Keep the opener focusable when Escape dismisses a pending write.
-              hint: format(t('switchOverview'), { count: SWITCHES.length }),
+              hint: format(t('switchOverview'), { count: SWITCHES.length }), hintTooltip: true,
+              hintId: 'dsh-mr-features-hint',
               control: h('button', {
                 type: 'button',
                 className: 'dsh-mr-btn',
@@ -475,7 +475,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               key: 'advisorModel',
               className: 'dsh-mr-row-input',
               title: t('advisorModel'),
-              hint: t('advisorModelHint') + ' ' + t(advisorPolicy(snapshot.value).hint),
+              hint: t('advisorModelHint') + ' ' + t(advisorPolicy(snapshot.value).hint), hintTooltip: true,
               titleId: 'dsh-mr-advisorModel-title',
               hintId: 'dsh-mr-advisorModel-hint',
               controlId: 'dsh-mr-advisorModel',
@@ -490,7 +490,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               }),
             }) : null,
             tools.advisorEnabled && (tools.advisorSmartEnabled || tools.advisorRequiredEnabled) ? h(SettingsRow, {
-              key: 'advisorMaxCalls', title: t('advisorMaxCalls'), hint: t('advisorMaxCallsHint'),
+              key: 'advisorMaxCalls', title: t('advisorMaxCalls'), hint: t('advisorMaxCallsHint'), hintTooltip: true,
               titleId: 'dsh-mr-advisorMaxCalls-title', hintId: 'dsh-mr-advisorMaxCalls-hint', controlId: 'dsh-mr-advisorMaxCalls',
               control: h('select', {
                 id: 'dsh-mr-advisorMaxCalls', className: 'dsh-mr-input', disabled,
@@ -505,7 +505,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               key: 'reviewModel',
               className: 'dsh-mr-row-input',
               title: t('reviewModel'),
-              hint: t('reviewModelHint'),
+              hint: t('reviewModelHint'), hintTooltip: true,
               titleId: 'dsh-mr-reviewModel-title',
               hintId: 'dsh-mr-reviewModel-hint',
               controlId: 'dsh-mr-reviewModel',
@@ -527,7 +527,7 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
             })),
           h('div', { className: 'dsh-mr-column', key: 'translation' },
             h(SettingsCard, { key: 'translator', title: t('translatorMode'), titleId: 'dsh-mr-translator-title',
-              hint: t('translatorModeHint'), control: h(Segmented, {
+              hint: t('translatorModeHint'), hintTooltip: true, hintId: 'dsh-mr-translator-hint', control: h(Segmented, {
                 name: 'dsh-mr-translatorMode', labelledBy: 'dsh-mr-translator-title',
                 value: snapshot.value?.translatorMode === 'dictionary' ? 'dictionary' : 'host',
                 disabled: disabled || !tools.zhEnabled,
@@ -540,9 +540,8 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               onDirtyChange: setChatZhDirty,
               discardToken: chatZhDiscardToken,
             }))),
-        h(Details, { key: 'diagnostics', summary: t('diagnostic') },
+        h(Details, { key: 'diagnostics', summary: t('diagnostic'), hint: t('diagnosticHint') },
           h('div', { className: 'dsh-mr-card-actions' },
-            h('p', { className: 'dsh-mr-details-text' }, t('diagnosticHint')),
             iconButton('refresh', t('probe.refresh'), { onClick: () => setChecks(collectDiagnostics()) })),
           h('div', { 'aria-live': 'polite' }, checks.map(({ id, state }) => h(SettingsRow, {
             key: id, title: t('probe.' + id), titleIsLabel: false, titleId: 'dsh-mr-probe-' + id,

@@ -18,9 +18,9 @@ export const MEDIA_DEFAULTS = Object.freeze({
   videoProvider: 'bailian',
   videoModel: '',
   videoBaseUrl: '',
-  videoResolution: '720P',
-  videoRatio: '16:9',
-  videoDuration: 5,
+  videoResolution: '',
+  videoRatio: '',
+  videoDuration: undefined,
   mediaOutputDir: 'generated-media',
 })
 

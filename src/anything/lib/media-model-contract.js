@@ -79,6 +79,7 @@ export function createMediaModelContract() {
   }
 
   function validMediaOption(value, spec) {
+    if (value === 'max' && spec?.upstreamMaximum === true) return true;
     if (!spec || typeof value !== spec.type || spec.excludedChoices?.includes(value) || (spec.choices && !spec.choices.includes(value))) return false;
     if (spec.type === 'string') return value.length <= (spec.maxLength ?? defaultOptionTextLimit);
     if (spec.type === 'number') return Number.isFinite(value) && !(value < spec.min || value > spec.max)
@@ -101,3 +102,46 @@ export const {
   defaultOptionTextLimit, mediaModelIdOf, inferMediaAudioType, mediaOptionSpec, mediaMappedSpec, validMediaOption,
   mediaWorkflowFieldKey, mediaTemplateBinding, mediaSpeechDelivery, mediaVoiceIds
 } = createMediaModelContract();
+
+export function videoResolutionField(spec) {
+  if (spec?.resolution) return 'resolution';
+  return ['size', 'ratio'].find(key => spec?.[key]?.choices?.some(value => /^\d{3,}[x:]\d{3,}$/.test(value)));
+}
+
+// A discovered model may narrow video parameters, never define new tool or request fields.
+export function videoOptionSpec(raw, base) {
+  const result = {};
+  const fields = { duration: 'supportedDurations', resolution: 'supportedResolutions', ratio: 'supportedRatios' };
+  for (const [key, alias] of Object.entries(fields)) {
+    const value = raw?.[key] ?? raw?.[alias];
+    const source = Array.isArray(value) ? { choices: value } : value;
+    const field = base?.[key];
+    if (!field || !source || typeof source !== 'object' || (source.type !== undefined && source.type !== field.type)) continue;
+    const spec = { ...field };
+    if (key === 'duration') {
+      for (const limit of ['min', 'max']) {
+        if (Number.isFinite(source[limit]) && source[limit] > 0) spec[limit] = source[limit];
+      }
+      if (spec.max < spec.min) continue;
+      if (source.integer === false) spec.integer = false;
+    }
+    // A type or default alone does not prove a model's duration limit or supported size.
+    if (key === 'duration' && !Array.isArray(source.choices) && !Number.isFinite(spec.max)) continue;
+    if (key !== 'duration' && !Array.isArray(source.choices)) continue;
+    const pattern = key === 'resolution' ? /^\d+(?:\.\d+)?[pk]$/i : /^\d+:\d+$/;
+    const unrestricted = { ...spec };
+    delete unrestricted.choices;
+    const valid = value => validMediaOption(value, unrestricted) && (key === 'duration' || pattern.test(value));
+    if (Array.isArray(source.choices)) {
+      if (source.choices.length > 256) continue;
+      const choices = source.choices.filter(valid);
+      if (!choices.length) continue;
+      spec.choices = [...new Set(choices)];
+      if (source.default !== undefined && spec.choices.includes(source.default)) spec.default = source.default;
+    } else if (valid(source.default)) {
+      spec.default = source.default;
+    }
+    result[key] = spec;
+  }
+  return result;
+}

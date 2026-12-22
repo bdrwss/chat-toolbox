@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom';
+import { HintTitle, SettingHint } from '../../shared/settings-ui.js';
 
     const h = React.createElement;
     const createPortal = ReactDOM && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal.bind(ReactDOM) : (node) => node;
@@ -18,7 +19,6 @@ import ReactDOM from 'react-dom';
     let DshModal = null;
     let DshButton = null;
     let DshTooltip = null;
-    let IconInfo = null;
     let useRowDragPreviewPrimitive = null;
     try {
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
@@ -37,7 +37,6 @@ import ReactDOM from 'react-dom';
       DshModal = primitives.Modal || null;
       DshButton = primitives.Button || null;
       DshTooltip = primitives.Tooltip || null;
-      IconInfo = primitives.IconInfoOutlineRegular || null;
       useRowDragPreviewPrimitive = typeof primitives.useRowDragPreview === 'function' ? primitives.useRowDragPreview : null;
     } catch { /* optional */ }
 
@@ -325,6 +324,9 @@ import ReactDOM from 'react-dom';
     const CLASS_FALLBACK_PREFIX = { settings: '_3nPmjq_', model: 'wq12jW_' };
     // Keep controls intact when a translated row outgrows the available panel width.
     const SETTINGS_LAYOUT_CSS = `
+[data-model-menu]:has([data-dsh-media-picker]) { width: min(350px, calc(100vw - 24px)); }
+[data-dsh-media-picker] { display: flex; flex-direction: column; max-height: min(352px, calc(100dvh - 104px)); }
+[data-dsh-media-picker] .dct-menu-hint { max-height: 4.5em; overflow: auto; }
 [data-mo-media-codex-popover] .cmes-model[data-highlighted] { background:var(--dsw-alias-interactive-bg-hover, #80808022); }
 [data-mo-media-codex-popover] .cmes-fast { left:7px; }
 [data-mo-media-codex-popover] .cmes-fast.active { color:var(--cmes-accent,#3988f6); }
@@ -1381,31 +1383,36 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
     }
 
     async function fetchTimedJson(url, options, timeoutMs) {
-      const nativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
-      const controller = nativeTimeout ? null : new AbortController();
-      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      const controller = new AbortController();
+      const abort = () => controller.abort(options.signal?.reason);
+      if (options.signal?.aborted) abort();
+      else options.signal?.addEventListener('abort', abort, { once: true });
+      const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), timeoutMs);
       try {
-        const signal = controller ? controller.signal : AbortSignal.timeout(timeoutMs);
-        const response = await fetch(url, { ...options, signal });
+        const response = await fetch(url, { ...options, signal: controller.signal });
         const data = response ? await response.json().catch(() => ({})) : {};
         return { response, data };
       } finally {
-        if (timer !== null) clearTimeout(timer);
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', abort);
       }
     }
 
     function loadImageStore(translate) {
       const t = translate || fallbackTranslate;
       if (imageStoreLoadPromise) return imageStoreLoadPromise;
+      const previous = imageStoreCache;
       imageStoreLoadPromise = (async () => {
         try {
           const { response, data } = await fetchTimedJson('/api/mo-image/config', { cache: 'no-store' }, 15000);
+          if (previous !== imageStoreCache) return;
           if (!response.ok) throw responseError(data, response.status, 'errors.loadConfig', t);
           applyCatalog(data);
           imageStoreCache = normalizeImageStore(data.config);
           imageStoreLoaded = true;
           window.dispatchEvent(new Event('mo-image-config'));
         } catch (error) {
+          if (previous !== imageStoreCache) return;
           try { window.dispatchEvent(new CustomEvent('mo-image-config-error', { detail: { message: serverErrorText(t, error) } })); } catch { /* ignore */ }
         } finally {
           imageStoreLoadPromise = null;
@@ -1432,15 +1439,20 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
     let configWriteChain = Promise.resolve();
     let configWriteSeq = 0;
     function writeImageStore(store, translate, waitForSave = false) {
-      const t = translate || fallbackTranslate;
       const next = normalizeImageStore(store);
-      const seq = ++configWriteSeq;
       if (!waitForSave) {
         imageStoreCache = next;
         try { window.dispatchEvent(new Event('mo-image-config')); } catch { /* ignore */ }
       }
+      const saving = saveImageConfig(() => next, translate || fallbackTranslate);
+      return waitForSave ? saving : next;
+    }
+
+    function saveImageConfig(getNext, t) {
+      const seq = ++configWriteSeq;
       const saving = configWriteChain.then(async () => {
         try {
+          const next = await getNext();
           const { response, data } = await fetchTimedJson('/api/mo-image/config', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ config: { ...next, providers: next.providers.map(provider => {
@@ -1448,14 +1460,17 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
               return dshProvider ? { id, dshProvider, name, adapter, protocol, models, names } : provider;
             }) } })
           }, 15000);
-          if (!response.ok) throw responseError(data, response.status, 'errors.saveConfig', t);
-          if (seq === configWriteSeq && data.config) {
+          if (!response.ok || data?.ok === false || !Array.isArray(data?.config?.providers)) throw responseError(data, response.status, 'errors.saveConfig', t);
+          if (seq === configWriteSeq) {
             applyCatalog(data);
             imageStoreCache = normalizeImageStore(data.config);
+            imageStoreLoaded = true;
             window.dispatchEvent(new Event('mo-image-config'));
+            window.dispatchEvent(new CustomEvent('mo-image-config-saved', { detail: {
+              config: imageStoreCache, capabilities: imageCatalog.capabilities
+            } }));
           }
-          if (seq === configWriteSeq) window.dispatchEvent(new CustomEvent('mo-image-config-saved'));
-          return data.config ? normalizeImageStore(data.config) : next;
+          return normalizeImageStore(data.config);
         } catch (error) {
           if (seq === configWriteSeq) try {
             window.dispatchEvent(new CustomEvent('mo-image-config-error', {
@@ -1466,7 +1481,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         }
       });
       configWriteChain = saving.catch(() => {});
-      return waitForSave ? saving : next;
+      return saving;
     }
 
     function useImageStore(options) {
@@ -1553,22 +1568,29 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
 
     function loadMediaConfig(t) {
       if (mediaLoad) return mediaLoad;
-      mediaLoad = fetchTimedJson(MEDIA_CONFIG_URL, { cache: 'no-store' }, 15000)
+      const load = fetchTimedJson(MEDIA_CONFIG_URL, { cache: 'no-store' }, 15000)
         .then(({ response, data }) => {
+          if (mediaLoad !== load) return;
           if (!response.ok) throw responseError(data, response.status, 'media.configHttp', t);
           publishMedia({ dshProviders: data.dshProviders || mediaSnapshot.dshProviders, config: data.config || {}, presets: data.presets || {}, loaded: true, error: '' });
         })
-        .catch((error) => publishMedia({ error: serverErrorText(t, error) }))
-        .finally(() => { mediaLoad = undefined; });
-      return mediaLoad;
+        .catch((error) => { if (mediaLoad === load) publishMedia({ error: serverErrorText(t, error) }); })
+        .finally(() => { if (mediaLoad === load) mediaLoad = undefined; });
+      mediaLoad = load;
+      return load;
     }
 
     function updateMediaConfig(kind, update, t) {
-      const result = mediaWrites.then(async () => {
+      return saveMediaConfig(kind, async () => {
         if (!mediaSnapshot.loaded) await loadMediaConfig(t);
         if (!mediaSnapshot.loaded) throw new Error(mediaSnapshot.error);
-        const current = mediaSnapshot.config[kind] || EMPTY_MEDIA_MODELS;
-        const config = update(current);
+        return update(mediaSnapshot.config[kind] || EMPTY_MEDIA_MODELS);
+      }, t);
+    }
+
+    function saveMediaConfig(kind, getNext, t) {
+      const result = mediaWrites.then(async () => {
+        const config = await getNext();
         const providers = config.providers.map(({ keyConfigured: _keyConfigured, credentials, ...provider }) => {
           // Configuration reads carry presence flags. Only submitted strings are credential updates.
           const changes = Object.entries(credentials || {}).filter(([, value]) => typeof value === 'string');
@@ -1579,12 +1601,50 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ kind, config: { ...config, providers } })
         }, 15000);
-        if (!response.ok) throw responseError(data, response.status, 'media.configHttp', t);
-        publishMedia({ dshProviders: data.dshProviders || mediaSnapshot.dshProviders, config: data.config, presets: data.presets || mediaSnapshot.presets, error: '' });
-        try { window.dispatchEvent(new Event('mo-anything-media-saved')); } catch { /* no browser event target */ }
+        if (!response.ok || data?.ok === false || !Array.isArray(data?.config?.[kind]?.providers)) throw responseError(data, response.status, 'media.configHttp', t);
+        mediaLoad = undefined;
+        publishMedia({ dshProviders: data.dshProviders || mediaSnapshot.dshProviders, config: data.config, presets: data.presets || mediaSnapshot.presets, loaded: true, error: '' });
+        try { window.dispatchEvent(new CustomEvent('mo-anything-media-saved', { detail: { kind } })); } catch { /* no browser event target */ }
       });
       mediaWrites = result.catch(() => {});
       return result;
+    }
+
+    export async function readDshMediaConfig(kind, signal) {
+      const image = kind === 'image';
+      const { response, data } = await fetchTimedJson(image ? '/api/mo-image/config' : MEDIA_CONFIG_URL, { cache: 'no-store', signal }, 15000);
+      const config = image ? data?.config : data?.config?.[kind];
+      const dshProviders = image ? data?.dshProviders : data?.dshProviders?.[kind];
+      if (!response.ok || data?.ok === false || !Array.isArray(config?.providers) || !Array.isArray(dshProviders)) {
+        throw Object.assign(new Error('media.configHttp'), { status: response.status });
+      }
+      return { config, dshProviders, capabilities: image ? data?.capabilities : undefined,
+        presets: image ? undefined : data?.presets };
+    }
+
+    export function updateDshMediaConfig(kind, update, t) {
+      // Read inside the write queue so switching a model preserves intervening settings edits.
+      const getNext = async () => {
+        const { config } = await readDshMediaConfig(kind);
+        const providers = config.providers.map(({ key: _key, apiKey: _apiKey, credentials: _credentials, keyConfigured: _configured, ...provider }) => provider);
+        return update({ ...config, providers });
+      };
+      return kind === 'image' ? saveImageConfig(getNext, t) : saveMediaConfig(kind, getNext, t);
+    }
+
+    export function observeMediaSaves(onSave) {
+      const image = (event) => onSave('image', event.detail?.config || imageStoreCache, event.detail?.capabilities || imageCatalog.capabilities);
+      const media = ({ detail }) => {
+        const kind = detail?.kind;
+        if (kind === 'audio' || kind === 'video') onSave(kind, mediaSnapshot.config[kind]);
+      };
+      const target = globalThis.window;
+      target?.addEventListener?.('mo-image-config-saved', image);
+      target?.addEventListener?.('mo-anything-media-saved', media);
+      return () => {
+        target?.removeEventListener?.('mo-image-config-saved', image);
+        target?.removeEventListener?.('mo-anything-media-saved', media);
+      };
     }
 
     function useMediaConfig(t) {
@@ -1593,9 +1653,9 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         mediaListeners.add(setSnapshot);
         if (!mediaSnapshot.loaded) loadMediaConfig(t);
         setSnapshot(mediaSnapshot);
-        const onSaved = () => {
-          mediaLoad = undefined;
-          void loadMediaConfig(t);
+        const onSaved = (event) => {
+          // Local writes already published the returned config to every subscriber.
+          if (!event.detail?.kind) void loadMediaConfig(t);
         };
         window?.addEventListener?.('mo-anything-media-saved', onSaved);
         return () => {
@@ -1756,8 +1816,8 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       if (DshModal) {
         return h(DshModal, {
           open: !!props.open, onClose: props.onClose,
-          title: t('picker.title'), closeLabel: t('picker.close'),
-          description: t('picker.description'), className: MC.fetchDialog,
+          title: h(HintTitle, { hint: t('picker.description') }, t('picker.title')), closeLabel: t('picker.close'),
+          className: MC.fetchDialog,
           footer: h(React.Fragment, null, cancelButton, adoptButton)
         }, h(React.Fragment, null, toolbar, filtered, list));
       }
@@ -1785,9 +1845,9 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       },
         h('div', { 'data-mo-image-wrap-row': '', style: { display: 'flex', alignItems: 'center', gap: 8 } },
           h('strong', { style: { fontSize: 15 } }, t('picker.title')),
+          h(SettingHint, { text: t('picker.description') }),
           h('button', { type: 'button', className: MC.linkButton, style: { marginLeft: 'auto' }, onClick: props.onClose }, t('picker.close'))
         ),
-        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('picker.description')),
         toolbar,
         filtered,
         list,
@@ -1838,7 +1898,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
 
     function providerField(label, control, key) {
       return h('div', { className: MC.field, key },
-        h('label', { className: MC.fieldLabel }, label), control);
+        h(typeof label === 'string' ? 'label' : 'div', { className: MC.fieldLabel }, label), control);
     }
 
     function providerFormActions(t, { busy, error, disabled, onClose, onSave }) {
@@ -1851,9 +1911,9 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
     }
 
     function providerModeHeader(t, { kind, mode, switchMode }) {
-      return h('div', { className: MC.addModes, 'data-mo-image-mode-group': '' },
+      return h('div', { className: MC.addModes + ' dsh-mr-title-with-hint', 'data-mo-image-mode-group': '' },
         providerModeControl('mo-' + kind + '-add-mode', mode, switchMode, t),
-        h('p', { className: MC.advancedHint }, t(MODEL_SETTINGS[kind].hints[mode])));
+        h(SettingHint, { text: t(MODEL_SETTINGS[kind].hints[mode]) }));
     }
 
     function providerModeControl(id, mode, switchMode, t) {
@@ -1904,7 +1964,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       return h('summary', {
         className: MC.customizedSummary, 'data-mo-image-settings-row': '', style: SETTINGS_ROW_STYLE
       },
-        h('span', { style: SETTINGS_ROW_TITLE_STYLE, title: label }, label),
+        h('span', { style: SETTINGS_ROW_TITLE_STYLE, title: typeof label === 'string' ? label : undefined }, label),
         h('span', { className: MC.rowActions, style: SETTINGS_ROW_ACTIONS_STYLE }, ...actions)
       );
     }
@@ -2042,7 +2102,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           IconPlus ? h(IconPlus, { size: 14 }) : null, t('form.paramAddOption')));
     }
 
-    function parameterBoxLayout({ name, title, invalid, actions }, ...children) {
+    function parameterBoxLayout({ name, title, hint, invalid, actions }, ...children) {
       return h('div', {
         'data-param-box': name,
         'data-param-invalid': invalid ? 'true' : undefined,
@@ -2058,7 +2118,8 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         }
       },
         h('div', { style: FIELD_LABEL_ROW_STYLE },
-          h(ParamLabel, { className: MC.modelFieldLabel, style: PARAM_BOX_TITLE_STYLE, text: title }), ...[].concat(actions ?? [])),
+          h(ParamLabel, { className: MC.modelFieldLabel, style: PARAM_BOX_TITLE_STYLE, text: title }),
+          hint && h(SettingHint, { text: hint }), ...[].concat(actions ?? [])),
         ...children
       );
     }
@@ -2592,6 +2653,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             'data-mo-image-convert-custom': '',
             style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8 }
           },
+            h('div', { className: 'dsh-mr-title-with-hint' },
             h('button', {
               type: 'button',
               className: MC.addModelButton,
@@ -2600,7 +2662,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             },
               IconChevronRight ? h(IconChevronRight, { size: 14 }) : null,
               t('form.convertToCustom')),
-            h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.convertToCustomHint'))
+            h(SettingHint, { text: t('form.convertToCustomHint') }))
           );
     }
 
@@ -3202,7 +3264,8 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             'data-protocol-option-label': spec.name,
             style: FIELD_LABEL_ROW_STYLE
           },
-            h('label', { className: MC.fieldLabel, style: FLUSH_TEXT_STYLE }, protocolOptionText(spec.name))),
+            h('label', { className: MC.fieldLabel, style: FLUSH_TEXT_STYLE }, protocolOptionText(spec.name)),
+            spec.name !== 'edit' && h(SettingHint, { text: hintText })),
           h('select', {
             className: MC.input + ' ' + MC.selectInput,
             'data-mo-image-protocol-option': spec.name,
@@ -3212,9 +3275,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
               protocolOptions: { ...(prev.protocolOptions || {}), [spec.name]: e.target.value }
             }))
           }, spec.values.map((value) => h('option', { key: value, value: value }, valueText(value)))),
-          spec.name === 'edit'
-            ? null
-            : h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, hintText)
         );
       };
       /**
@@ -3289,9 +3349,9 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             presets.map((preset) => h('option', { key: preset, value: preset }, translatedOr(t, 'form.outputPreset.' + preset, preset))),
             h('option', { value: 'custom-json' }, t('form.outputPreset.customJson')),
             legacy ? h('option', { value: 'custom', disabled: true, 'data-mo-image-output-legacy': '' }, t('form.outputPreset.customLegacy')) : null));
-        const editor = protocolUnset || json === undefined ? null : h('label', { className: MC.field, key: kind },
-          h('span', { className: MC.fieldLabel }, label + ' · JSON'),
-          h('textarea', {
+        const editor = protocolUnset || json === undefined ? null : h('div', { className: MC.field, key: kind },
+          h(HintTitle, { hint: t('form.outputPreset.jsonExample') }, h('span', { className: MC.fieldLabel }, label + ' · JSON')),
+          h('textarea', { 'aria-label': label + ' · JSON',
             className: MC.input,
             'data-mo-image-output-json': kind,
             placeholder: OPENAI_OUTPUT_EXAMPLE,
@@ -3327,9 +3387,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         },
           // 两个下拉各占半宽、并排一行：它们本来就短，不占两行。
           h('div', { style: PAIRED_FIELDS_STYLE }, fields.map((field) => field.select)),
-          fields.some((field) => field.editor)
-            ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.outputPreset.jsonExample'))
-            : null,
           ...fields.map((field) => field.editor),
           hasLegacyOutput(model)
             ? h('p', {
@@ -3347,14 +3404,13 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       // Responses API 的顶层模型是「调度模型」，只有这个协议需要填。
       const hostModelField = !presetSourced && draft.adapter === 'openai-responses'
         ? h('div', { className: MC.field },
-            h('label', { className: MC.fieldLabel }, t('form.hostModel')),
+            h(HintTitle, { hint: t('form.hostModelHint') }, h('label', { className: MC.fieldLabel }, t('form.hostModel'))),
             h('input', {
               className: MC.input,
               value: draft.hostModel || 'gpt-5.2',
               placeholder: 'gpt-5.2',
               onChange: (e) => setDraft({ ...draft, hostModel: e.target.value })
             }),
-            h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.hostModelHint'))
           )
         : null;
       const keyPlaceholder = isNew
@@ -3639,7 +3695,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             (analysis.format === 'ui' ? t('form.modelMappingFormatUi') : t('form.modelMappingFormatApi'))
             + ' · ' + t('form.modelMappingSampler') + ' ' + (analysis.samplerId || '—')),
           ...warnings.map((line, at) => h('p', { key: 'warn' + at, className: MC.advancedHint, style: { margin: 0, opacity: 0.8 } }, line)),
-          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('form.modelAutoInjectHint'))
         );
       };
       // 没有自己的 ComfyUI 工作流时，先插一个能跑 SD/SDXL 的骨架，改起来比重写快。
@@ -4666,6 +4721,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'
               }
             }, t('form.modelWorkflow')),
+            h(SettingHint, { text: t('form.paramWorkflowTableHint') + ' ' + t('form.modelAutoInjectHint') }),
             h('button', {
               // 无边框小字按钮：它只是「给你一份能跑的样例」，不是这里的主操作。
               type: 'button', className: MC.linkButton,
@@ -4686,8 +4742,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             }) : null
           ),
           workflowAnalysisResult(id),
-          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
-            t('form.paramWorkflowTableHint'))
         ] : [];
         // 空表不只留一个表头：ComfyUI / A1111 各给一句下一步该做什么。
         const emptyHint = tableRows.length === 0 ? h('div', {
@@ -4929,13 +4983,11 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         // 同一张表里（保持原来的顺序：工作流编辑器在前、解析出的参数在后面）。
         const content = String(draft.adapter || '') === 'a1111'
           ? [
-              h('p', { className: MC.advancedHint, style: { gridColumn: '1 / -1', margin: 0 } },
-                t('form.a1111ParamRowsHint')),
               paramFieldsPanel(id, locks, { roles: false, seed: 'a1111' })
             ]
           : [paramFieldsPanel(id, locks, { roles: false, workflow: true, allowAdd: false })];
         return modelOptionSection({
-          kind: 'input', label: t('form.inputSettings'),
+          kind: 'input', label: draft.adapter === 'a1111' ? h(HintTitle, { hint: t('form.a1111ParamRowsHint') }, t('form.inputSettings')) : t('form.inputSettings'),
           actions: [modelSectionLock(t, { kind: 'input', label: t('form.inputSettings'), locked: inputLocked,
             marker: { 'data-mo-image-params-lock': '', 'data-lock-key': 'prompt' }, onClick: () => toggleParamsLock(id, WORKFLOW_INPUT_LOCK_KEYS) })]
         }, ...content);
@@ -5363,6 +5415,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         }
 
         function validMediaOption(value, spec) {
+          if (value === 'max' && spec?.upstreamMaximum === true) return true;
           if (!spec || typeof value !== spec.type || spec.excludedChoices?.includes(value) || (spec.choices && !spec.choices.includes(value))) return false;
           if (spec.type === 'string') return value.length <= (spec.maxLength ?? defaultOptionTextLimit);
           if (spec.type === 'number') return Number.isFinite(value) && !(value < spec.min || value > spec.max)
@@ -5649,7 +5702,8 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           && !(protocol === 'openai-images' && ['none', 'same'].includes(draft.protocolOptions?.edit));
         const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 205px), 1fr))', gap: 8 };
         const label = t('canvas.title') + ' · ' + t(`canvas.${mode}`);
-        return modelOptionSection({ kind: 'canvas', label, model, actions: [
+        const hint = [t('canvas.help'), kind === 'image' && canMask && values && t('canvas.maskHelp')].filter(Boolean).join(' ');
+        return modelOptionSection({ kind: 'canvas', label: h(HintTitle, { hint }, label), model, actions: [
           h(TipButton, { className: MC.linkButton, attributes: { 'data-mo-canvas-detect': model },
             tip: manual ? t('canvas.protected') : status,
             disabled: busy || !suggestion || manual, onClick: e => {
@@ -5670,7 +5724,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
                 update(model, key === 'auto' ? { mode: key } : null);
               } }, ['inherit', 'auto', 'manual'].map(key =>
                 h('option', { key, value: key, disabled: key === 'auto' && !suggestion }, t(`canvas.${key}`))))),
-          h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('canvas.help')),
           mode === 'inherit' && suggestion ? h('strong', { style: { fontSize: 12 } }, t('canvas.proposed')) : null,
           values ? h('div', { style: grid },
             flag('generate', t('canvas.generate')),
@@ -5684,7 +5737,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           ) : null,
           values ? h('div', { style: grid }, Object.entries(canvasMaxValues[kind])
             .filter(([key]) => key !== 'audios' || kind === 'audio' || filmAudio).map(limit)) : null,
-          kind === 'image' && canMask && values ? h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('canvas.maskHelp')) : null
         );
       };
       return {
@@ -6130,6 +6182,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const rawDisabled = commonDisabled || boxes.hasBodyLock;
       const common = parameterBoxLayout({
         name: 'common', title: commonTitle, invalid: body === null,
+        hint: t('media.requestTemplateHint', { prompt: '{{prompt}}', model: '{{model}}' }),
         actions: [boxes.action('common', commonTitle), h('button', { type: 'button', className: MC.linkButton,
           disabled: commonDisabled || !rows || body === null, onClick: () => setShowJson(!raw) },
           t(raw ? 'form.paramsCommon' : 'media.requestBody'))]
@@ -6140,8 +6193,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             onChange({ ...request, body: event.target.value, bodyRows: undefined });
           } }) : parameterTable(t, { rows: visible.map(renderRow) }),
         raw ? null : addParameterButton(t, () => setRows([...rows, { ...mediaParameterRow('', ''), group: '' }]), commonDisabled),
-        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
-          t('media.requestTemplateHint', { prompt: '{{prompt}}', model: '{{model}}' })));
+      );
       return h(React.Fragment, null, common,
         mediaInputBindingsBox(t, model, bindingLines(isModel, 'data-media-model-binding', 'model', inherited), modelType, boxes),
         ...mediaInputGroupBoxes(t, (raw ? [] : remaining).filter(({ role }) => !role).map((entry) => ({ ...entry, group: entry.row.group })), renderRow, boxes),
@@ -6233,14 +6285,13 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const commonTitle = t('form.paramsCommon');
       return modelOptionSection({ kind: 'input', label: t('form.inputSettings'), actions },
         parameterBoxLayout({ name: 'common', title: commonTitle, invalid, actions: boxes.action('common', commonTitle) },
-        h('label', { className: MC.field },
-          h('span', { className: MC.fieldLabel }, t('form.modelWorkflow')),
+        h('div', { className: MC.field },
+          h(HintTitle, { hint: t('media.workflowHint', { prompt: '{{prompt}}' }) }, h('span', { className: MC.fieldLabel }, t('form.modelWorkflow'))),
           workflowEditorInput(t, { value: editedText ?? workflow, placeholder: inherited, disabled: boxes.disabled('common') || boxes.hasBodyLock,
             onChange: (event) => onChange(event.target.value, null) })),
         analyzeAction,
         h(ModelConfigurationNotice, { notice }),
-        parameterTable(t, { rows: visible.map(renderRow) }),
-        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t('media.workflowHint', { prompt: '{{prompt}}' }))),
+        parameterTable(t, { rows: visible.map(renderRow) })),
         mediaInputBindingsBox(t, model, modelBindings, modelType, boxes),
         ...mediaInputGroupBoxes(t, entries, renderRow, boxes), reference);
 
@@ -6432,10 +6483,10 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         }))),
         h('textarea', { className: MC.input, rows: 5, spellCheck: false, disabled,
           'aria-label': t(label), value: template, onChange: (event) => onChange(event.target.value) }),
-        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE }, t(label + 'Hint', {
+        h(HintTitle, { hint: t(label + 'Hint', {
           single: image ? '{{image_url}} / {{image_base64}} / {{image_data_url}}' : '{{video_url}}',
           multiple: image ? '{{images_url}} / {{images_base64}} / {{images_data_url}}' : '{{videos_url}}'
-        }))
+        }) }, t(label))
       ];
     }
 
@@ -6770,11 +6821,10 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const patchModel = (model, next) => setDraft((current) => ({
         ...current, modelOptions: { ...current.modelOptions, [model]: { ...current.modelOptions[model], ...next } }
       }));
-      const workflowField = (value, onChange, placeholder) => field('form.modelWorkflow', h(React.Fragment, null,
+      const workflowField = (value, onChange, placeholder) => providerField(
+        h(HintTitle, { hint: t('media.workflowHint', { prompt: '{{prompt}}' }) }, t('form.modelWorkflow')),
         h('textarea', { className: MC.input, rows: 6, spellCheck: false, disabled: busy, value, placeholder,
-          onChange: (event) => onChange(event.target.value) }),
-        h('p', { className: MC.advancedHint, style: FLUSH_TEXT_STYLE },
-          t('media.workflowHint', { prompt: '{{prompt}}' }))));
+          'aria-label': t('form.modelWorkflow'), onChange: (event) => onChange(event.target.value) }));
       const requestField = (request, update, key, { label, choices, placeholder, style, disabled = busy }) => {
         const props = { className: MC.input, 'aria-label': t(label), disabled, style, value: request[key] || '',
           onChange: (event) => update({ ...request, [key]: event.target.value }) };
@@ -6816,7 +6866,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const copyRequest = () => ({
         path: draft.request.path, body: draft.request.body, bodyRows: draft.request.bodyRows
       });
-      const optionsOf = (id, type) => Object.entries(mediaOptionSpecFor(adapter, id, type));
+      const optionsOf = (id, type) => Object.entries({ ...mediaOptionSpecFor(adapter, id, type), ...mediaModelEntryOf(draft, id).optionSpec });
       const providerOptionsOf = (type) => !adapter?.defaultAudioType || type === adapter.defaultAudioType ? draft.options : {};
       const lockDefault = (section) => section === 'input' ? presetSourced && !modelWorkflow
         : section === 'output' ? presetSourced
@@ -7075,7 +7125,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
             else if (mode === 'json') {
               const lines = mediaReferenceJsonLines(t, { kind: key, template: entry[jsonKey] ?? defaultJson,
                 disabled, onChange: (value) => setReference({ [jsonKey]: value }) });
-              details = [...lines.slice(0, -2), encoding, ...lines.slice(-2)];
+              details = [...lines.slice(0, -2), encoding, lines.at(-1), lines.at(-2)];
             } else details = bindings.length && !field ? [...bindings, encoding] : [nameLine, encoding, cardinality];
           }
           return parameterBoxLayout({ name: audio ? 'audio-reference' : key, title, actions: boxes.action(key, title) },
@@ -7231,6 +7281,22 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       });
     }
 
+    export async function discoverDshModels(kind, provider, signal) {
+      const url = '/api/mo-image/dsh-models?kind=' + kind + '&provider=' + encodeURIComponent(provider);
+      const { response, data } = await fetchTimedJson(url, { cache: 'no-store', signal }, 15000);
+      if (!response.ok || data?.ok !== true || !Array.isArray(data.models)) {
+        throw Object.assign(new Error('media.configHttp'), { status: response.status });
+      }
+      return data.models;
+    }
+
+    export function dshMediaBinding(kind, id, source, model) {
+      return { id, dshProvider: source.id, name: source.name || source.id,
+        models: [model.id], names: { [model.id]: model.name || model.id }, protocol: model.protocol,
+        ...(kind === 'video' && model.optionSpec ? { modelOptions: { [model.id]: { optionSpec: model.optionSpec } } } : {}),
+        ...(kind === 'image' ? { adapter: model.protocol } : { baseUrl: 'https://dsh.invalid/v1' }) };
+    }
+
     function DshProviderForm({ t, kind, catalog, provider, busy, onSave, onClose, onReload }) {
       const [sourceId, setSource] = React.useState(provider?.dshProvider || '');
       const [modelId, setModel] = React.useState(provider?.models?.[0] || '');
@@ -7247,20 +7313,16 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         const current = ++request.current;
         setStatus('loading');
         try {
-          const url = '/api/mo-image/dsh-models?kind=' + kind + '&provider=' + encodeURIComponent(source.id);
-          const { response, data } = await fetchTimedJson(url, { cache: 'no-store' }, 15000);
+          const models = await discoverDshModels(kind, source.id);
           if (request.current !== current) return;
-          if (!response.ok || !data?.ok || !Array.isArray(data.models)) {
-            setStatus('error');
-            return;
-          }
-          setDiscovered(data.models);
-          setStatus(data.models.length ? '' : 'empty');
+          setDiscovered(models);
+          setStatus(models.length ? '' : 'empty');
         } catch {
           if (request.current === current) setStatus('error');
         }
       };
-      const select = (key, label, value, items, change) => providerField(label,
+      const select = (key, label, value, items, change) => providerField(
+        key === 'provider' && catalog.length ? h(HintTitle, { hint: t('dsh.binding') }, label) : label,
         h('select', { 'data-mo-dsh-select': key, className: MC.input + ' ' + MC.selectInput,
           'aria-label': label, value, disabled: busy || !items.length, onChange: event => change(event.target.value) },
           h('option', { value: '' }, label),
@@ -7268,7 +7330,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       return h('div', { className: MC.editor, onKeyDown: event => {
         if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); }
       } },
-        h('p', { className: MC.intro }, t(catalog.length ? 'dsh.binding' : 'dsh.empty')),
+        !catalog.length && h('p', { className: MC.intro }, t('dsh.empty')),
         select('provider', t('form.provider'), source?.id || '', catalog, id => {
           ++request.current;
           setSource(id); setModel(''); setStatus(''); setDiscovered([]);
@@ -7282,9 +7344,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         h('button', { type: 'button', className: MC.secondaryButton, disabled: busy || loading, onClick: onReload }, t('dsh.refresh')),
         providerFormActions(t, { busy, disabled: !model || loading, onClose, onSave: () => {
           if (!model) return;
-          onSave({ id: provider.id, dshProvider: source.id, name: source.name || source.id,
-            models: [model.id], names: { [model.id]: model.name || model.id }, protocol: model.protocol,
-            ...(kind === 'image' ? { adapter: model.protocol } : { baseUrl: 'https://dsh.invalid/v1' }) });
+          onSave(dshMediaBinding(kind, provider.id, source, model));
         } }));
     }
 
@@ -7351,7 +7411,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
     }
 
     function ModelSettingsPage({ kind, t, store, edit, busy, error, loaded = true,
-      onReload, onEdit, newProvider, renderForm, statusOf, remove, catalog, save, dialogAdd }) {
+      onReload, onEdit, newProvider, renderForm, statusOf, remove, catalog, save, dialogAdd, openPicker }) {
       const [deleteTarget, setDeleteTarget] = React.useState(null);
       const [saving, setSaving] = React.useState(false);
       const editor = edit?.dsh ? provider => h(DshProviderForm, {
@@ -7365,8 +7425,13 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       }) : renderForm;
       const section = MODEL_SETTINGS[kind];
       return h('div', { className: MC.section, 'data-mo-image-settings': '', 'data-mo-media-settings': kind },
-        h('h2', { className: MC.title }, t(section.title)),
-        h('p', { className: MC.intro }, t(section.intro)),
+        h('div', { className: MC.rowHead },
+          h('h2', { className: MC.title, style: { flex: 1 } }, h(HintTitle, { hint: t(section.intro) }, t(section.title))),
+          openPicker && loaded && store.providers.some(provider => provider.models.length) && h('button', {
+            type: 'button', className: MC.secondaryButton, 'aria-haspopup': 'dialog',
+            'data-mo-media-options': kind, disabled: busy || saving || !!edit,
+            onClick: openPicker
+          }, t('seat.chooseModel'))),
         error ? h('p', { className: MC.error, role: 'alert' }, error) : null,
         !loaded && error ? h('button', { type: 'button', className: MC.secondaryButton, onClick: onReload }, t('media.retry'))
           : (!loaded ? h('p', { className: MC.intro, role: 'status' }, t('media.loading')) : null),
@@ -7378,7 +7443,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         }) : null);
     }
 
-    function MediaModelSettings({ kind, t = fallbackTranslate, getLanguage, dshEnabled }) {
+    function MediaModelSettings({ kind, t = fallbackTranslate, getLanguage, dshEnabled, openPicker }) {
       useThemeClassRevision();
       const media = useMediaConfig(t);
       const store = media.config[kind] || EMPTY_MEDIA_MODELS;
@@ -7418,7 +7483,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         onSave: save, onClose: () => openEditor(null)
       });
       return h(ModelSettingsPage, {
-        kind, t, store, edit, busy, loaded: media.loaded, error: media.error || ((!edit || edit.dsh) && error),
+        kind, t, store, edit, busy, openPicker, loaded: media.loaded, error: media.error || ((!edit || edit.dsh) && error),
         save, catalog: dshEnabled ? media.dshProviders?.[kind] || [] : null,
         onReload: () => loadMediaConfig(t), onEdit: openEditor, newProvider: () => ({ id: makeId() }), renderForm: form,
         remove: (provider) => {
@@ -7465,7 +7530,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       };
       return h(ModelSettingsPage, {
         kind: 'image', t, store, edit, loaded: imageStore.loaded, error: saveError, onEdit: setEdit, remove,
-        dialogAdd: props.dialogAdd,
+        dialogAdd: props.dialogAdd, openPicker: props.openPicker,
         save, catalog: props.dshEnabled ? imageCatalog.dshProviders || [] : null,
         onReload: () => { setSaveError(''); loadImageStore(t); },
         newProvider: () => ({ id: makeId(), name: '', baseUrl: '', key: '', apiKeyEnv: '', adapter: '',
@@ -7853,7 +7918,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         // 读屏器同样能拿到完整说明，不必靠悬停。
         'aria-description': text,
         onClick: (event) => { if (event && typeof event.preventDefault === 'function') event.preventDefault(); }
-      }, props && props.attributes, tip.handlers), '?', tip.node);
+      }, props && props.attributes, tip.handlers), '!', tip.node);
     }
 
     /**
@@ -7869,23 +7934,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       });
     }
 
-    function MoHelp({ text }) {
-      if (!text) return null;
-      const glyph = IconInfo ? h(IconInfo, { size: 14, 'aria-hidden': true })
-        : h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-          h('circle', { cx: 8, cy: 8, r: 6.4, stroke: 'currentColor', strokeWidth: 1.2 }),
-          h('circle', { cx: 8, cy: 5, r: 0.85, fill: 'currentColor' }),
-          h('path', { d: 'M8 7.4v3.5', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }));
-      const style = { width: 20, height: 20, minWidth: 0, padding: 0, flex: 'none',
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-label-secondary, GrayText)' };
-      if (DshTooltip) {
-        return h(DshTooltip, { label: text, side: 'top', gap: 4, maxWidth: 300, portal: true, openOnClick: true },
-          h(DshButton || 'button', { type: 'button', ...(DshButton && { variant: 'ghost', size: 'sm' }),
-            style, 'aria-label': text }, glyph));
-      }
-      return h(TipSpan, { tip: text, style, attributes: { role: 'img', tabIndex: 0, 'aria-label': text }, children: glyph });
-    }
-
     function AutoOptionRow({ label, ariaLabel, description, help, checked, mixed = false, disabled, onChange, codex }) {
       const checkbox = h('input', {
         type: 'checkbox', checked, disabled, 'aria-label': ariaLabel, 'aria-description': description || help,
@@ -7896,11 +7944,11 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       });
       const labelStyle = { display: 'inline-flex', alignItems: 'center', gap: 4 };
       if (codex) return h('div', { className: 'cmes-row', style: STATIC_ROW_STYLE },
-        h('span', { className: 'cmes-rowName', style: labelStyle }, label, h(MoHelp, { text: help })), checkbox);
+        h('span', { className: 'cmes-rowName', style: labelStyle }, label, h(SettingHint, { text: help })), checkbox);
       return h('div', { className: MS.option + ' ' + MS.modelOption },
         h('span', { style: { ...labelStyle, flex: '0 0 auto' } },
           h('span', { className: MS.optionCopy }, h('span', { className: MS.modelName }, label)),
-          h(MoHelp, { text: help })),
+          h(SettingHint, { text: help })),
         h('label', { className: MS.cellValue }, checkbox));
     }
 
@@ -8237,10 +8285,10 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           h('path', { d: 'M3.5 8.5L6.5 11.5L12.5 4.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))) : null);
     }
 
-    function PickerModelRow({ codex, selected, highlighted, index, label, badge, busy, highlight, onChoose }) {
+    function PickerModelRow({ id, codex, selected, highlighted, index, label, badge, busy, highlight, onChoose }) {
       const focus = () => highlight(index);
       return h('button', {
-        type: 'button', role: 'menuitemradio', 'aria-checked': selected, disabled: busy,
+        id, type: 'button', role: 'menuitemradio', 'aria-checked': selected, disabled: busy,
         className: codex ? 'cmes-model' + (selected ? ' sel' : '')
           : MS.option + ' ' + MS.modelOption + (selected ? ' ' + MS.selected : '') + (highlighted ? ' ' + MS.optionActive : ''),
         'data-highlighted': highlighted ? '' : undefined, 'data-option-index': index,
@@ -8252,8 +8300,13 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
     }
 
     // All three model lists use the same search, keyboard highlight and option markup.
-    function PickerModelList({ codex, t, query, setQuery, searchRef, groupsRef, searchLabel, title, busy,
-      autoRow, visible, active, activeIndex, modelName, badgeOf, highlight, choose, emptyHint }) {
+    export function PickerModelList({ codex, t, query, setQuery, searchRef, groupsRef, searchLabel, title, busy,
+      autoRow, visible, active, activeIndex, modelName, badgeOf, highlight, choose, emptyHint, refresh }) {
+      const id = React.useId();
+      React.useEffect(() => {
+        if (codex || !groupsRef.current || !observeStickyMenuGroups) return undefined;
+        return observeStickyMenuGroups(groupsRef.current);
+      }, [codex, groupsRef, visible]);
       const Group = codex ? 'div' : DshMenuGroup || 'div';
       const Search = DshInput || 'input';
       let optionIndex = autoRow ? 0 : -1;
@@ -8263,32 +8316,39 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         DshMenuGroup || codex ? null : h('div', { className: MS.empty }, provider.name || t('section.unnamedProvider')),
         provider.models.map((model) => {
           const index = ++optionIndex;
-          const selected = active.providerId === provider.id && active.model === model;
+          const modelId = model.id ?? model;
+          const selected = active.providerId === provider.id && active.model === modelId;
           return h(PickerModelRow, {
-            key: model, codex, t, index, selected, highlighted: index === activeIndex, busy,
+            key: modelId, id: id + '-' + index, codex, t, index, selected, highlighted: index === activeIndex, busy,
             label: modelName(provider, model), badge: badgeOf?.(provider, model),
             highlight, onChoose: () => choose(provider.id, model)
           });
         })
-      )) : (autoRow ? null : h('div', { className: MS.empty }, emptyHint));
+      )) : (autoRow || !emptyHint ? null : h('div', { className: MS.empty, role: 'status' }, emptyHint));
       return [
         h(codex ? 'label' : 'div', { key: 'search', className: codex ? 'cmes-search' : MS.searchRow },
           codex ? codexIcon('search', 'cmes-iconSmall') : null,
           h(codex ? 'input' : Search, {
             ref: searchRef,
-            className: MS.search + (query ? ' ' + MS.searchWithQuery : ''),
-            type: 'text', role: 'searchbox', 'aria-label': searchLabel,
+            className: MS.search + (query || refresh ? ' ' + MS.searchWithQuery : ''),
+            type: 'text', role: 'searchbox', 'aria-label': searchLabel, readOnly: busy, 'aria-controls': id,
+            'aria-activedescendant': activeIndex >= (autoRow ? 1 : 0) ? id + '-' + activeIndex : undefined,
             placeholder: t('seat.searchPlaceholder'), value: query,
             onChange: (event) => setQuery(event.target.value)
           }),
           query ? h('button', {
-            type: 'button', className: MS.searchClear, 'aria-label': t('seat.clearSearch'),
+            type: 'button', className: MS.searchClear, 'aria-label': t('seat.clearSearch'), disabled: busy,
             onClick: () => { setQuery(''); try { searchRef.current?.focus({ preventScroll: true }); } catch { /* ignore */ } }
           }, IconCloseFill ? h(IconCloseFill, {}) : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': 'true' },
-            h('path', { d: 'M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))) : null
+            h('path', { d: 'M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })))
+            : refresh && h('button', {
+              ref: refresh.ref, type: 'button', className: MS.searchClear, 'data-ct-icon': refresh.loading ? 'busy' : 'refresh',
+              'aria-label': t('dsh.refresh'), title: t('dsh.refresh'), 'aria-busy': refresh.loading,
+              disabled: busy || refresh.loading, onClick: refresh.onClick
+            })
         ),
         h('div', {
-          key: 'groups', ref: groupsRef, className: codex ? 'cmes-list' : MS.groups + ' scrollable', role: 'menu',
+          key: 'groups', id, ref: groupsRef, className: codex ? 'cmes-list' : MS.groups + ' scrollable', role: 'menu',
           style: codex ? CODEX_LIST_STYLE : undefined,
           'aria-label': title, 'aria-busy': busy
         },
@@ -8454,10 +8514,10 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
           h('label', { style: { display: 'grid', gap: 4 } }, t('seat.presetName'),
             h('input', { className: MC.input, autoFocus: true, value: draft.name,
               onChange: (e) => setDraft({ ...draft, name: Array.from(e.target.value).slice(0, 20).join('') }) })),
-          h('label', { style: { display: 'grid', gap: 4, marginTop: 12 } }, t('seat.presetContent'),
-            h('textarea', { className: MC.input, rows: 6, style: { height: 'auto', resize: 'vertical' }, value: draft.content,
+          h('div', { style: { display: 'grid', gap: 4, marginTop: 12 } },
+            h(HintTitle, { hint: t('seat.presetPlaceholderHelp', { slot: '{prompt}' }) }, t('seat.presetContent')),
+            h('textarea', { 'aria-label': t('seat.presetContent'), className: MC.input, rows: 6, style: { height: 'auto', resize: 'vertical' }, value: draft.content,
               onChange: (e) => setDraft({ ...draft, content: e.target.value }) })),
-          h('small', { className: MC.advancedHint }, t('seat.presetPlaceholderHelp', { slot: '{prompt}' })),
           failure, h('div', { style: footer }, action('form.cancel', dismiss),
             action('form.save', save, !draft.name.trim() || !draft.content.trim()))),
         removing && h(PresetDialog, { title: t('form.paramConfirmRemove'), onClose: dismiss },
@@ -8994,10 +9054,6 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         if (embedded) props.onClose?.();
       }, [codex, embedded, props.onClose]);
       React.useEffect(() => {
-        if (!open || !onModelPanel || !groupsRef.current || !observeStickyMenuGroups) return undefined;
-        return observeStickyMenuGroups(groupsRef.current);
-      }, [open, panel, query]);
-      React.useEffect(() => {
         if (!open || !onModelPanel) { setActiveIndex(-1); return; }
         const flat = visible.flatMap((provider) => provider.models.map((model) => ({ providerId: provider.id, model })));
         if (autoVisible) flat.unshift({ providerId: picker.active.providerId, model: 'auto' });
@@ -9096,7 +9152,7 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
       const mediaPreset = media.presets[mediaProtocolOf(mediaProvider)];
       const audioType = mediaKind === 'audio' && mediaProvider ? typeOfAudioModel(mediaProvider, mediaModel) : undefined;
       const mediaEntry = mediaModelEntryOf(mediaProvider, mediaModel);
-      const fields = Object.entries(mediaOptionSpecFor(mediaPreset, mediaModel, audioType))
+      const fields = Object.entries({ ...mediaOptionSpecFor(mediaPreset, mediaModel, audioType), ...mediaEntry.optionSpec })
         .filter(([key, spec]) => spec.picker !== false && !mediaEntry.hiddenParams?.includes(key))
         .map(([key, spec]) => [key, mediaMappedSpec(spec, mediaEntry.optionMappings?.[key])]);
       const providerOptions = !mediaPreset?.defaultAudioType || audioType === mediaPreset.defaultAudioType ? mediaProvider?.options : undefined;
@@ -13813,7 +13869,10 @@ body[data-ds-dark-theme] [data-mo-media-codex-popover] {
         scopes.set(id, sections.includes(section) && (dshEnabled ? 'dsh' : 'manual'), ctx => {
           ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
             name: 'settings.models.footer', id, order: 20 + index,
-            inject: () => ({ kind, dshEnabled, t: ctx.locale.bind(NS), getLanguage: () => ctx.locale.getSnapshot().active })
+            inject: () => ({
+              kind, dshEnabled, t: ctx.locale.bind(NS), getLanguage: () => ctx.locale.getSnapshot().active,
+              openPicker: () => window.dispatchEvent(new CustomEvent(OPEN_MEDIA_MODEL_EVENT, { detail: { kind }, cancelable: true }))
+            })
           }, settings));
         });
       });

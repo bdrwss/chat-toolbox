@@ -35,8 +35,17 @@ export const openaiVideosProvider = {
     fields.prompt = String(request.prompt ?? '')
     const size = normalizeSize(request.size)
     if (size) fields.size = size
-    const seconds = Number(request.seconds ?? request.duration)
-    if (Number.isFinite(seconds) && seconds > 0) fields.seconds = String(Math.trunc(seconds))
+    const resolution = normalizeSize(request.resolution)
+    if (resolution) fields.resolution = resolution
+    const ratio = normalizeSize(request.ratio)
+    if (ratio) fields.ratio = ratio
+    const seconds = request.seconds ?? request.duration
+    if (seconds != null && seconds !== '') {
+      if (!Number.isSafeInteger(Number(seconds)) || Number(seconds) <= 0) {
+        throw boundedError('OpenAI Videos requires positive whole seconds', 'OPENAI_VIDEO_DURATION')
+      }
+      fields.seconds = String(Number(seconds))
+    }
 
     let body
     if (references.length) {

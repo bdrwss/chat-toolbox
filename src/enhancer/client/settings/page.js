@@ -1,5 +1,5 @@
 import React from 'react'
-import { iconButton } from '../../../shared/settings-ui.js'
+import { HintTitle, iconButton } from '../../../shared/settings-ui.js'
 import { ChevronDownIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, PromptLogoIcon, TrashIcon, UploadIcon } from '../icons.js'
 import {
   ContextToggle, CustomEditor, DefaultEditor, DocumentLimitSelect, Notice,
@@ -107,13 +107,11 @@ export function ProfileSettingsPage(section) {
       h('div', { className: 'dsh-pe-header' },
         h('div', { className: 'dsh-pe-header-icon' }, h(PromptLogoIcon, { size: 26 })),
         h('div', { className: 'dsh-pe-head' },
-          h('h2', null, t('settingsNav')),
-          h('p', null, t('settingsDescription')))),
+          h(HintTitle, { hint: t('settingsDescription') }, h('h2', null, t('settingsNav'))))),
       h('div', { className: 'dsh-pe-panel' },
         h('div', { className: 'dsh-pe-panel-head' },
           h('div', { className: 'dsh-pe-head' },
-            h('strong', null, t('profileList')),
-            h('p', null, t('profileSummary'))),
+            h(HintTitle, { hint: t('profileSummary') }, h('strong', null, t('profileList')))),
           h('div', { className: 'dsh-pe-panel-controls' },
             h('div', { className: 'dsh-pe-select-wrap' },
               h('select', {

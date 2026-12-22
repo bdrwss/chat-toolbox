@@ -1,5 +1,5 @@
 import React from 'react'
-import { iconButton, Switch } from '../../../shared/settings-ui.js'
+import { HintTitle, iconButton, Switch } from '../../../shared/settings-ui.js'
 import { TooltipButton } from '../composer/tooltip.js'
 import { DEFAULT_PROFILE_ID, findBuiltinRule } from '../../profiles.js'
 import { modelRouteValue, parseModelRouteValue, routeLabel, sameRoute } from './helpers.js'
@@ -90,8 +90,7 @@ function BuiltinEditor({ t, rule, promptOpen, setPromptOpen, onDuplicate, duplic
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('model')), h('span', null, t('defaultModel'))),
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('temperature')), h('span', null, t('defaultTemperature'))),
       h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('reasoning')), h('span', null, t('defaultReasoning'))),
-      h('div', { className: 'dsh-pe-readonly-item' }, h('span', null, t('prompt')), h('span', null, t(rule.summaryPromptKey)))),
-    h('p', { className: 'dsh-pe-hint' }, t(rule.noteKey)),
+      h('div', { className: 'dsh-pe-readonly-item' }, h(HintTitle, { hint: t(rule.noteKey) }, t('prompt')), h('span', null, t(rule.summaryPromptKey)))),
     h('div', { className: 'dsh-pe-actions' },
       iconButton('copy', t('duplicateBuiltin'), {
         id: 'dsh-pe-duplicate-builtin',
@@ -102,7 +101,7 @@ function BuiltinEditor({ t, rule, promptOpen, setPromptOpen, onDuplicate, duplic
       })),
     h('div', { className: promptOpen ? 'dsh-pe-prompt-box' : undefined },
       h('div', { className: 'dsh-pe-prompt-head' },
-        h('strong', null, t('promptConfiguration')),
+        h(HintTitle, { hint: t('customPromptNote') }, h('strong', null, t('promptConfiguration'))),
         promptDisclosure(t, promptOpen, 'dsh-pe-default-prompt', () => { setPromptOpen(value => !value) })),
       promptOpen ? h('div', { className: 'dsh-pe-field dsh-pe-field-wide' },
         h('textarea', {
@@ -215,8 +214,7 @@ function CustomEditor({
             spellCheck: false,
             onChange: event => { onUpdate({ prompt: event.target.value }) },
           }),
-          h('p', { className: 'dsh-pe-char-count' }, `${draft.prompt.length} / 65536`)) : null,
-        h('p', { className: 'dsh-pe-hint' }, t('customPromptNote')))),
+          h('p', { className: 'dsh-pe-char-count' }, `${draft.prompt.length} / 65536`)) : null)),
     validationFailed
       ? h('p', { id: validationErrorId, className: 'dsh-pe-hint dsh-pe-hint-warn', role: 'alert' }, validation.message)
       : null,
@@ -261,8 +259,8 @@ function CustomEditor({
 export function ContextToggle({ inputId, titleId, hintId, title, hint, checked, disabled, onChange }) {
   return h('div', { className: 'dsh-pe-context-toggle' },
     h('div', { className: 'dsh-pe-context-toggle-text' },
-      h('label', { id: titleId, htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, title),
-      h('p', { id: hintId, className: 'dsh-pe-hint' }, hint)),
+      h(HintTitle, { hint }, h('label', { id: titleId, htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, title)),
+      h('p', { id: hintId, className: 'dsh-pe-sr-only' }, hint)),
     h(Switch, { inputId, checked, disabled, onChange, labelledBy: titleId,
       describedById: hint === undefined ? undefined : hintId }))
 }
@@ -272,8 +270,8 @@ export function DocumentLimitSelect({ inputId, label, hint, value, choices, disa
   const hintId = `${inputId}-hint`
   return h('div', { className: 'dsh-pe-document-limit' },
     h('div', { className: 'dsh-pe-context-toggle-text' },
-      h('label', { htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, label),
-      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-pe-hint' }, hint)),
+      h(HintTitle, { hint }, h('label', { htmlFor: inputId, className: 'dsh-pe-context-toggle-title' }, label)),
+      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-pe-sr-only' }, hint)),
     h('select', {
       id: inputId,
       className: 'dsh-pe-document-limit-select',
@@ -292,8 +290,7 @@ function ProfilePreviewPanel({ t, sample, state, onChange, onRun, onCancel }) {
   const running = state.status === 'running'
   return h('div', { id: 'dsh-pe-preview', className: 'dsh-pe-preview' },
     h('div', { className: 'dsh-pe-preview-head' },
-      h('strong', null, t('previewTitle')),
-      h('p', { className: 'dsh-pe-hint' }, t('previewHint'))),
+      h(HintTitle, { hint: t('previewHint') }, h('strong', null, t('previewTitle')))),
     h('label', { className: 'dsh-pe-preview-label', htmlFor: 'dsh-pe-preview-input' }, t('previewPlaceholder')),
     h('textarea', {
       id: 'dsh-pe-preview-input',

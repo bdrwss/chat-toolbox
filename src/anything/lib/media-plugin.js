@@ -13,6 +13,8 @@ import { createImageQueue } from './image-queue.js';
 import { checkImageOutput } from './image-service.js';
 import { stableStringify } from './image-execution.js';
 import { createMediaConfigStore, MEDIA_KINDS, mediaOptions, mediaModelOptions } from './media-config.js';
+import { validMediaOption, videoResolutionField } from './media-model-contract.js';
+import { resolutionHeight, videoRequest } from '../../shared/video-request.js';
 import { generateMedia, listMediaModels, mediaGeneratorId, mediaModelIdOf, MEDIA_PRESETS, parseMediaWorkflow, resolveVideoImageMode, validateMediaPrompt,
   MEDIA_OUTPUT_LIMITS, VIDEO_IMAGE_MODES, VIDEO_IMAGE_MAX_COUNT, VIDEO_IMAGE_TOTAL_BYTES } from './media-providers.js';
 import { mediaPromptProfile } from './media-prompt-profiles.js';
@@ -26,7 +28,7 @@ import { checkVideoReferenceCount, MAX_VIDEO_REFERENCES, readVideoReferences, vi
 import { MAX_AUDIO_REFERENCES } from './media-reference-fields.js';
 import { videoReadTool } from './video-read-tool.js';
 import { audioReadTool } from './audio-read-tool.js';
-import { mediaProcessRunner, probeMediaDuration } from './local-media.js';
+import { mediaProcessRunner, probeMediaMetadata } from './local-media.js';
 
 const API = '/api/mo-anything';
 const AUTO_MODEL = 'auto';
@@ -126,6 +128,65 @@ function requestedMediaModel(args) {
   return args.model.trim();
 }
 
+export function inferVideoOptions(prompt, spec, existing = {}, requested = {}, saved = {}) {
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('Options must be an object.');
+  const inferred = {};
+  const parsed = videoRequest(String(prompt || ''));
+  for (const key of ['duration', 'resolution']) {
+    const fieldKey = key === 'resolution' ? videoResolutionField(spec) : key;
+    const field = spec?.[fieldKey];
+    const supplied = existing[fieldKey];
+    let value = requested[key] ?? supplied ?? parsed[key];
+    if (value === undefined) continue;
+    const unsupported = message => Object.assign(new Error(message), requested[key] !== undefined && { code: 'unsupported_video_spec' });
+    if (!field) {
+      if (requested[key] !== undefined || supplied !== undefined || parsed[key] !== undefined
+        || spec?.duration || spec?.resolution || spec?.size?.choices) {
+        throw unsupported('当前模型没有提供可设置的' + (key === 'duration' ? '时长' : '分辨率') + '，未提交视频。');
+      }
+      continue;
+    }
+    const { choices, min, max } = field;
+    if (key === 'duration' && typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) value = Number(value);
+    if (value === 'max' && !field.upstreamMaximum) {
+      value = key === 'duration' ? (choices?.length ? Math.max(...choices) : max)
+        : choices?.reduce((a, b) => resolutionHeight(a) > resolutionHeight(b) ? a : b);
+      if (value === undefined) throw unsupported('当前供应商没有公布' + (key === 'duration' ? '最长时长' : '最高分辨率') + '，请指定具体值。');
+    }
+    if (key === 'resolution' && typeof value === 'string') {
+      const exact = choices?.find(choice => choice.toUpperCase() === value.toUpperCase());
+      if (exact) value = exact;
+      else if (fieldKey !== key || /^(?:2160p|4k)$/i.test(value)) {
+        const matches = choices?.filter(choice => resolutionHeight(choice) === resolutionHeight(value));
+        value = matches?.find(choice => choice === saved[fieldKey]) ?? matches?.[0] ?? value;
+      }
+    }
+    if (!validMediaOption(value, field)) {
+      const range = choices?.join('、') || [min, max].filter(n => n !== undefined).join('–');
+      const label = ['number', 'string'].includes(typeof value) ? String(value).slice(0, 32) : key;
+      throw unsupported('当前模型不支持 ' + label + (key === 'duration' ? ' 秒' : '') + (range ? '，支持 ' + range : '') + '。请先确认可用规格。');
+    }
+    if (value !== supplied) inferred[fieldKey] = value;
+  }
+  return inferred;
+}
+
+function videoMismatch(options, { durationSeconds, width, height } = {}) {
+  const differences = [];
+  // Allow a few frames of container/encoder rounding.
+  if (durationSeconds && Math.abs(options.duration - durationSeconds) > 0.25) {
+    differences.push(`要求 ${options.duration} 秒，实际 ${durationSeconds.toFixed(2)} 秒`);
+  }
+  const resolution = options.resolution || options.size;
+  if (width && height && resolution) {
+    const mismatch = /^\d+p$/i.test(resolution) ? Math.abs(Math.min(width, height) - parseInt(resolution, 10)) > 16
+      : /^4k$/i.test(resolution) ? Math.max(width, height) < 3800
+        : /^\d+x\d+$/i.test(resolution) && resolution.toLowerCase() !== `${width}x${height}`;
+    if (mismatch) differences.push(`要求 ${resolution}，实际 ${width}×${height}`);
+  }
+  if (differences.length) return '供应商返回的视频与要求不符。' + differences.join('。') + '。已保留文件，请告知用户，不要自动重新生成。';
+}
+
 function chosenMediaModel(selection, requested) {
   if (!selection.provider) return '';
   if (selection.model === AUTO_MODEL) {
@@ -207,28 +268,37 @@ export function installMediaPlugin(ctx, host) {
   const queue = createImageQueue({ concurrency: 2, maxWaiting: 8, taskLabel: '媒体生成' });
   const calls = createCallRegistry();
   const probeQueue = createImageQueue({ concurrency: 2, maxWaiting: 8, taskLabel: '媒体时长读取' });
-  const durations = new Map();
+  const metadata = new Map();
+  // Keep only this turn's numeric constraints when the chat model rewrites the scene description.
+  const requestedVideo = new WeakMap();
+  ctx.on?.('session/event', (session, event) => {
+    if (event.type === 'turn/start' || event.type === 'turn/end') requestedVideo.delete(session);
+    if (event.type !== 'user/message' || event.data?.source?.kind !== 'user' || event.surfaceOp === 'replace') return;
+    const blocks = event.data.content;
+    const text = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text').map(block => block.text).join('\n') : '';
+    requestedVideo.set(session, videoRequest(text));
+  });
 
-  async function playbackDuration(file, kind, info) {
+  async function playbackMetadata(file, kind, info) {
     if (path.extname(file) === '.pcm') return undefined;
     info ??= await stat(file);
     if (!info.isFile() || !info.size || info.size > MEDIA_OUTPUT_LIMITS[kind]) return undefined;
     const key = JSON.stringify([file, info.size, info.mtimeMs, info.ctimeMs]);
-    if (durations.has(key)) return durations.get(key);
+    if (metadata.has(key)) return metadata.get(key);
     const signal = AbortSignal.timeout(PLAYBACK_PROBE_TIMEOUT_MS);
     const pending = probeQueue.acquire(signal).then(async (release) => {
       try {
         const run = mediaProcessRunner({ cwd: path.dirname(file), signal, subprocess: ctx.get?.('subprocess'), cacheDirectory: directory });
-        return await probeMediaDuration(file, kind, run);
+        return await probeMediaMetadata(file, kind, run);
       } finally {
         release();
       }
     }).catch(() => {
-      if (durations.get(key) === pending) durations.delete(key);
+      if (metadata.get(key) === pending) metadata.delete(key);
       return undefined;
     });
-    if (durations.size >= PLAYBACK_DURATION_CACHE_LIMIT) durations.delete(durations.keys().next().value);
-    durations.set(key, pending);
+    if (metadata.size >= PLAYBACK_DURATION_CACHE_LIMIT) metadata.delete(metadata.keys().next().value);
+    metadata.set(key, pending);
     return pending;
   }
 
@@ -313,7 +383,7 @@ export function installMediaPlugin(ctx, host) {
         const info = await handle.stat();
         if (!info.isFile()) return sendJson(res, 404, { ok: false, error: 'Media file not found.' });
         if (req.method === 'GET' && query === 'metadata=duration') {
-          const durationSeconds = await playbackDuration(file, match[1], info);
+          const { durationSeconds } = await playbackMetadata(file, match[1], info) ?? {};
           return sendJson(res, 200, { durationSeconds: durationSeconds ?? null });
         }
         const range = req.headers?.range;
@@ -397,6 +467,10 @@ export function installMediaPlugin(ctx, host) {
       const kinds = MEDIA_KINDS.filter(kind => host.active(kind) && (!args?.kind || kind === args.kind));
       if (!kinds.length) throw new Error('Media kind disabled or unknown.');
       const selections = await store.selections(kinds);
+      const [selected] = selections;
+      if (requested && selected.model === AUTO_MODEL && selected.provider?.dshProvider && chosenMediaModel(selected, requested)) {
+        selections[0] = await store.selectModel(kinds[0], selected.provider.id, requested);
+      }
       const proactiveRead = host.proactiveRead();
       return Object.fromEntries(kinds.map((kind, index) => {
         const selection = { ...selections[index], proactiveRead, promptDefaults: host.promptDefaults?.() };
@@ -437,6 +511,7 @@ export function installMediaPlugin(ctx, host) {
         'With settings.promptPreset, pass only the text for {prompt} if promptPreset.template is present, otherwise omit prompt. Otherwise preserve exact wording when requested and reuse a suitable existing prompt.',
         `Load mo-${kind}-${editing ? 'editing' : 'generation'} when needed guidance is missing from context.`,
         'Choose applicable values for the Auto parameters listed in settings.options. Leave fixed picker settings out of both options and the prompt.',
+        ...(isVideo ? ['Preserve user-specified seconds and resolution in options.duration (number) and options.resolution when listed. Do not invent a default or substitute a different value. If unsupported, report the supported choices and ask before changing them.'] : []),
         ...(!isVideo ? [
           'When audioType is speech, prompt is the transcript. Follow promptGuide for supported delivery cues.'
         ] : []),
@@ -492,7 +567,7 @@ export function installMediaPlugin(ctx, host) {
             : null;
         },
         render(args, result) {
-          if (result.needsSettings || result.batch_confirmation) return [{ type: 'text', text: JSON.stringify(result) }];
+          if (result.needsSettings || result.batch_confirmation || result.note) return [{ type: 'text', text: JSON.stringify(result) }];
           return args?.inspect_result === true ? [{ type: 'text', text: JSON.stringify({ path: result.path }) }] : [];
         }
       },
@@ -517,6 +592,7 @@ export function installMediaPlugin(ctx, host) {
         const detail = auto ? (model ? mediaSettingsView({ ...selection, model }) : null) : mediaSettingsView(selection);
         const current = auto ? mediaAutoSettings(selection) : detail.current;
         const { resolved, generatorId, canonicalModel } = detail || {};
+        const requested = isVideo && !scoped && !(args?.output_count > 1) ? requestedVideo.get(exec?.agent?.session) : undefined;
         const prompt = renderPresetPrompt(detail?.promptPreset, args?.prompt);
         const sources = isVideo ? args?.images : undefined;
         const videoSources = isVideo ? args?.videos : undefined;
@@ -533,6 +609,13 @@ export function installMediaPlugin(ctx, host) {
           const authorization = host.authorizeOutput(kind, args, exec, outputLimit);
           if (authorization.warning) return authorization.warning;
           return authorization.submit(() => submitMedia().catch((error) => {
+            if (error?.submissionState === 'rejected' && error.status === 400
+                && ((requested?.resolution && /不支持分辨率|未公布最高分辨率|unsupported resolution/i.test(error.message))
+                  || (requested?.duration && /不支持\s*[\d.]+\s*秒|未公布最长时长|unsupported duration/i.test(error.message)))) {
+              error.code = 'unsupported_video_spec';
+              error.message += '。请先向用户确认其他规格，不要自动重试。';
+              throw error;
+            }
             if (!auto || !model || exec?.signal?.aborted || error?.submissionState !== 'rejected') throw error;
             throw autoModelFailure(error, provider, model, (candidate) => supportsMediaRequest(provider, candidate, kind, resolved.audioType, args, imageMode, selection.promptDefaults));
           }), { provider, model });
@@ -550,6 +633,7 @@ export function installMediaPlugin(ctx, host) {
             throw new Error('DSH media binding unavailable. Check DSH model settings.');
           }
           const { apiKey, provider: { baseUrl } } = binding;
+          const resolved = binding === selection ? detail.resolved : mediaModelOptions(binding.provider, model);
           if (sources !== undefined && (!Array.isArray(sources) || !sources.length || sources.length > VIDEO_IMAGE_MAX_COUNT
             || sources.some((source) => typeof source !== 'string'
               || !(path.isAbsolute(source.trim()) || /^https?:\/\//i.test(source.trim()))))) {
@@ -576,10 +660,18 @@ export function installMediaPlugin(ctx, host) {
           let inputOverrides;
           try {
             const inputs = resolveMediaInputOverrides(args?.options, resolved.inputBindings);
-            options = { ...resolved.options, ...mediaOptions(inputs.options, scoped ? resolved.optionSpec : autoSpec) };
+            const optionSpec = scoped ? resolved.optionSpec : autoSpec;
+            // Custom templates and workflows bind their own input fields above.
+            const inferred = isVideo && !MEDIA_PRESETS[protocol].setup
+              ? inferVideoOptions(prompt, optionSpec, inputs.options, requested, resolved.options) : {};
+            const explicit = mediaOptions(isVideo ? { ...inputs.options, ...inferred } : inputs.options, optionSpec);
+            options = { ...resolved.options, ...explicit };
+            if (isVideo && explicit.duration !== undefined) delete options.frames;
+            if (isVideo && explicit.resolution !== undefined) delete options.size;
             inputOverrides = inputs.inputOverrides;
           }
           catch (error) {
+            if (error.code === 'unsupported_video_spec') throw error;
             throw new Error('Media settings mismatch (not submitted): ' + error.message, { cause: error });
           }
           const signal = host.makeSignal(exec, timeoutMs - 5_000);
@@ -591,7 +683,7 @@ export function installMediaPlugin(ctx, host) {
             const videos = videoSources ? await readVideoReferences(videoSources, videoReference, signal, host.directory) : undefined;
             const images = sources ? await readReferences(sources, signal, VIDEO_IMAGE_TOTAL_BYTES, undefined, imageSource === 'url') : undefined;
             if (imageSource === 'both') images?.forEach((image, index) => { image.url = new URL(sources[index].trim()).href; });
-            const result = await generateMedia({ providerId: protocol, model, audioType, prompt, baseUrl, apiKey, credentials, auth, options, optionMappings: provider.modelOptions?.[model]?.optionMappings,
+            const result = await generateMedia({ providerId: protocol, model, audioType, prompt, baseUrl, apiKey, credentials, auth, options, optionSpec: resolved.optionSpec, optionMappings: provider.modelOptions?.[model]?.optionMappings,
               schemaModel: detail.schemaModel, sceneLimit: detail.sceneLimit, canvasVideo, speechDelivery: provider.modelOptions?.[model]?.speechDelivery,
               workflow, workflowFormat, request, output: returnOutput, inputOverrides, signal, streamOutput: true,
               images, imageMode, imageInput, imageInputJson, videos, videoInput, videoInputJson, audios: audioSources, referenceFields,
@@ -606,12 +698,14 @@ export function installMediaPlugin(ctx, host) {
               } });
             submissionState = 'accepted';
             const saved = await saveMedia(output, result, kind, signal);
-            host.present(exec, saved.path, `AI ${label}`);
-            const durationSeconds = await Promise.race([
-              playbackDuration(saved.path, kind).catch(() => undefined),
-              delay(PLAYBACK_RESULT_WAIT_MS, undefined, { ref: false })
-            ]);
-            return { ...saved, model, ...(durationSeconds && { durationSeconds }) };
+            const probe = playbackMetadata(saved.path, kind).catch(() => undefined);
+            const info = isVideo && (options.duration || options.resolution || options.size)
+              ? await probe : await Promise.race([probe, delay(PLAYBACK_RESULT_WAIT_MS, undefined, { ref: false })]);
+            const durationSeconds = info?.durationSeconds;
+            const note = isVideo && videoMismatch({ ...options, duration: result.duration ?? options.duration,
+              resolution: result.resolution ?? options.resolution }, info);
+            host.present(exec, saved.path, `AI ${label}` + (note ? '（规格不符）' : ''));
+            return { ...saved, model, ...(durationSeconds && { durationSeconds }), ...(note && { note }) };
           } catch (error) {
             if (submissionState && !error?.submissionState) {
               const failure = error instanceof Error ? error : new Error(error?.message || 'Media generation failed.');
@@ -629,7 +723,7 @@ export function installMediaPlugin(ctx, host) {
           const fingerprint = createHash('sha256').update(stableStringify([
             current.signature, model || requestedModel, provider?.id, provider?.protocol, provider?.baseUrl, provider?.auth, provider?.keyRef,
             provider?.extraRef, resolved?.workflow, resolved?.request, resolved?.options, provider?.modelOptions?.[model]?.speechDelivery,
-            Object.values(resolved?.optionSpec || {}).map((field) => field.default), cwd, prompt, args?.options,
+            Object.values(resolved?.optionSpec || {}).map((field) => field.default), cwd, prompt, args?.options, requested,
             sources, requestedImageMode, resolved?.imageInputJson, videoSources, resolved?.videoInput, resolved?.videoInputJson,
             resolved?.imageInput, resolved?.referenceFields, resolved?.output, resolved?.workflowFormat,
             audioSources, args?.output_count, args?.output_index, args?.batch_confirmation
@@ -638,7 +732,7 @@ export function installMediaPlugin(ctx, host) {
         } else {
           result = await run();
         }
-        if (result.path && args?.inspect_result !== true && outputLimit && args.output_count === 1) exec?.concludeTurn?.();
+        if (result.path && !result.note && args?.inspect_result !== true && outputLimit && args.output_count === 1) exec?.concludeTurn?.();
         return result;
       }
     };

@@ -42,6 +42,62 @@ test('multimodal model menu mounts after agent team without a composer button', 
   assert.equal(row.order, 10)
   assert.deepEqual(row.inject().sections, ['image', 'audio', 'video'])
   assert.equal(slots.has('conversation.input.right/mo-anything-model-seat'), false)
+  assert.ok(slots.has('conversation.input.model.pane/chat-toolbox-multimodal'))
+  for (const kind of row.inject().sections) {
+    const pane = slots.get('conversation.input.model.pane/chat-toolbox-multimodal-' + kind).inject()
+    assert.equal(pane.initialKind, kind)
+    assert.equal(pane.catalogs, row.inject().catalogs)
+  }
+  assert.equal(slots.has('shell.overlay/chat-toolbox-dsh-media-picker'), false)
+})
+
+test('only the two enabled switches replace the summary with directly accessible media rows', async t => {
+  const original = globalThis.window
+  globalThis.window = new EventTarget()
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ config: {}, presets: {} }))
+  let state, tree, pane
+  const form = { getSnapshot: () => state, subscribe: () => () => {} }
+  const sections = ['image', 'audio', 'video']
+  const render = (value, { locked = false, writable = true, status = 'ready' } = {}) => {
+    state = { value, writable, status }
+    return React.createElement(MultimodalSummary, {
+      form, locked, t: key => key, tMedia: key => key, sections, openPane: next => { pane = next },
+    })
+  }
+  await act(async () => { tree = create(render({ multimodalMenuEnabled: true, anythingDshProviders: false })) })
+  t.after(() => {
+    act(() => tree.unmount())
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  })
+  assert.deepEqual(tree.root.findByProps({ role: 'status' }).children, ['menu.mediaDisabled'])
+  assert.equal(globalThis.fetch.mock.callCount(), 0)
+  const rows = () => tree.root.findAllByType('button')
+  for (const multimodalMenuEnabled of [false, true]) {
+    for (const multimodalMenuInlineEnabled of [false, true, undefined]) {
+      await act(async () => tree.update(render({ multimodalMenuEnabled, multimodalMenuInlineEnabled })))
+      if (!multimodalMenuEnabled || multimodalMenuInlineEnabled === false) {
+        assert.equal(rows().length, 1)
+        assert.equal(rows()[0].props['data-model-menu-pane'], 'chat-toolbox-multimodal')
+        assert.equal(rows()[0].props.title, multimodalMenuEnabled ? sections.map(k => 'media.category.' + k).join(' / ') : 'menu.hidden')
+        continue
+      }
+      assert.deepEqual(rows().map(row => row.props['data-model-menu-media']), sections)
+      for (const row of rows()) {
+        const kind = row.props['data-model-menu-media']
+        row.props.onClick()
+        assert.deepEqual(pane, { key: 'chat-toolbox-multimodal-' + kind, title: 'media.category.' + kind })
+        assert.equal(row.props['data-model-menu-pane'], pane.key)
+      }
+    }
+  }
+  for (const guard of [{ writable: false }, { locked: true }, { status: 'loading' }]) {
+    await act(async () => tree.update(render({ multimodalMenuEnabled: true }, guard)))
+    assert.equal(rows().filter(row => row.props.disabled).length, sections.length)
+  }
+  await act(async () => tree.update(render({ multimodalMenuEnabled: true }, { status: 'error' })))
+  assert.equal(rows()[0].props.title, 'unavailable')
+  assert.ok(globalThis.fetch.mock.calls.every(call => !call.arguments[0].includes('dsh-models')))
 })
 
 test('media detail guards pending changes, reports rejected writes and retries without touching model choices', async t => {
@@ -71,11 +127,12 @@ test('media detail guards pending changes, reports rejected writes and retries w
     else globalThis.window = original
   })
   tree.root.findByType('button').props.onClick()
-  assert.deepEqual(pane, { key: 'chat-toolbox-multimodal', title: 'multimodalMenuEnabled' })
+  assert.deepEqual(pane, { key: 'chat-toolbox-multimodal', title: 'menu.multimodal' })
   const button = () => tree.root.findByProps({ role: 'switch' }).props
   const retry = () => tree.root.findAllByProps({ role: 'menuitem' }).find(b => b.children.includes('switchRetry')).props.onClick()
   const categories = () => tree.root.findAllByProps({ role: 'menuitem' }).map(row => row.props['data-model-menu-media']).filter(Boolean)
   act(() => tree.update(render()))
+  assert.equal(tree.root.findByProps({ className: 'dsh-mr-setting-hint' }).props['aria-label'], 'menu.mediaHint')
   assert.equal(button().disabled, true)
   await act(async () => button().onClick())
   state = { ...state, writable: true }
@@ -98,4 +155,77 @@ test('media detail guards pending changes, reports rejected writes and retries w
   assert.deepEqual(state.value, { multimodalMenuEnabled: false, advisorModel: 'custom/model' })
   assert.deepEqual(writes.map(ops => ops[0].value), [true, true, true, false])
   assert.ok(writes.every(ops => ops.length === 1 && ops[0].path.join('.') === 'multimodalMenuEnabled'))
+})
+
+test('only the first visit to an enabled media category loads its list, including after closing the menu', async t => {
+  const original = globalThis.window
+  globalThis.window = new EventTarget()
+  const settings = reuse => ({ status: 'ready', writable: true, value: {
+    tools: { multimodalMenuEnabled: true, anythingDshProviders: reuse },
+  } })
+  let snapshot = settings(false)
+  const form = { getSnapshot: () => snapshot, subscribe: () => () => {} }
+  const panes = new Map()
+  const scope = new Context()
+  const events = new Map()
+  scope.provide('remote', { $on(name, handle) {
+    events.set(name, handle)
+    return () => events.delete(name)
+  } })
+  scope.provide('configForms', { get: () => form })
+  scope.provide('locale', { bind: () => key => key })
+  scope.provide('slots', {
+    inject: (_, fn) => fn(),
+    register(slot) { if (slot.name.endsWith('.pane')) panes.set(slot.key, slot.inject) },
+  })
+  const mount = scope.inject(['slots', 'configForms', 'locale'], ctx => mountMultimodalModelMenu(ctx, { sections: ['image'] }))
+  await mount
+  t.after(() => scope.fiber.dispose())
+  const render = (key = 'chat-toolbox-multimodal') => React.createElement(MultimodalSwitch, panes.get(key)())
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('dsh-models')) {
+      calls.push(url)
+      return Response.json({ ok: true, models: [{ id: 'render', protocol: 'openai-images' }] })
+    }
+    return Response.json({ config: { providers: [] }, dshProviders: [{ id: 'source', models: [] }] })
+  })
+  let tree
+  t.after(() => {
+    act(() => tree.unmount())
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  })
+  await act(async () => { tree = create(render()) })
+  assert.deepEqual(tree.root.findByProps({ role: 'status' }).children, ['menu.mediaDisabled'])
+  assert.equal(globalThis.fetch.mock.callCount(), 0)
+  snapshot = settings(true)
+  await act(async () => tree.update(render()))
+  assert.deepEqual(calls, [])
+  await act(async () => tree.root.findByProps({ 'data-model-menu-media': 'image' }).props.onClick())
+  assert.deepEqual(calls, ['/api/mo-image/dsh-models?kind=image&provider=source'])
+  assert.equal(tree.root.findAllByType('dialog').length, 0)
+  assert.equal(tree.root.findByProps({ 'data-dsh-media-picker': 'image' }).findAllByProps({ role: 'menuitemradio' }).length, 1)
+  await act(async () => tree.update(null))
+  const before = globalThis.fetch.mock.callCount()
+  await act(async () => tree.update(render('chat-toolbox-multimodal-image')))
+  assert.equal(tree.root.findAllByProps({ role: 'switch' }).length, 0)
+  assert.equal(tree.root.findAllByProps({ role: 'menuitemradio' }).length, 1)
+  assert.equal(globalThis.fetch.mock.callCount() - before, 0, 'reopening must reuse the list')
+  await act(async () => events.get('settings/document-updated')('chat-toolbox'))
+  assert.equal(calls.length, 1, 'toolbox settings do not change the provider directory')
+  await act(async () => {
+    events.get('settings/document-updated')('llm-pi-ai')
+    events.get('llm/models-updated')('source')
+  })
+  assert.equal(calls.length, 2, 'coalesce simultaneous provider notifications')
+  await act(async () => tree.update(null))
+  await act(async () => events.get('credentials/reference-updated')())
+  assert.equal(calls.length, 2, 'closed lists stay idle')
+  await act(async () => tree.update(render()))
+  await act(async () => tree.root.findByProps({ 'data-model-menu-media': 'image' }).props.onClick())
+  assert.equal(calls.length, 3, 'new credentials invalidate the previous list')
+  await act(async () => tree.update(null))
+  await mount.dispose()
+  assert.equal(events.size, 0)
 })

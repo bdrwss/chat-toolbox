@@ -273,6 +273,7 @@ export async function typeInto(cdp, selector, text) {
 }
 
 const KEYS = {
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
   ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
   Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },

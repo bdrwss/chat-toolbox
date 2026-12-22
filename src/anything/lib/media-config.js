@@ -8,7 +8,7 @@ import { MEDIA_PRESETS, mediaAudioType, mediaModelIdOf, mediaOptionSpec, mappedM
   videoImageInput, videoImageModes, VIDEO_IMAGE_INPUTS } from './media-providers.js';
 
 import { indexMediaInputFields, mediaInputBindings } from './media-input-fields.js';
-import { mediaSpeechDelivery, mediaVoiceIds } from './media-model-contract.js';
+import { mediaSpeechDelivery, mediaVoiceIds, videoOptionSpec, videoResolutionField } from './media-model-contract.js';
 import { speechDeliveryForSettings } from './media-prompt-profiles.js';
 import { normalizeVideoReferenceJson, videoReferenceCapability, VIDEO_REFERENCE_INPUTS } from './video-references.js';
 import { MEDIA_REFERENCE_TYPES, normalizeReferenceFields } from './media-reference-fields.js';
@@ -67,18 +67,19 @@ function baseUrlOf(value) {
 }
 
 const DSH_FIELDS = new Set(['id', 'name', 'models', 'names', 'protocol', 'dshProvider', 'baseUrl', 'options', 'modelOptions', 'keyConfigured', 'credentials']);
-const DSH_MODEL_FIELDS = new Set(['options', 'promptOptimization', 'promptPresetId']);
+const DSH_MODEL_FIELDS = new Set(['options', 'optionSpec', 'promptOptimization', 'promptPresetId']);
 
 function mediaConnection(kind, raw) {
   if (Object.hasOwn(raw, 'dshProvider')) {
     const supported = kind === 'audio'
       ? ['openai-compatible-speech', 'google-speech', 'zhipu-speech', 'bailian-tts', 'minimax-speech', 'minimax-music', 'siliconflow-speech']
-      : ['vllm-omni-video', 'seedance-ark', 'zhipu-video', 'google-video', 'dashscope-video'];
+      : ['vllm-omni-video', 'seedance-ark', 'zhipu-video', 'google-video', 'dashscope-video', 'dashscope-wan3'];
     if (!text(raw.dshProvider, 256) || text(raw.dshProvider, 256) !== raw.dshProvider || !supported.includes(raw.protocol)
         || (raw.baseUrl !== undefined && raw.baseUrl !== 'https://dsh.invalid/v1')
         || !Array.isArray(raw.models) || !raw.models.length || raw.models.some(model => text(model, 256) === 'auto')
         || Object.keys(raw).some(key => !DSH_FIELDS.has(key)) || Object.keys(raw.credentials ?? {}).length
-        || Object.values(raw.modelOptions ?? {}).some(entry => !record(entry) || Object.keys(entry).some(key => !DSH_MODEL_FIELDS.has(key)))) {
+        || Object.values(raw.modelOptions ?? {}).some(entry => !record(entry) || Object.keys(entry).some(key => !DSH_MODEL_FIELDS.has(key))
+          || (entry.optionSpec !== undefined && raw.protocol !== 'vllm-omni-video'))) {
       throw badConfig('Invalid DSH media provider binding.');
     }
     return { dshProvider: raw.dshProvider, protocol: raw.protocol };
@@ -174,7 +175,10 @@ export function mediaModelOptions(provider, model, schemaModel = model) {
   const entry = Object.hasOwn(provider.modelOptions || {}, model) ? provider.modelOptions[model] : undefined;
   const adapter = MEDIA_PRESETS[provider.protocol];
   const audioType = mediaAudioType(adapter, model, entry?.audioType);
-  const optionSpec = mappedMediaOptionSpec(mediaOptionSpec(adapter, schemaModel, audioType), entry?.optionMappings);
+  const base = mediaOptionSpec(adapter, schemaModel, audioType);
+  const spec = provider.dshProvider && provider.protocol === 'vllm-omni-video'
+    ? (entry?.optionSpec ? videoOptionSpec(entry.optionSpec, base) : {}) : base;
+  const optionSpec = mappedMediaOptionSpec(spec, entry?.optionMappings);
   const hiddenParams = new Set(entry?.hiddenParams);
   const overrides = filterOptions(entry?.options, optionSpec, true);
   for (const key of hiddenParams) delete overrides[key];
@@ -195,7 +199,9 @@ export function mediaModelOptions(provider, model, schemaModel = model) {
     ...(audioType === adapter.defaultAudioType ? filterOptions(provider.options, optionSpec) : {}),
     ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== null))
   };
-  const autoSpec = Object.fromEntries(Object.entries(optionSpec).filter(([key]) => overrides[key] === null));
+  const resolutionKey = videoResolutionField(optionSpec);
+  const autoSpec = Object.fromEntries(Object.entries(optionSpec).filter(([key]) => overrides[key] === null
+    || (adapter.kind === 'video' && !hiddenParams.has(key) && (key === 'duration' || key === resolutionKey))));
   const promptOptimization = entry?.promptOptimization !== false;
   const speech = audioType === 'speech' ? speechDeliveryForSettings(mediaSpeechDelivery(adapter, model, entry?.speechDelivery),
     { autoSpec, options, optionSpec, hiddenParams }) : undefined;
@@ -270,6 +276,10 @@ function normalizeSelection(kind, incoming, { persisted = false, defaultOutputLi
           options[deliveryOption] = inheritedDeliveryValue;
         }
         const next = {};
+        if (persisted && provider.dshProvider && provider.protocol === 'vllm-omni-video' && entry?.optionSpec) {
+          const spec = videoOptionSpec(entry.optionSpec, baseSpec);
+          if (Object.keys(spec).length) next.optionSpec = spec;
+        }
         const canvas = normalizeCanvasCapabilities(kind, entry?.canvasCapabilities);
         if (canvas) next.canvasCapabilities = canvas;
         if (audioType && entry?.audioType) next.audioType = audioType;
@@ -521,7 +531,14 @@ export function createMediaConfigStore({ directory, credentials, log, dsh }) {
           const baseUrl = baseUrlOf(source.baseUrl);
           const local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname);
           if (source.apiKey || (local && source.apiKey === '')) {
-            return { ...selection, provider: { ...provider, baseUrl }, apiKey: source.apiKey };
+            const bound = { ...provider, baseUrl };
+            if (provider.protocol === 'vllm-omni-video') {
+              // Existing bindings predate capability discovery. Resolve again at use time, including Auto.
+              if (source.upstreamMaximum) bound.upstreamMaximum = true;
+              bound.modelOptions = { ...provider.modelOptions,
+                [model]: { ...provider.modelOptions?.[model], optionSpec: source.optionSpec } };
+            }
+            return { ...selection, provider: bound, apiKey: source.apiKey };
           }
         }
       } catch { /* Never expose credential service failures. */ }
@@ -563,6 +580,31 @@ export function createMediaConfigStore({ directory, credentials, log, dsh }) {
         const source = sources.get(id);
         if (!source || !provider.models.every(id => source.models.some(model => model.id === id && model.protocol === provider.protocol))) {
           throw badConfig('Unknown DSH media provider or model.');
+        }
+      }
+      if (provider.dshProvider && provider.protocol === 'vllm-omni-video') {
+        // Catalog capabilities belong to the host. A settings write cannot grant a model extra options.
+        const rawProvider = raw.providers.find(entry => entry?.id === provider.id);
+        const storedSpecs = Object.values(rawProvider?.modelOptions || {}).some(entry => entry?.optionSpec);
+        if (!old || storedSpecs) {
+          if (!sources.has(provider.dshProvider)) {
+            const catalog = await dsh?.list(kind, provider.dshProvider) ?? [];
+            sources.set(provider.dshProvider, catalog.find(item => item.id === provider.dshProvider));
+          }
+          const source = sources.get(provider.dshProvider);
+          const entries = [];
+          for (const model of provider.models) {
+            const spec = source?.models?.find(item => item.id === model)?.optionSpec;
+            if (spec) {
+              const optionSpec = videoOptionSpec(spec, MEDIA_PRESETS[provider.protocol].options);
+              entries.push([model, { ...provider.modelOptions?.[model], optionSpec }]);
+            } else if (provider.modelOptions?.[model]) {
+              const { optionSpec, ...rest } = provider.modelOptions[model];
+              if (Object.keys(rest).length) entries.push([model, rest]);
+            }
+          }
+          if (entries.length) provider.modelOptions = Object.fromEntries(entries);
+          else delete provider.modelOptions;
         }
       }
     }

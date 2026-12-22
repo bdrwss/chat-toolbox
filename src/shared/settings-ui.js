@@ -60,16 +60,18 @@ export function Switch({ inputId, checked, disabled, pending, onChange, labelled
  * supplied (the toolbox feature toggles), and as a quiet section label
  * otherwise (the retention cards).
  */
-export function SettingsCard({ title, hint, titleId, hintId, control, controlId, children, className }) {
+export function SettingsCard({ title, hint, hintTooltip = false, titleId, hintId, control, controlId, children, className }) {
+  const showHintIcon = hintTooltip && hint !== undefined
   return h('section', {
     className: `dsh-mr-card${className === undefined ? '' : ` ${className}`}`,
     'aria-labelledby': titleId,
   },
   h('div', { className: 'dsh-mr-card-head' },
     h('div', { className: 'dsh-mr-card-text' },
-      h('h3', { id: titleId, className: 'dsh-mr-card-title' },
-        controlId === undefined ? title : h('label', { htmlFor: controlId, className: 'dsh-mr-card-title-label' }, title)),
-      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-mr-card-hint' }, hint)),
+      h('h3', { id: titleId, className: `dsh-mr-card-title${showHintIcon ? ' dsh-mr-title-with-hint' : ''}` },
+        controlId === undefined ? title : h('label', { htmlFor: controlId, className: 'dsh-mr-card-title-label' }, title),
+        showHintIcon ? h(SettingHint, { text: hint }) : null),
+      hint === undefined ? null : h('p', { id: hintId, className: `dsh-mr-card-hint${hintTooltip ? ' dsh-mr-sr-only' : ''}` }, hint)),
     control === undefined ? null : h('div', { className: 'dsh-mr-card-control' }, control)),
   children === undefined ? null : h('div', { className: 'dsh-mr-card-body' }, React.Children.toArray(children)))
 }
@@ -80,18 +82,20 @@ export function SettingsCard({ title, hint, titleId, hintId, control, controlId,
  * `titleIsLabel: false` and own their labels.
  */
 export function SettingsRow({
-  title, hint, titleId, hintId, controlId, control, error, errorId, warning, warningId,
+  title, hint, hintTooltip = true, titleId, hintId, controlId, control, error, errorId, warning, warningId,
   titleIsLabel = true, className,
 }) {
   const TitleTag = titleIsLabel ? 'label' : 'span'
+  const titleNode = h(TitleTag, {
+    id: titleId,
+    className: 'dsh-mr-row-title',
+    htmlFor: titleIsLabel ? controlId : undefined,
+  }, title)
+  const showHintIcon = hintTooltip && hint !== undefined
   return h('div', { className: `dsh-mr-row${className === undefined ? '' : ` ${className}`}` },
     h('div', { className: 'dsh-mr-row-text' },
-      h(TitleTag, {
-        id: titleId,
-        className: 'dsh-mr-row-title',
-        htmlFor: titleIsLabel ? controlId : undefined,
-      }, title),
-      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-mr-row-hint' }, hint),
+      showHintIcon ? h('div', { className: 'dsh-mr-title-with-hint' }, titleNode, h(SettingHint, { text: hint })) : titleNode,
+      hint === undefined ? null : h('p', { id: hintId, className: `dsh-mr-row-hint${hintTooltip ? ' dsh-mr-sr-only' : ''}` }, hint),
       error === undefined ? null : h('p', { id: errorId, className: 'dsh-mr-row-error', role: 'alert' }, error),
       warning === undefined ? null : h('p', { id: warningId, className: 'dsh-mr-row-warning' }, warning)),
     h('div', { className: 'dsh-mr-row-control' }, control))
@@ -140,8 +144,10 @@ export function ToggleCell({
 }) {
   return h('div', { className: 'dsh-mr-toggle-cell' },
     h('div', { className: 'dsh-mr-row-text' },
-      h('label', { id: titleId, className: 'dsh-mr-row-title', htmlFor: controlId }, title),
-      hint === undefined ? null : h('p', { id: hintId, className: 'dsh-mr-row-hint' }, hint)),
+      h('div', { className: 'dsh-mr-title-with-hint' },
+        h('label', { id: titleId, className: 'dsh-mr-row-title', htmlFor: controlId }, title),
+        h(SettingHint, { text: hint })),
+      h('p', { id: hintId, className: 'dsh-mr-row-hint dsh-mr-sr-only' }, hint)),
     h(Switch, {
       inputId: controlId,
       checked,
@@ -169,11 +175,11 @@ export function Segmented({ name, value, options, disabled, onChange, labelledBy
 }
 
 /** Native disclosure so long explanations stay available without taking height. */
-export function Details({ summary, children, className }) {
+export function Details({ summary, hint, children, className }) {
   return h('details', { className: `dsh-mr-details${className === undefined ? '' : ` ${className}`}` },
     h('summary', { className: 'dsh-mr-details-summary' },
       h(ChevronIcon, { className: 'dsh-mr-details-chevron' }),
-      h('span', null, summary)),
+      h('span', null, summary), hint && h(SettingHint, { text: hint })),
     h('div', { className: 'dsh-mr-details-body' }, React.Children.toArray(children)))
 }
 
@@ -198,6 +204,7 @@ export function SkeletonLines() {
 const paths = {
   add: 'M8 3v10M3 8h10', clear: 'M4 4l8 8m0-8-8 8',
   use: 'M5 2.8 13 8l-8 5.2Z', info: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 7.5V11m0-6v.2',
+  hint: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM8 4.5V9m0 2.5v.2',
   edit: 'M10.8 2.6a1.8 1.8 0 0 1 2.6 2.6l-7.5 7.5-3.5.9.9-3.5ZM9.7 3.7l2.6 2.6',
   remove: 'M2.5 4.5h11M6 4V2h4v2M4 5l.7 8.5h6.6L12 5M7 7v4m2-4v4',
   refresh: 'M2.5 7a5.6 5.6 0 0 1 10-2l1 1M13.5 3v3h-3m3 3a5.6 5.6 0 0 1-10 2l-1-1m0 3v-3h3',
@@ -208,6 +215,17 @@ const paths = {
   unlink: 'm6 8-1 1a2 2 0 0 0 3 3l1-1m1-3 1-1a2 2 0 0 0-3-3L7 5M2 2l12 12',
   scan: 'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4m2-2h8',
   translate: 'M2 4h7M5.5 2v2m2 0c-.5 4-3 6-6 7m2-5q1 2.5 4 4m.5 4 3.2-8 3.2 8M9 11.5h4.5',
+}
+
+export function HintTitle({ children, hint }) {
+  return h('span', { className: 'dsh-mr-title-with-hint' }, children, hint && h(SettingHint, { text: hint }))
+}
+
+export function SettingHint({ text }) {
+  return h(ActionTooltip, { label: text, openOnClick: true, describe: false },
+    h('button', { type: 'button', className: 'dsh-mr-setting-hint', 'aria-label': text },
+      h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: paths.hint, stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }))))
 }
 
 export function iconButton(name, label, props) {
@@ -281,7 +299,23 @@ export const ACTION_STYLES = `
 .dct-menu-row:focus-visible{outline:2px solid var(--dsw-focus-ring-color,Highlight);outline-offset:-2px}
 .dct-menu-value{min-width:0;flex:1;white-space:nowrap;text-align:right;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-secondary,GrayText)}
 .dct-menu-row svg{flex:none;color:var(--dsw-alias-label-tertiary,GrayText)}
+.dsh-mr-entry{display:flex;align-items:center;position:relative;gap:4px}
+.dsh-mr-entry>button:first-child{width:auto;padding-right:0}
+.dsh-mr-entry>button:first-child::after{content:'';position:absolute;inset:0}
+.dsh-mr-entry>.dsh-mr-setting-hint{position:relative}
+.dsh-mr-entry>span:last-child{margin-left:auto;min-width:0}
+.dsh-mr-title-with-hint{display:flex;align-items:center;gap:4px}
+.dsh-mr-setting-hint{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary,GrayText);font:inherit;cursor:help}
+.dsh-mr-setting-hint:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#3964FE));outline-offset:2px}
+.dsh-mr-setting-hint:active{opacity:.7}
+@media(pointer:coarse){.dsh-mr-setting-hint{min-width:24px;min-height:24px}}
+@media(hover:hover) and (pointer:fine){.dsh-mr-setting-hint:hover{background:var(--dsw-alias-interactive-bg-hover,#8882);color:var(--dsw-alias-label-primary,CanvasText)}}
+
 .dct-menu-back{justify-content:flex-start;font-weight:500}
+.dct-menu-heading .dct-menu-back{width:auto;padding-right:0}
+.dct-menu-heading[role=group]{padding:6px 12px;font-size:13px;min-height:34px;box-sizing:border-box}
+.dct-menu-heading label{cursor:pointer}
+.dct-menu-heading [role=switch]{width:auto;min-height:20px;padding:0;margin-left:auto}
 .dct-menu-back svg{transform:rotate(180deg)}
 .dct-menu-hint{margin:4px 12px 8px;color:var(--dsw-alias-label-secondary,GrayText);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dct-menu-hint[role=alert]{color:var(--dsw-alias-state-error-primary,CanvasText)}
@@ -334,6 +368,7 @@ export const SETTINGS_STYLES = `
   .dct-switch-group,.dct-switch-search input{min-height:44px}
 }
 @media(max-height:400px){.dct-switch-meta{max-height:20dvh;overflow:auto}}
+.dsh-mr-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 /* ---------- General settings row (unchanged behavior) ---------- */
 .dsh-mr-settings-row{display:flex;flex-direction:column;width:100%;border-bottom:.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 14%,transparent))}
 .dsh-mr-settings-link{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;padding:16px 0;border:0;background:transparent;color:var(--dsw-alias-label-primary,CanvasText);font:inherit;text-align:left;cursor:pointer;border-radius:8px;transition:background-color .16s ease}

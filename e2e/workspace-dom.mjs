@@ -9,6 +9,7 @@ const artifacts = process.env.E2E_ARTIFACTS || 'e2e/artifacts'
 
 await withIsolatedPage(900, 640, async cdp => {
   await loadBrowserModule(cdp, 'src/sidebar/workspace-switcher.js', 'WorkspaceSwitcherTest')
+  await loadBrowserModule(cdp, 'src/styles/message-recall.js', 'TooltipStyles')
   const outcome = await evaluate(cdp, async () => {
     const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const T = globalThis.WorkspaceSwitcherTest
@@ -129,6 +130,16 @@ await withIsolatedPage(900, 640, async cdp => {
       scrollWidth: document.querySelector('[data-sidebar-workspace-header]').scrollWidth,
       clientWidth: document.querySelector('[data-sidebar-workspace-header]').clientWidth,
     }
+    const styles = document.createElement('style')
+    styles.textContent = globalThis.TooltipStyles.MESSAGE_RECALL_STYLES
+    document.head.appendChild(styles)
+    plus.dispatchEvent(new PointerEvent('pointerenter'))
+    await new Promise(resolve => setTimeout(resolve, 550))
+    const tip = document.querySelector('.dsh-mr-tooltip').getBoundingClientRect()
+    if (tip.left < 8 || tip.right > innerWidth - 8) {
+      throw new Error(`Workspace tooltip outside margins: ${tip.left}..${tip.right}`)
+    }
+    styles.remove()
     plus.click()
     more.click()
     const moreA = calls.at(-1)

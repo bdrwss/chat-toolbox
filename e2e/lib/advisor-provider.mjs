@@ -7,6 +7,17 @@ export async function createAdvisorProvider() {
   const stats = { manual: 0, plan: 0, delivery: 0, answered: 0, assessed: 0, final: 0, unexpected: 0 }
   const server = createServer(async (req, res) => {
     try {
+      if (req.method === 'GET' && new URL(req.url, 'http://localhost').pathname === '/v1/models') {
+        // Like Magpie, the ordinary chat directory omits every media model.
+        const data = req.url === '/v1/models?kind=image,video,speech' ? [
+          { id: 'fixture-draw', display_name: 'Fixture Image', kind: 'image' },
+          { id: 'fixture-edit', display_name: 'Fixture Edit', kind: 'image' },
+          { id: 'fixture-film', display_name: 'Fixture Video', kind: 'video' },
+          { id: 'fixture-read', display_name: 'Fixture Audio', kind: 'speech' },
+        ] : [{ id: 'advisor-writer' }, { id: 'advisor-reader' }]
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'list', data }))
+        return
+      }
       if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
@@ -64,7 +75,7 @@ export async function createAdvisorProvider() {
   const patch = [
     '', '- id: agent-default-model', '  config:', '    provider: advisor-local', '    model: advisor-writer',
     '- id: llm-pi-ai', '  config:', '    providers:', '      advisor-local:',
-    '        displayName: Advisor Fixture', '        api: openai-completions',
+    '        displayName: Magpie Advisor Fixture', '        api: openai-completions',
     '        apiKeyEnv: TOOLBOX_FIXTURE_CREDENTIAL', `        baseURL: http://127.0.0.1:${server.address().port}/v1`,
     '        models:', '          - id: advisor-writer', '          - id: advisor-reader',
     '- id: chat-toolbox', '  config:', '    tools:', '      advisorRequiredEnabled: true', '      advisorMaxCalls: 2',

@@ -269,6 +269,22 @@ test('openaiVideosProvider: timeout never resubmits the creation POST', async ()
   assert.equal(posts, 1)
 })
 
+test('openaiVideosProvider forwards the requested time and resolution without truncation', async () => {
+  const calls = []
+  const run = duration => openaiVideosProvider.generate({
+    kind: 'video', prompt: 'test', apiKey: 'fixture', baseUrl: 'https://fixture.invalid/v1',
+    model: 'future', resolution: '480P', duration,
+    fetchImpl: async (_url, init) => {
+      calls.push(JSON.parse(init.body))
+      return Response.json({ error: { message: 'fixture' } }, { status: 400 })
+    },
+  })
+  for (const duration of [10, 42]) await assert.rejects(run(duration))
+  assert.deepEqual(calls.map(({ seconds, resolution }) => [seconds, resolution]), [['10', '480P'], ['42', '480P']])
+  await assert.rejects(run(5.9), /seconds/)
+  assert.equal(calls.length, 2)
+})
+
 test('fakeProvider writes real files, reports progress, and can fail', async () => {
   const dir = await scratch('fake-provider-')
   const source = join(dir, 'source.mp4')

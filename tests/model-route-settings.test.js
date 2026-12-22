@@ -122,17 +122,17 @@ test('advisor picker respects permissions, handles missing routes and retries a 
   const options = () => tree.root.findAllByProps({ role: 'menuitemradio' })
   const summary = () => tree.root.findByProps({ 'data-model-menu-pane': 'advisor-model' })
   const pick = () => tree.root.findByProps({ role: 'menuitemradio', title: 'Advisor Model' }).props.onClick()
-  const hint = () => tree.root.findByProps({ role: 'status' }).children[0]
+  const hint = () => tree.root.findByProps({ className: 'dsh-mr-setting-hint' }).props['aria-label']
   assert.equal(summary().props.title, 'gone/old')
   summary().props.onClick()
   assert.deepEqual(opened, [{ key: 'advisor-model', title: commonZh['advisorModel.menuTitle'] }])
   assert.equal(options().length, 6)
   assert.ok(options().every(item => item.props.disabled))
-  assert.equal(hint(), settingsZh.readOnly)
+  assert.equal(tree.root.findByProps({ role: 'status' }).children[0], settingsZh.readOnly)
   assert.equal(await store.select('custom/advisor-model'), false)
   assert.equal(writes.length, 0)
   act(() => state.set({ value: { advisorModel: 'gone/old' } }))
-  assert.equal(hint(), settingsZh.advisorManualOnly)
+  assert.equal(hint(), commonZh['advisorModel.description'] + ' ' + settingsZh.advisorManualOnly)
   assert.ok(options()[1].props.disabled && options()[1].props['aria-checked'])
   assert.equal(await store.select('unknown/model'), false)
   act(() => { pick() })
@@ -147,13 +147,13 @@ test('advisor picker respects permissions, handles missing routes and retries a 
   await act(async () => { pick() })
   assert.deepEqual(writes[2], [{ op: 'set', path: ['advisorModel'], value: 'custom/advisor-model' }])
   assert.equal(summary().props.title, 'Advisor Model')
-  assert.equal(hint(), settingsZh.advisorSmartOn)
+  assert.equal(hint(), commonZh['advisorModel.description'] + ' ' + settingsZh.advisorSmartOn)
   assert.equal(options().length, 5)
   act(() => { pick() })
   assert.equal(writes.length, 3)
   await act(async () => { options()[0].props.onClick() })
   assert.equal(summary().props.title, commonZh['advisorModel.followSession'])
-  assert.equal(hint(), settingsZh.advisorPaused)
+  assert.equal(hint(), commonZh['advisorModel.description'] + ' ' + settingsZh.advisorPaused)
   assert.equal(directory.getSnapshot().current.model, 'm')
   act(() => tree.unmount())
   store.dispose()
@@ -223,11 +223,17 @@ test('switch search includes group names, labels and hints and clearing restores
   t.after(() => act(() => tree.unmount()))
   act(() => tree.root.findByProps({ id: 'dsh-mr-more-switches' }).props.onClick())
   const dialog = tree.root.findByProps({ role: 'dialog' })
+  assert.ok(dialog.findByProps({ id: 'dsh-mr-all-switches-title' }).findByProps({ className: 'dsh-mr-setting-hint' }))
+  for (const row of dialog.findAllByProps({ className: 'dsh-mr-row-text' })) {
+    const hint = row.findByProps({ className: 'dsh-mr-row-hint dsh-mr-sr-only' })
+    assert.match(hint.props.className, /dsh-mr-sr-only/)
+    assert.equal(row.findByProps({ className: 'dsh-mr-setting-hint' }).props['aria-label'], hint.children.join(''))
+  }
   const groups = () => dialog.findAllByProps({ className: 'dct-switch-group' })
   const expanded = () => groups().map(g => g.props['aria-expanded'])
   const search = value => act(() => dialog.findByProps({ type: 'search' }).props.onChange({ target: { value } }))
   const keys = () => dialog.findAllByProps({ type: 'checkbox' }).map(node => node.props.id.slice('dsh-mr-all-'.length))
-  assert.deepEqual(groups().map(g => g.props['data-count']), [7, 6, 7, 10, 15, 7, 4, 5])
+  assert.deepEqual(groups().map(g => g.props['data-count']), [7, 6, 9, 10, 15, 7, 4, 5])
   assert.deepEqual(keys().sort(), [...SWITCHES].sort())
   act(() => groups()[4].props.onClick())
   const before = expanded()
@@ -237,6 +243,10 @@ test('switch search includes group names, labels and hints and clearing restores
   assert.deepEqual(expanded(), [true])
   search('promptcraft')
   assert.deepEqual(keys(), ['enhancerEnabled'])
+  search('在主菜单直接显示媒体模型')
+  assert.deepEqual(keys(), ['multimodalMenuInlineEnabled'])
+  search('输入框媒体功能选择')
+  assert.deepEqual(keys(), ['composerMediaModeEnabled'])
   search('gh/GLAB')
   assert.deepEqual(keys(), ['reviewDiagnosticsEnabled'])
   search('non-existent-switch')
@@ -278,13 +288,18 @@ test('switch dependency hints preserve children, and a failed save can be retrie
   assert.equal(writes.length, 3)
   for (const ops of writes) assert.deepEqual(ops, [{ op: 'set', path: ['modelMenuEnabled'], value: false }])
   assert.equal(byKey('modelMenuEnabled').props.checked, false)
-  for (const key of ['effortSliderEnabled', 'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'advisorModelMenuEnabled']) {
+  for (const key of ['effortSliderEnabled', 'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'advisorModelMenuEnabled']) {
     assert.equal(byKey(key).props.disabled, true)
     assert.ok(byKey(key + '-hint').children.join('').includes(settingsZh.modelMenuEnabled))
   }
   assert.equal(byKey('modelLabelEnabled').props.checked, true)
   await act(async () => toggle('modelMenuEnabled', true))
   assert.equal(byKey('modelLabelEnabled').props.disabled, false)
+  assert.equal(byKey('multimodalMenuInlineEnabled').props.checked, false)
+  await act(async () => toggle('multimodalMenuInlineEnabled', true))
+  assert.deepEqual(writes.at(-1), [{ op: 'set', path: ['multimodalMenuInlineEnabled'], value: true }])
+  await act(async () => toggle('multimodalMenuEnabled', true))
+  assert.equal(byKey('multimodalMenuInlineEnabled').props.checked, true)
   assert.equal(byKey('advisorDiffEnabled').props.disabled, false)
   await act(async () => toggle('advisorDiffEnabled', false))
   assert.equal(byKey('advisorDiffEnabled').props.disabled, true)
@@ -306,6 +321,66 @@ test('directory updates reach both selectors live', async () => {
   assert.equal(tree.root.findAllByType('option').some(o => o.props.value === 'new/latest'), true)
   assert.equal(tree.root.findAllByType('option').some(o => o.props.value === 'custom/reviewer'), false)
   act(() => tree.unmount())
+})
+
+test('marked setting descriptions use hover, focus and click tooltips without losing accessible text', async () => {
+  const previousWindow = globalThis.window
+  const listeners = new Map()
+  globalThis.window = {
+    innerWidth: 800, innerHeight: 600,
+    addEventListener(type, fn) { listeners.set(type, fn) },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type) },
+  }
+  const form = createStore({ value: { advisorSmartEnabled: true, reviewEnabled: true }, writable: true, status: 'ready' })
+  let tree
+  try {
+    await act(async () => {
+      tree = renderer.create(h(RetentionSettingsPage, { form, t: createTranslator(settingsZh) }))
+    })
+    const hintIds = [
+      'dsh-mr-slashMenuZh-card-hint', 'dsh-mr-maxMessages-hint', 'dsh-mr-maxRedo-hint',
+      'dsh-mr-maxAgeDays-hint', 'dsh-mr-persist-hint', 'dsh-mr-pruneOnLimit-hint', 'dsh-mr-pruneOnStartup-hint',
+      'dsh-mr-pruneIntervalMinutes-hint', 'dsh-mr-settings-summary', 'dsh-mr-features-hint', 'dsh-mr-advisorModel-hint',
+      'dsh-mr-advisorMaxCalls-hint', 'dsh-mr-advisorTriggerPolicy-hint', 'dsh-mr-reviewModel-hint',
+      'dsh-mr-translator-hint', 'dsh-mr-chatZh-card-hint', 'dsh-mr-chatZhTarget-hint',
+    ]
+    const icons = tree.root.findAllByProps({ className: 'dsh-mr-setting-hint' })
+    for (const key of ['settingsDescription', 'diagnosticHint', 'chatZhDictHint']) {
+      assert.ok(icons.some(icon => icon.props['aria-label'].includes(settingsZh[key])), key)
+    }
+    assert.equal(icons.length, hintIds.length + 3)
+    for (const id of hintIds) {
+      const hint = tree.root.findByProps({ id })
+      assert.match(hint.props.className, /(?:^|\s)dsh-mr-sr-only(?:\s|$)/, id)
+      assert.ok(icons.some(icon => icon.props['aria-label'] === hint.children.join('')), `${id} has a matching icon`)
+      assert.equal(icons.find(icon => icon.props['aria-label'] === hint.children.join('')).props.type, 'button')
+    }
+    const tooltip = () => tree.root.findAll(node => node.type?.name === 'PortaledTooltip')
+      .find(node => node.props.label === settingsZh.reviewModelHint)
+    assert.equal(tooltip().props.position, null)
+
+    const event = { currentTarget: { getBoundingClientRect: () => ({ left: 40, top: 80, bottom: 100, width: 20 }) } }
+    const target = icons.find(icon => icon.props['aria-label'] === settingsZh.reviewModelHint)
+    act(() => target.props.onMouseEnter(event))
+    assert.equal(tooltip().props.position.left, 50)
+    assert.equal(target.props['aria-describedby'], undefined)
+    act(() => target.props.onMouseLeave())
+    assert.equal(tooltip().props.position, null)
+    act(() => target.props.onFocus(event))
+    assert.equal(tooltip().props.position.left, 50)
+    act(() => listeners.get('keydown')({ key: 'Escape' }))
+    assert.equal(tooltip().props.position, null)
+    act(() => target.props.onClick(event))
+    assert.equal(tooltip().props.position.left, 50)
+    act(() => target.props.onMouseLeave({ nativeEvent: { sourceCapabilities: { firesTouchEvents: true } } }))
+    assert.equal(tooltip().props.position.left, 50)
+    act(() => target.props.onBlur())
+    assert.equal(tooltip().props.position, null)
+  } finally {
+    if (tree) act(() => tree.unmount())
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
 })
 
 test('settings stylesheet ships compact route-row rules', () => {

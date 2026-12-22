@@ -114,12 +114,32 @@ test('all media category transitions keep the menu, settings and picker in sync 
       const menu = h.slots.get('conversation.input.model.options/chat-toolbox-multimodal')
       const picker = h.slots.get('shell.overlay/mo-anything-media-model-host')
       assert.deepEqual(menu?.inject().sections ?? [], expected, `menu ${from} → ${to}`)
+      assert.deepEqual(kinds.filter(kind => h.slots.has('conversation.input.model.pane/chat-toolbox-multimodal-' + kind)), expected)
       assert.deepEqual(picker?.inject().sections.map(section => section.kind) ?? [], expected)
       assert.deepEqual(kinds.filter(kind => h.slots.has('settings.models.footer/chat-toolbox-models-' + kind)), expected)
     }
   }
   assert.deepEqual(h.duplicate, [])
   assert.deepEqual(h.writes, [])
+})
+
+test('switching between inline and nested media keeps the same model directories', async t => {
+  const h = await harness(t)
+  const tools = { modelMenuEnabled: true, multimodalMenuEnabled: true, anythingDshProviders: true, anythingImage: true }
+  const menu = () => h.slots.get('conversation.input.model.options/chat-toolbox-multimodal')?.inject()
+  h.save(tools)
+  await settle()
+  const { catalogs } = menu()
+  for (const multimodalMenuInlineEnabled of [false, true]) {
+    h.save({ ...tools, multimodalMenuInlineEnabled })
+    await settle()
+    assert.equal(menu().catalogs, catalogs)
+    assert.equal(menu().form.getSnapshot().value.multimodalMenuInlineEnabled, multimodalMenuInlineEnabled)
+  }
+  h.save({ ...tools, modelMenuEnabled: false })
+  await settle()
+  assert.equal(menu(), undefined)
+  assert.ok(!h.slots.has('conversation.input.model.pane/chat-toolbox-multimodal-image'))
 })
 
 test('the picker follows provider reuse even when the visible categories stay the same', async t => {

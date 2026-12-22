@@ -185,6 +185,8 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   modelLabelEnabled: optional(bool()),
   agentTeamEnabled: optional(bool()),
   multimodalMenuEnabled: optional(bool()),
+  multimodalMenuInlineEnabled: optional(bool()),
+  composerMediaModeEnabled: optional(bool()),
   persistentStatusEnabled: optional(bool()),
   workspaceSwitcherEnabled: optional(bool()),
   panelPinsEnabled: optional(bool()),
@@ -232,7 +234,7 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   videoBaseUrl: optional(text()),
   videoResolution: optional(text()),
   videoRatio: optional(text()),
-  videoDuration: optional(field(() => z.number().int().min(1).max(30), { type: 'integer', minimum: 1, maximum: 30 })),
+  videoDuration: optional(field(() => z.number().int().min(1), { type: 'integer', minimum: 1 })),
   mediaOutputDir: optional(text()),
 })
 const versionsRequest = requestType('VersionsRequest', () => ({ sessionId: nonempty() }))

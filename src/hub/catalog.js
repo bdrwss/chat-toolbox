@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { CopyButton } from '../shared/copy-button.js'
 import { ConfirmDialog, Modal } from '../shared/dialog.js'
-import { Notice, SkeletonLines, iconButton } from '../shared/settings-ui.js'
+import { HintTitle, Notice, SkeletonLines, iconButton } from '../shared/settings-ui.js'
 import { ToastViewport, useToasts } from '../shared/toast.js'
 import { hasNamedRows } from '../shared/utils.js'
 import { callHubRemote } from './remote-call.js'
@@ -226,11 +226,10 @@ export function CatalogTab({ spec, remote, t, startSession, sessionId, toasts: s
       const copy = errorId && spec.errors[`${name}.${code}`]
       return h('div', { className: 'dsh-ct-hub-field' },
         h('div', { className: 'dsh-ct-hub-field-head' },
-          h('label', { htmlFor: inputId }, title),
+          h(HintTitle, { hint }, h('label', { htmlFor: inputId }, title)),
           limit === undefined ? null : h('span', { className: `dsh-ct-hub-count${length > limit ? ' dsh-ct-hub-count-over' : ''}` }, `${length} / ${limit}`)),
         h(tag, { id: inputId, type: tag === 'input' ? 'text' : undefined, value: fields[name], disabled: busy || disabled,
           'aria-invalid': errorId && true, 'aria-describedby': errorId, onChange: event => update(name, event.target.value) }, options),
-        hint === undefined ? null : h('p', { className: 'dsh-ct-hub-field-hint' }, hint),
         errorId ? h('p', { id: errorId, className: 'dsh-ct-hub-field-error', role: 'alert' }, copy ? t(copy) : code) : null)
     }
     return h(Modal, {

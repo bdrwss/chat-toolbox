@@ -2,6 +2,7 @@
 /** Browser check: /advisor and /review slash commands mount in a live DSH Web. */
 import assert from 'node:assert/strict'
 import { evaluate, navigate, pressKey, typeInto, waitFor, withIsolatedPage } from './lib/cdp.mjs'
+import { toolSwitchDialog } from './smoke.mjs'
 
 const COMPOSER = '[data-composer-input]'
 
@@ -53,20 +54,85 @@ export async function run(address, fixture, prepareReview) {
       await pressKey(cdp, 'Space')
       await waitFor(cdp, () => document.querySelectorAll('[data-model-menu-media]:enabled').length === 3, { label: 'available media' })
       await click('.dct-menu-back')
-      await waitFor(cdp, s => document.activeElement.matches(s), { args: [entry], label: 'back to multimodal' })
-      await pressKey(cdp, 'Enter')
-      await waitFor(cdp, () => !!document.querySelector('[data-model-menu-media="image"]'), { label: 'media choice persisted' })
-      await click('[data-model-menu-media="image"]')
-      await waitFor(cdp, () => !!document.querySelector('dialog[data-mo-picker-dialog][open] #mo-media-model-menu'), { label: 'image picker' })
-      assert.ok(await evaluate(cdp, () => {
-        const modal = document.querySelector('dialog[data-mo-picker-dialog]')
-        return modal.contains(document.activeElement) && modal.scrollWidth <= modal.clientWidth + 1
-      }), 'picker fits its dialog and owns focus')
+      const inlineRows = () => waitFor(cdp, (entry, toggle) => {
+        const menu = document.querySelector('[data-model-menu][role="menu"]')
+        return menu && !menu.querySelector(entry + ',' + toggle + ',.dct-menu-back,.dct-menu-hint')
+          && [...menu.querySelectorAll('[data-model-menu-media]:enabled')].map(row => row.dataset.modelMenuMedia).join() === 'image,audio,video'
+      }, { args: [entry, toggle], label: 'three direct media rows replace the summary' })
+      await inlineRows()
+      await pressKey(cdp, 'ArrowUp')
+      await waitFor(cdp, () => document.activeElement.dataset.modelMenuMedia === 'video', { label: 'reach direct media rows by keyboard' })
+      const reopen = async () => {
+        await waitFor(cdp, () => !document.querySelector('[data-dsh-media-picker]')
+          && document.activeElement.matches('button[aria-haspopup="menu"][title="advisor-writer"]'), { label: 'return to main model trigger' })
+        await pressKey(cdp, 'Enter')
+        await inlineRows()
+      }
+      const listReads = () => evaluate(cdp, () => performance.getEntriesByType('resource')
+        .filter(entry => ['/api/mo-image/config', '/api/mo-anything/config', '/api/mo-image/dsh-models'].includes(new URL(entry.name).pathname)).length)
+      for (const [kind, name] of [['image', 'Fixture Edit'], ['video', 'Fixture Video'], ['audio', 'Fixture Audio']]) {
+        stage(kind + ' discovery, selection and persistence')
+        const category = '[data-model-menu-media="' + kind + '"]'
+        const picker = '[data-model-menu] [data-dsh-media-picker="' + kind + '"]'
+        const row = picker + ' [role="menuitemradio"]'
+        await click(category)
+        await waitFor(cdp, (s, n) => document.querySelectorAll(s).length === n,
+          { args: [row, kind === 'image' ? 2 : 1], label: kind + ' models from the media directory' })
+        assert.ok(await evaluate(cdp, s => {
+          const panel = document.querySelector(s)
+          return panel.querySelector('[role="searchbox"]') === document.activeElement
+            && panel.textContent.includes('Magpie Advisor Fixture')
+            && !panel.closest('dialog') && panel.scrollWidth <= panel.clientWidth + 1
+        }, picker), 'native grouped picker fits the menu and focuses search')
+        if (kind === 'image') {
+          await pressKey(cdp, 'ArrowDown')
+          await waitFor(cdp, s => document.querySelector(s + '[data-highlighted]')?.textContent === 'Fixture Edit',
+            { args: [row], label: 'keyboard highlight' })
+          await cdp.send('Input.insertText', { text: 'fixture-edit' })
+          await waitFor(cdp, s => document.querySelectorAll(s).length === 1, { args: [row], label: 'filter by model ID' })
+          await pressKey(cdp, 'Enter')
+        } else await click(row)
+        await reopen()
+        await waitFor(cdp, (s, name) => document.querySelector(s)?.title === name, { args: [category, name], label: 'saved media summary' })
+        const before = await listReads()
+        await click(category)
+        await waitFor(cdp, (s, name) => document.querySelector(s + '[aria-checked="true"]')?.textContent === name,
+          { args: [row, name], label: 'checked model on reopen' })
+        assert.equal(await listReads(), before, 'a recent model list opens without fetching it again')
+        if (kind === 'image') {
+          await click(picker + ' [data-ct-icon="refresh"]')
+          await waitFor(cdp, s => !!document.querySelector(s + ' [data-ct-icon="refresh"]:enabled')
+            && !!document.querySelector(s + ' [aria-checked="true"]') && document.activeElement.matches('[role="searchbox"]'),
+          { args: [picker], label: 'manual refresh retains selection and search focus' })
+          assert.equal(await listReads(), before + 2, 'one config read and one provider lookup on manual refresh')
+        }
+        await pressKey(cdp, 'Escape')
+        await reopen()
+      }
+      stage('restoring the nested media menu without reloading the model lists')
       await pressKey(cdp, 'Escape')
-      await waitFor(cdp, () => !document.querySelector('dialog[data-mo-picker-dialog][open]')
-        && document.activeElement.matches('button[aria-haspopup="menu"][title="advisor-writer"]'), { label: 'picker returns to main model trigger' })
+      const { openTools, closeTools } = toolSwitchDialog(cdp)
+      await openTools()
+      await click('[aria-controls="dct-groupModels"]')
+      const inline = '#dsh-mr-all-multimodalMenuInlineEnabled'
+      await waitFor(cdp, s => document.querySelector(s + ':enabled:checked')?.checkVisibility()
+        && !!document.querySelector('#dsh-mr-all-multimodalMenuEnabled:checked'), { args: [inline], label: 'inline mode on by default' })
+      await click(inline)
+      await waitFor(cdp, s => !!document.querySelector('.dct-switch-list[aria-busy=false] ' + s + ':not(:checked)')
+        && !!document.querySelector('#dsh-mr-all-multimodalMenuEnabled:checked'), { args: [inline], label: 'only the layout changed' })
+      await closeTools()
+      await click('button[aria-haspopup="menu"][title="advisor-writer"]')
+      await waitFor(cdp, s => !!document.querySelector(s) && !document.querySelector('[data-model-menu-media]'),
+        { args: [entry], label: 'original multimodal summary restored' })
+      await click(entry)
+      await waitFor(cdp, () => !!document.querySelector('[data-model-menu-media="image"][title="Fixture Edit"]'), { label: 'saved image in submenu' })
+      const before = await listReads()
+      await click('[data-model-menu-media="image"]')
+      await waitFor(cdp, () => !!document.querySelector('[data-dsh-media-picker="image"] [aria-checked=true]'), { label: 'saved selection in nested mode' })
+      assert.equal(await listReads(), before, 'layout changes keep the cached directory')
+      await pressKey(cdp, 'Escape')
       await pressKey(cdp, 'Enter')
-      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'reopened model menu' })
+      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'nested mode persisted' })
       await click(entry)
       await waitFor(cdp, s => !!document.querySelector(s), { args: [toggle], label: 'media controls' })
       await click(toggle)

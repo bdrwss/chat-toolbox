@@ -294,7 +294,8 @@ const format = (...choices) => ({
   labels: Object.fromEntries(choices.map((value) => [value, formatLabels[value] || value]))
 });
 const duration = (value, min, max) => ({
-  label: 'Duration (seconds)', labelZh: '时长（秒）', type: 'number', default: value, min, max, integer: true
+  label: 'Duration (seconds)', labelZh: '时长（秒）', type: 'number', ...(value !== undefined && { default: value }),
+  min, ...(max !== undefined && { max }), integer: true
 });
 const speechLevels = {
   speed: { label: 'Speed', labelZh: '语速', baselineLabel: 'media.normalSpeed' },
@@ -540,10 +541,13 @@ const providers = {
     models: ['kling-4.0', 'kling-2.6', 'kling-2.5-turbo'],
     promptLimit: { 'kling-4.0': 11000, 'kling-2.6': 2500, 'kling-2.5-turbo': 2500 },
     options: {
-      // 取各代模型的交集：4.0 支持 4k/21:9/3-30 秒，2.6 只有 720p|1080p、16:9|9:16|1:1、5|10 秒。
       resolution: resolution('720p', '1080p'),
       ratio: aspectRatio('16:9', '9:16', '1:1'),
       duration: { label: 'Duration (seconds)', labelZh: '时长（秒）', type: 'number', default: 5, choices: [5, 10] }
+    },
+    modelOptionOverrides: {
+      'kling-4.0': { resolution: resolution('720p', '1080p', '4k'), ratio: aspectRatio('16:9', '9:16', '1:1', '21:9'),
+        duration: duration(5, 3, 30) }
     },
     returnFormats: JOB_RETURN_FORMATS, generate: klingVideo
   },
@@ -934,7 +938,11 @@ const providers = {
   'vllm-omni-video': {
     kind: 'video', source: 'local', label: 'vLLM-Omni', website: 'https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/videos_api/',
     baseUrl: 'http://127.0.0.1:8091/v1', optionalKey: true, models: [], modelsPath: '/models', catalogFormat: 'served-model',
-    options: localVideoOptions, returnFormats: JOB_RETURN_FORMATS, generate: videoApiJob
+    // Some /models gateways omit capabilities. Preserve requested values and let the selected backend validate them.
+    options: { ...localVideoOptions, duration: duration(undefined, 1),
+      resolution: { ...textOption('Resolution', '分辨率', 16), group: 'size' },
+      ratio: { ...textOption('Aspect ratio', '宽高比', 16), group: 'size' } },
+    returnFormats: JOB_RETURN_FORMATS, generate: videoApiJob
   },
   'sglang-video': {
     kind: 'video', source: 'local', label: 'SGLang Diffusion', website: 'https://github.com/sgl-project/sglang/blob/main/docs/docs/sglang-diffusion/api/openai_api.mdx',
@@ -1646,6 +1654,7 @@ async function videoApiJob({ client, model, prompt, images, options, providerId,
   const { width, height } = localVideoDimensions(options.size);
   const form = new FormData();
   const fields = { model, prompt, num_frames: options.frames, fps: options.fps, seed: options.seed,
+    duration: options.duration, resolution: options.resolution, ratio: options.ratio,
     ...(width && { size: `${width}x${height}` }) };
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) form.set(key, String(value));
@@ -1663,7 +1672,10 @@ async function videoApiJob({ client, model, prompt, images, options, providerId,
   const job = await waitForJob(() => client.jobJson(jobPath), {
     ...poll, initial, ready: 'completed', pending: ['queued', 'in_progress'], state: (result) => result?.status
   });
-  return client.finalJob(job, () => client.download(job.url || `${jobPath.slice(1)}/content`, 'mp4', { authenticated: true, detect: true }));
+  const result = await client.finalJob(job, () => client.download(job.url || `${jobPath.slice(1)}/content`, 'mp4', { authenticated: true, detect: true }));
+  if (options.duration === 'max' && Number(initial.seconds) > 0) result.duration = Number(initial.seconds);
+  if (options.resolution === 'max' && /^\d+(?:\.\d+)?[pk]$/i.test(initial.resolution)) result.resolution = initial.resolution;
+  return result;
 }
 
 function googleOutput(result, type) {
@@ -2473,7 +2485,7 @@ export async function listMediaModels({ protocol, baseUrl, apiKey, auth, modelsP
   return { models, allModels, filteredCount: allModels.length - models.length, names: Object.fromEntries(entries) };
 }
 
-export async function generateMedia({ providerId, model, schemaModel = model, audioType, prompt, baseUrl, apiKey, auth, credentials = {}, options, optionMappings, speechDelivery, workflow, workflowFormat, request, output, inputOverrides = [],
+export async function generateMedia({ providerId, model, schemaModel = model, optionSpec, audioType, prompt, baseUrl, apiKey, auth, credentials = {}, options, optionMappings, speechDelivery, workflow, workflowFormat, request, output, inputOverrides = [],
   images = [], imageMode: requestedImageMode, imageInput: customImageInput, imageInputJson,
   videos = [], videoInput, videoInputJson, audios = [], referenceFields: savedReferenceFields, sceneLimit = 0, canvasVideo,
   fetch = globalThis.fetch, webSocket = globalThis.WebSocket, signal = AbortSignal.timeout(15 * 60 * 1000), pollIntervalMs, streamOutput = false }) {
@@ -2529,7 +2541,7 @@ export async function generateMedia({ providerId, model, schemaModel = model, au
   const client = requestClient({ baseUrl: baseUrl || preset.baseUrl, headers: provider.headers, connection, fetch, signal, redact,
     httpError: provider.httpError, streamOutput, kind: preset.kind, referenceFields: extraFields.length ? extraFields : undefined,
     output: output ? normalizeMediaOutput(output, preset.kind, returnFormatsOf(provider)) : undefined });
-  const normalized = normalizeOptions(mappedMediaOptionSpec(mediaOptionSpec(preset, schemaModel, type), optionMappings), options);
+  const normalized = normalizeOptions(optionSpec ?? mappedMediaOptionSpec(mediaOptionSpec(preset, schemaModel, type), optionMappings), options);
   if (type === 'speech' && preset.speechDelivery?.option) {
     const delivery = mediaSpeechDelivery(preset, model, speechDelivery);
     if ((speechDelivery && delivery.mode === 'none') || (delivery.voices && !delivery.voices.includes(normalized.voice))) {

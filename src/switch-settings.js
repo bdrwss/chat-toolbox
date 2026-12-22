@@ -1,13 +1,14 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { SWITCHES, evidenceSwitches } from './config/domains.js'
 import { Modal } from './shared/dialog.js'
-import { ChevronIcon, format, SettingsRow, Switch } from './shared/settings-ui.js'
+import { ChevronIcon, format, SettingHint, SettingsRow, Switch } from './shared/settings-ui.js'
 
 const h = React.createElement
 const groups = {
   groupConversation: ['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'workspaceSwitcherEnabled', 'panelPinsEnabled', 'zhEnabled', 'persistentStatusEnabled'],
   groupExtensions: ['enhancerEnabled', 'rewriteEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'connectorImportEnabled'],
-  groupModels: ['modelMenuEnabled', 'effortSliderEnabled', 'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'astraEffortsEnabled', 'astraPersistentEnabled'],
+  groupModels: ['modelMenuEnabled', 'effortSliderEnabled', 'modelLabelEnabled', 'agentTeamEnabled',
+    'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled', 'astraEffortsEnabled', 'astraPersistentEnabled'],
   groupMedia: ['anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
     'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'imageEnabled', 'videoEnabled'],
   groupAdvisor: ['advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorManualFeedbackEnabled', 'advisorContextEnabled', ...evidenceSwitches,
@@ -29,6 +30,8 @@ const dependencies = {
   modelLabelEnabled: 'modelMenuEnabled',
   agentTeamEnabled: 'modelMenuEnabled',
   multimodalMenuEnabled: 'modelMenuEnabled',
+  multimodalMenuInlineEnabled: 'modelMenuEnabled',
+  composerMediaModeEnabled: 'multimodalMenuEnabled',
   advisorModelMenuEnabled: 'modelMenuEnabled',
   advisorManualFeedbackEnabled: 'advisorManualEnabled',
   advisorPinnedHeadersEnabled: 'advisorRecordsEnabled',
@@ -102,7 +105,8 @@ export function SwitchSettings({ t, tools, advisorModel, dsBot, writable, busy, 
     })
   }
 
-  return h(Modal, { title: t('allSwitches'), titleId: 'dsh-mr-all-switches-title', closeLabel: t('close'), onClose },
+  return h(Modal, { title: h('span', { className: 'dsh-mr-title-with-hint' },
+    t('allSwitches'), h(SettingHint, { text: format(t('allSwitchesHint'), { count: SWITCHES.length }) })), titleId: 'dsh-mr-all-switches-title', closeLabel: t('close'), onClose },
     h('div', { className: 'dct-switch-search' },
       h('input', {
         type: 'search', className: 'dsh-ct-hub-search', placeholder: t('switchSearch'), 'aria-label': t('switchSearch'),
@@ -112,8 +116,7 @@ export function SwitchSettings({ t, tools, advisorModel, dsBot, writable, busy, 
       query && h('button', { type: 'button', className: 'dsh-ct-dialog-close', title: t('switchClear'),
         'aria-label': t('switchClear'), onClick: () => { filter(''); search.current?.focus() } }, '×')),
     h('div', { className: 'dct-switch-meta' },
-      h('span', { className: 'dsh-mr-page-sub', role: 'status' },
-        term ? format(t('switchMatches'), { count }) : format(t('allSwitchesHint'), { count: SWITCHES.length })),
+      term && h('span', { className: 'dsh-mr-page-sub', role: 'status' }, format(t('switchMatches'), { count })),
       !writable ? h('span', { role: 'status' }, t('readOnly')) : result && h('span', {
         className: failed ? 'dsh-mr-footer-status-error' : 'dsh-mr-footer-status', role: failed ? 'alert' : 'status',
       }, t(last.key), ' · ', result,

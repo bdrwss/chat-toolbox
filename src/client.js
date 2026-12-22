@@ -607,7 +607,8 @@ function mountToolbox(child) {
     // The registered pane closes over the enabled categories, just like the picker.
     const mediaMenuSections = ['image', 'audio', 'video'].filter((kind) =>
       value[`anything${kind[0].toUpperCase()}${kind.slice(1)}`] !== false)
-    scopes.set('multimodalModelMenu', value.modelMenuEnabled !== false && mediaMenuSections.join(','),
+    scopes.set('multimodalModelMenu', value.modelMenuEnabled !== false && mediaMenuSections.length &&
+      [value.anythingDshProviders !== false, value.composerMediaModeEnabled === true, ...mediaMenuSections].join(','),
       ['configForms'], ctx => mountMultimodalModelMenu(ctx, { sections: mediaMenuSections }))
     // The advisor model picker is its own model-menu feature: a summary row opens
     // a detail pane that writes only the independent advisorModel config field.
