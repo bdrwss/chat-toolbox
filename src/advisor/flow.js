@@ -14,8 +14,8 @@ function view(context, data, offset) {
   }
 }
 
-// Tool results can arrive out of order. The call owns the position, the result
-// supplies only the id used to read the validated record and its assessment.
+// Explicit consultations stay in the native tool-call timeline. Only advisor
+// messages injected by the Host need a separate anchor for their shared record.
 export const advisorEvents = {
   kind: ADVISOR_NODE, target: 'chat',
   match(event) {
@@ -24,18 +24,12 @@ export const advisorEvents = {
     if (type === 'user/message' && data.source?.kind === 'chat-toolbox/advisor' && data.source.advisor?.id) {
       return { id: `message:${data.id}`, role: 'start' }
     }
-    if (type === 'tool/call' && data.name === 'consult_advisor') return { id: `call:${data.callId}`, role: 'start' }
-    if (type === 'tool/result' && data.meta?.advisor?.id && !data.message?.isError) {
-      return { id: `call:${data.message.toolCallId ?? data.message.source?.callId}`, role: 'update' }
-    }
     return null
   },
   start: (_, { event }) => event.data.source?.advisor?.id ?? null,
-  update: (_, { event }) => event.data.meta?.advisor?.id,
   buildViewNode: context => {
-    const id = context.state ?? context.matches[0]?.event.data.meta?.advisor?.id
-    const callId = context.start?.event.data.callId
-    return id || callId ? view(context, { id, callId }, 0.02) : null
+    const id = context.state
+    return id ? view(context, { id }, 0.02) : null
   },
 }
 

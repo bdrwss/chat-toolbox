@@ -41,6 +41,10 @@ function dictionary(value = text()) {
   })
 }
 
+function jsonObject() {
+  return field(() => z.record(z.string(), z.unknown()), { type: 'object', additionalProperties: {} })
+}
+
 function object(fields, strict = false) {
   const entries = Object.entries(fields)
   const properties = Object.fromEntries(entries.map(([name, value]) => [name, value.jsonSchema]))
@@ -184,20 +188,16 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   effortSliderEnabled: optional(bool()),
   modelLabelEnabled: optional(bool()),
   agentTeamEnabled: optional(bool()),
-  multimodalMenuEnabled: optional(bool()),
-  multimodalMenuInlineEnabled: optional(bool()),
-  composerMediaModeEnabled: optional(bool()),
+  imageGenerationEnabled: optional(bool()),
+  videoGenerationEnabled: optional(bool()),
   persistentStatusEnabled: optional(bool()),
   workspaceSwitcherEnabled: optional(bool()),
   panelPinsEnabled: optional(bool()),
   rewriteEnabled: optional(bool()),
   connectorImportEnabled: optional(bool()),
-  anythingDshProviders: optional(bool()),
-  anythingImage: optional(bool()),
-  anythingAudio: optional(bool()),
-  anythingVideo: optional(bool()),
   anythingAudioRead: optional(bool()),
   anythingVideoRead: optional(bool()),
+  proactiveRead: optional(bool()),
   advisorEnabled: optional(bool()),
   advisorModelMenuEnabled: optional(bool()),
   advisorManualEnabled: optional(bool()),
@@ -216,27 +216,34 @@ const uiOptionsResult = resultType('UiOptionsResult', {
   codingDecisionEnabled: optional(bool()), codingFailuresEnabled: optional(bool()),
   codingResumeEnabled: optional(bool()), codingContinuityPanelEnabled: optional(bool()),
   codingDiagnosticsEnabled: optional(bool()),
-  mediaToolScopeEnabled: optional(bool()), mediaPromptScopeEnabled: optional(bool()),
   advisorDedupEnabled: optional(bool()), advisorCompactContextEnabled: optional(bool()),
   acceptanceEnabled: optional(bool()), acceptanceEvidenceEnabled: optional(bool()),
   acceptancePreflightEnabled: optional(bool()), acceptancePanelEnabled: optional(bool()),
   reviewRepairEnabled: optional(bool()), reviewVerificationEnabled: optional(bool()), reviewRecheckEnabled: optional(bool()),
   reviewModel: optional(text()),
-  imageEnabled: optional(bool()),
-  videoEnabled: optional(bool()),
-  imageProvider: optional(text()),
-  imageModel: optional(text()),
-  imageBaseUrl: optional(text()),
-  imageSize: optional(text()),
-  imageCount: optional(field(() => z.number().int().min(1).max(6), { type: 'integer', minimum: 1, maximum: 6 })),
-  videoProvider: optional(text()),
-  videoModel: optional(text()),
-  videoBaseUrl: optional(text()),
-  videoResolution: optional(text()),
-  videoRatio: optional(text()),
-  videoDuration: optional(field(() => z.number().int().min(1), { type: 'integer', minimum: 1 })),
-  mediaOutputDir: optional(text()),
 })
+const mediaModelsRequest = requestType('MediaModelsRequest', () => ({
+  sessionId: nonempty(), kind: choice('image', 'video'),
+}))
+const mediaModel = object({
+  id: nonempty(), name: text(), providerId: optional(nonempty()),
+  outputKind: optional(choice('image', 'video')), optionSpec: optional(jsonObject()),
+})
+const mediaProvider = object({ id: nonempty(), name: text() })
+const mediaGroup = object({ provider: mediaProvider, models: array(mediaModel) })
+const mediaModelsResult = resultType('MediaModelsResult', {
+  scope: choice('provider', 'all'),
+  provider: optional(mediaProvider),
+  groups: optional(array(mediaGroup, 50)),
+  models: array(mediaModel),
+})
+const generateMediaRequest = requestType('GenerateMediaRequest', () => ({
+  sessionId: nonempty(), kind: choice('image', 'video'), providerId: nonempty(), modelId: nonempty(),
+  prompt: boundedText(32000),
+  options: dictionary(field(() => z.union([z.string().max(4096), z.number(), z.boolean()]),
+    { type: ['string', 'number', 'boolean'], maxLength: 4096 })),
+}))
+const generateMediaResult = resultType('GenerateMediaResult', { path: nonempty() })
 const versionsRequest = requestType('VersionsRequest', () => ({ sessionId: nonempty() }))
 const versionsResult = resultType('VersionsResult', {
   currentId: nonempty(),
@@ -626,9 +633,21 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     result: purgeResiduesResult('Paths removed from disk and per-path failures.'),
   },
   uiOptions: {
-    file: 'src/zh/host.js', line: 103,
+    file: 'src/zh/host.js', line: 102,
     description: 'Read the live UI feature toggles derived from the plugin configuration, including every independently switchable toolbox feature and the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator, translatorMode, chatZhDict).',
     result: uiOptionsResult('Feature toggles controlling optional client UI (sidebar activity bar, slash-menu Chinese descriptions), host-side features (Astra efforts, Astra persistent, model menu, connector import), hub tabs, review diagnostics and version timeline, plus user description overrides, the conversation-area Chinese layer (chatZh, chatZhMode, chatZhTarget, chatZhTranslator) and its user dictionary (chatZhDict).'),
+  },
+  mediaModels: {
+    file: 'index.js', line: 420,
+    description: 'Discover image or video generation models across configured providers without exposing credentials.',
+    request: mediaModelsRequest('Session and generation kind to query.'),
+    result: mediaModelsResult('All discovered generation models grouped by provider, with optional parameter capabilities.'),
+  },
+  generateMedia: {
+    file: 'index.js', line: 427,
+    description: 'Generate one image or video directly through the selected provider for the authorized session.',
+    request: generateMediaRequest('Session, selected provider model, text prompt and declared options.'),
+    result: generateMediaResult('Workspace-relative path to the saved media.'),
   },
   versions: {
     file: 'src/host/recall.js', line: 134,
@@ -637,34 +656,34 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     result: versionsResult('A connected, authorised conversation history.'),
   },
   codeReview: {
-    file: 'index.js', line: 405,
+    file: 'index.js', line: 386,
     description: 'Review the current workspace uncommitted git diff with a one-shot model call, without staging, writing, or posting a Session message.',
     request: codeReviewRequest('Session whose workspace to review, an optional review focus, and an optional model route override.'),
     result: codeReviewResult('The review text, whether changes were found, and the model route used.'),
   },
   continuityReport: {
-    file: 'index.js', line: 431,
+    file: 'index.js', line: 412,
     description: 'View, schedule a one-time restore or clear authorized task records.',
     request: continuityRequest('Active session and snapshot action.'), result: continuityResult('Bounded task records.'),
   },
   codingReport: {
-    file: 'index.js', line: 425,
+    file: 'index.js', line: 406,
     description: 'Read aggregate counters for one authorized live session.',
     request: codingRequest('Active session.'), result: codingResult('Aggregate counts without model inputs.'),
   },
   acceptanceReport: {
-    file: 'index.js', line: 421,
+    file: 'index.js', line: 402,
     description: 'Read the current authorized task checklist and evidence references.',
     request: acceptanceRequest('Active session.'), result: acceptanceResult('Bounded checklist snapshot.'),
   },
   reviewFeedback: {
-    file: 'index.js', line: 417,
+    file: 'index.js', line: 398,
     description: 'Check selected findings with the session model without tools.',
     request: reviewFeedbackRequest('Session and explicitly confirmed Host finding IDs.'),
     result: reviewFeedbackResult('Independent assessments for the selected findings.'),
   },
   advisorReview: {
-    file: 'index.js', line: 400,
+    file: 'index.js', line: 381,
     description: 'Ask the selected advisor for a read-only review. Manual feedback to the main model requires an explicit setting.',
     request: advisorReviewRequest('The authorized session, a question and an optional route override. Legacy client history is ignored.'),
     result: advisorReviewResult('Advice, model route, elapsed time and optional main-model delivery receipt.'),
@@ -676,83 +695,83 @@ const chatToolbox = methods('chatToolbox', 'index.js', {
     result: restoreVersionResult('Session to navigate to.'),
   },
   scanSlash: {
-    file: 'src/zh/host.js', line: 137,
+    file: 'src/zh/host.js', line: 135,
     description: 'List every slash-menu row (commands + skills) for a session with its source description.',
     request: scanSlashRequest('Optional session whose command catalog and skill catalog to scan.'),
     result: scanSlashResult('All slash-menu rows with source group, name, and source description.'),
   },
   translateSlash: {
-    file: 'src/zh/host.js', line: 220,
+    file: 'src/zh/host.js', line: 218,
     description: 'Machine-translate untranslated slash descriptions to Simplified Chinese via the translator service.',
     request: translateSlashRequest('The untranslated rows to translate.'),
     result: translateSlashResult('Chinese translations keyed by source group and name.'),
   },
   translateChat: {
-    file: 'src/zh/host.js', line: 280,
+    file: 'src/zh/host.js', line: 278,
     description: 'Machine-translate conversation row fragments to Simplified Chinese via the translator service, one result per fragment.',
     request: translateChatRequest('Conversation fragments to translate, optional target language tag, and optional active session for paid routes.'),
     result: translateChatResult('Per-fragment Chinese translations (zh: null with an error code when one fragment failed) plus the skipped count.'),
   },
   saveSlashOverrides: {
-    file: 'src/zh/host.js', line: 354,
+    file: 'src/zh/host.js', line: 352,
     description: 'Merge description overrides into the user slash-zh.json dictionary and return the merged map.',
     request: saveSlashOverridesRequest('Dictionary entries (name or source:name to Chinese text) to merge and persist.'),
     result: saveSlashOverridesResult('The merged override dictionary after persisting.'),
   },
   hubStatus: {
-    line: 348,
+    line: 329,
     description: 'Report which expert and skill sources the running DSH exposes, with counts where available.',
     result: hubStatus('Availability of the agent-preset registry, skill registry and Session-addressed catalog.'),
   },
   expertsOverview: {
-    line: 361,
+    line: 342,
     description: 'Read the expert tab: the Host presets and the plugin own experts, each with its registration state.',
     result: expertsOverview('Availability of the preset registry, the Host presets it declares, and the plugin experts with their state.'),
   },
   expertsRead: {
-    line: 365,
+    line: 346,
     description: 'Read one preset YAML composition, or one stored expert with its persona prompt.',
     request: expertsReadRequest('Preset or expert id. Specify kind to disambiguate matching ids. Omission keeps expert priority.'),
     result: expertsReadResult('One preset composition or one stored expert, distinguished by kind.'),
   },
   expertsSave: {
-    line: 369,
+    line: 350,
     description: 'Create or replace one expert, persist it, and register it as a preset.',
     request: expertsSaveRequest('The expert to store; invalid input comes back as per-field errors.'),
     result: expertsSaveResult('The stored expert with its registration state.'),
   },
   expertsRemove: {
-    line: 373,
+    line: 354,
     description: 'Delete one expert and withdraw its preset registration.',
     request: expertsRemoveRequest('Expert id to delete.'),
     result: expertsRemoveResult('Removal confirmation.'),
   },
   skillsOverview: {
-    line: 377,
+    line: 358,
     description: 'List global, current preset and loaded project skills with ownership flags.',
     request: skillsOverviewRequest('Optional Session id and working directory that select the skill view.'),
     result: skillsOverview('The user skill root, discovery source, and visible skills.'),
   },
   skillsRead: {
-    line: 381,
+    line: 362,
     description: 'Read one visible skill instruction file, capped for preview.',
     request: skillsReadRequest('Skill name, optional Session scope and project identifier from the catalog.'),
     result: skillsReadResult('Skill metadata and, for a local file, its bounded text content.'),
   },
   skillsSave: {
-    line: 385,
+    line: 366,
     description: 'Add a skill under the user DSH skill root and record its ownership.',
     request: skillsSaveRequest('Skill name, description, optional when-to-use and invocation flags, and Markdown body.'),
     result: skillsSaveResult('The written skill name and absolute SKILL.md path.'),
   },
   skillsRemove: {
-    line: 389,
+    line: 370,
     description: 'Delete one skill created by this plugin; unmanaged skills are refused.',
     request: skillsRemoveRequest('Skill name to delete.'),
     result: skillsRemoveResult('Removal confirmation and whether the skill directory itself was removed.'),
   },
   reviewTools: {
-    line: 393,
+    line: 374,
     description: 'Check the Host PATH for gh and glab without running either command.',
     result: resultType('ReviewToolsResult', { gh: bool(), glab: bool() })('Presence of the default GitHub and GitLab command names.'),
   },

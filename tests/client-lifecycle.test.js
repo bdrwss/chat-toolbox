@@ -11,7 +11,8 @@ const off = {
   modelMenuEnabled: false, effortSliderEnabled: false, modelLabelEnabled: false, agentTeamEnabled: false,
   persistentStatusEnabled: false, workspaceSwitcherEnabled: false, panelPinsEnabled: false, rewriteEnabled: false,
   advisorEnabled: false,
-  anythingDshProviders: false, anythingImage: false, anythingAudio: false, anythingVideo: false, anythingAudioRead: false, anythingVideoRead: false,
+  anythingAudioRead: false, anythingVideoRead: false,
+  imageGenerationEnabled: false, videoGenerationEnabled: false,
 }
 
 // A traceable slot service gives every subscription to the real calling Cordis fiber.
@@ -40,12 +41,15 @@ async function harness(t, { forms = true, loading = false, connectors = false, a
   }
   if (advisor) {
     chatToolbox.advisorReview = advisor.review
-    root.provide('modelDirectories', { directoryFor: () => advisor.directory })
     root.provide('inputTriggers', { registerSource(source) {
       advisor.triggers.set(source.name, source)
       return () => advisor.triggers.delete(source.name)
     } })
   }
+  const emptyDirectory = { store: {
+    subscribe: () => () => {}, getSnapshot: () => ({ groups: [], current: null, status: 'ready' }),
+  }, load: async () => ({}) }
+  root.provide('modelDirectories', { directoryFor: () => advisor?.directory ?? emptyDirectory })
   const promptEnhancer = {}
   const official = {}
   root.provide('remote', { chatToolbox, promptEnhancer, connectors: official, async $mount(remote) {
@@ -98,62 +102,6 @@ async function harness(t, { forms = true, loading = false, connectors = false, a
   }
 }
 
-test('all media category transitions keep the menu, settings and picker in sync without a reload', async t => {
-  const h = await harness(t)
-  const kinds = ['image', 'audio', 'video']
-  const show = async mask => {
-    h.save({ modelMenuEnabled: true, multimodalMenuEnabled: true,
-      anythingImage: !!(mask & 1), anythingAudio: !!(mask & 2), anythingVideo: !!(mask & 4) })
-    await settle()
-  }
-  for (let from = 0; from < 8; from++) {
-    for (let to = 0; to < 8; to++) {
-      await show(from)
-      await show(to)
-      const expected = kinds.filter((_, index) => to & (1 << index))
-      const menu = h.slots.get('conversation.input.model.options/chat-toolbox-multimodal')
-      const picker = h.slots.get('shell.overlay/mo-anything-media-model-host')
-      assert.deepEqual(menu?.inject().sections ?? [], expected, `menu ${from} → ${to}`)
-      assert.deepEqual(kinds.filter(kind => h.slots.has('conversation.input.model.pane/chat-toolbox-multimodal-' + kind)), expected)
-      assert.deepEqual(picker?.inject().sections.map(section => section.kind) ?? [], expected)
-      assert.deepEqual(kinds.filter(kind => h.slots.has('settings.models.footer/chat-toolbox-models-' + kind)), expected)
-    }
-  }
-  assert.deepEqual(h.duplicate, [])
-  assert.deepEqual(h.writes, [])
-})
-
-test('switching between inline and nested media keeps the same model directories', async t => {
-  const h = await harness(t)
-  const tools = { modelMenuEnabled: true, multimodalMenuEnabled: true, anythingDshProviders: true, anythingImage: true }
-  const menu = () => h.slots.get('conversation.input.model.options/chat-toolbox-multimodal')?.inject()
-  h.save(tools)
-  await settle()
-  const { catalogs } = menu()
-  for (const multimodalMenuInlineEnabled of [false, true]) {
-    h.save({ ...tools, multimodalMenuInlineEnabled })
-    await settle()
-    assert.equal(menu().catalogs, catalogs)
-    assert.equal(menu().form.getSnapshot().value.multimodalMenuInlineEnabled, multimodalMenuInlineEnabled)
-  }
-  h.save({ ...tools, modelMenuEnabled: false })
-  await settle()
-  assert.equal(menu(), undefined)
-  assert.ok(!h.slots.has('conversation.input.model.pane/chat-toolbox-multimodal-image'))
-})
-
-test('the picker follows provider reuse even when the visible categories stay the same', async t => {
-  const h = await harness(t)
-  for (const anythingDshProviders of [false, true, false]) {
-    h.save({ anythingDshProviders, anythingImage: true })
-    await settle()
-    for (const slot of ['shell.overlay/mo-anything-media-model-host', 'settings.models.footer/chat-toolbox-models-image']) {
-      assert.equal(h.slots.get(slot).inject().dshEnabled, anythingDshProviders)
-    }
-  }
-  assert.deepEqual(h.duplicate, [])
-})
-
 test('coding tools keep one slot for either independent panel and release it when both are off', async t => {
   const h = await harness(t)
   for (const [checklist, panel, records] of [[true, true, false], [true, true, true], [true, false, true], [false, true, false], [false, false, false]]) {
@@ -168,21 +116,30 @@ test('coding tools keep one slot for either independent panel and release it whe
   assert.deepEqual(h.writes, [])
 })
 
+test('image and video generation switches own one composer entry independently', async t => {
+  const h = await harness(t)
+  const key = 'conversation.input.left/chat-toolbox-media-mode'
+  assert.equal(h.slots.has(key), false)
+  h.save({ imageGenerationEnabled: true })
+  await settle()
+  assert.deepEqual(h.slots.get(key).inject('s').sections, ['image'])
+  h.save({ imageGenerationEnabled: false, videoGenerationEnabled: true })
+  await settle()
+  assert.deepEqual(h.slots.get(key).inject('s').sections, ['video'])
+  h.save({ imageGenerationEnabled: true, videoGenerationEnabled: true })
+  await settle()
+  assert.deepEqual(h.slots.get(key).inject('s').sections, ['image', 'video'])
+  h.save({})
+  await settle()
+  assert.equal(h.slots.has(key), false)
+  assert.deepEqual(h.duplicate, [])
+})
+
 test('live form mounts each feature once, applies newer switches before a late poll and unloads everything', async t => {
   const h = await harness(t)
   assert.deepEqual(h.mounts, ['dsh-chat-toolbox'])
-  assert.deepEqual([...h.locales], ['chat-toolbox', 'chat-toolbox-anything'])
-  assert.ok(h.slots.has('conversation.chat.turnTail/chat-toolbox-media-previews'))
-  assert.equal(h.slots.has('shell.overlay/mo-anything-media-model-host'), false)
-  assert.ok(h.slots.has('settings.models.footer/chat-toolbox-legacy-media'))
-  assert.equal(h.slots.size, 8)
-  h.save({ anythingAudio: true })
-  await settle()
-  assert.ok(h.slots.has('settings.models.footer/chat-toolbox-models-audio'))
-  assert.ok(h.slots.has('shell.overlay/mo-anything-media-model-host'))
-  assert.equal(h.slots.has('conversation.input.right/mo-anything-model-seat'), false)
-  assert.ok(h.slots.has('tool.call.toolview/media_generate_image'))
-  assert.ok(h.slots.has('tool.call.toolview/media_generate_video'))
+  assert.deepEqual([...h.locales], ['chat-toolbox'])
+  assert.equal(h.slots.size, 3)
   assert.equal(h.slots.has('conversation.composer.dock/chat-toolbox-persistent-status'), false)
   assert.equal(getChatZhLive().enabled, false)
   h.save({ recallEnabled: true, versionTimelineEnabled: true, sidebarActivityBar: true, enhancerEnabled: true },
@@ -214,13 +171,13 @@ test('live form mounts each feature once, applies newer switches before a late p
   assert.equal(h.slots.has('main/chat-toolbox-hub'), false)
   assert.ok(h.slots.has('plugins.tab/chat-toolbox-experts'))
   assert.ok(h.slots.has('plugins.tab/chat-toolbox-skills'))
-  assert.equal(h.slots.size, 10)
+  assert.equal(h.slots.size, 5)
   assert.equal(h.styles.has('data-dsh-toolbox-activity-bar'), false)
-  assert.deepEqual([...h.locales], ['chat-toolbox', 'chat-toolbox-anything'])
+  assert.deepEqual([...h.locales], ['chat-toolbox'])
   assert.deepEqual(h.duplicate, [])
   h.save({})
   await settle()
-  assert.equal(h.slots.size, 8)
+  assert.equal(h.slots.size, 3)
   await h.dispose()
   assert.equal(h.signal.aborted, true)
   assert.equal(h.releases, 1)
@@ -254,15 +211,14 @@ test('without config forms a Host reply alone controls feature mounting', async 
   assert.deepEqual([...h.slots.keys()], [])
   h.poll.resolve({ ...off, recallEnabled: true, zhEnabled: false })
   await settle()
-  assert.equal(h.slots.size, 9)
-  assert.ok(h.slots.has('tool.call.toolview/media_generate_image'))
+  assert.equal(h.slots.size, 5)
   assert.ok(h.slots.has('conversation.chat.node/steering'))
   assert.equal(h.slots.has('settings.section/chat-toolbox'), false)
   await h.dispose()
   assert.equal(h.slots.size, 0)
 })
 
-test('independent advisor switches own the picker, request trigger and both record slots', async t => {
+test('independent advisor switches own the picker, request trigger and native record slots', async t => {
   const triggers = new Map(), calls = []
   const result = { id: 'opinion', text: 'advice', provider: 'p', model: 'm' }
   const h = await harness(t, { advisor: { triggers, review: async request => {
@@ -271,15 +227,16 @@ test('independent advisor switches own the picker, request trigger and both reco
   } } })
   const dock = 'conversation.input.dock/chat-toolbox-advisor-dock'
   const tail = 'conversation.chat.node/chat-toolbox-advisor'
+  const tool = 'tool.call.toolview/consult_advisor'
   const menu = 'conversation.input.model.options/chat-toolbox-advisor-model'
   const pane = 'conversation.input.model.pane/advisor-model'
   const source = () => triggers.get('chat-toolbox-advisor')
   const config = { advisorEnabled: true, modelMenuEnabled: true, reviewEnabled: false }
-  const present = () => [menu, pane, dock, tail].map(key => h.slots.has(key))
-  assert.deepEqual(present(), [false, false, false, false])
+  const present = () => [menu, pane, dock, tail, tool].map(key => h.slots.has(key))
+  assert.deepEqual(present(), [false, false, false, false, false])
   h.save(config)
   await settle()
-  assert.deepEqual(present(), [true, true, true, true])
+  assert.deepEqual(present(), [true, true, true, true, true])
   assert.ok(source())
   assert.ok(h.styles.has('data-dct-advisor-records'))
   assert.equal(h.slots.get(tail).inject().pinned, true)
@@ -303,21 +260,21 @@ test('independent advisor switches own the picker, request trigger and both reco
   h.save({ ...config, advisorManualEnabled: false, advisorSmartEnabled: true })
   await settle()
   assert.equal(source(), undefined)
-  assert.deepEqual(present(), [true, true, true, true])
+  assert.deepEqual(present(), [true, true, true, true, true])
   h.save({ ...config, advisorModelMenuEnabled: false })
   await settle()
   assert.ok(source())
-  assert.deepEqual(present(), [false, false, true, true])
+  assert.deepEqual(present(), [false, false, true, true, true])
   h.save({ ...config, advisorRecordsEnabled: false })
   await settle()
   assert.ok(source())
-  assert.deepEqual(present(), [true, true, false, false])
+  assert.deepEqual(present(), [true, true, false, false, false])
   assert.deepEqual(journal.read('a'), [])
   assert.equal(h.styles.has('data-dct-advisor-records'), false)
   h.save({ ...config, advisorEnabled: false })
   await settle()
   assert.equal(source(), undefined)
-  assert.deepEqual(present(), [false, false, false, false])
+  assert.deepEqual(present(), [false, false, false, false, false])
   assert.deepEqual(h.duplicate, [])
   await h.dispose()
 })

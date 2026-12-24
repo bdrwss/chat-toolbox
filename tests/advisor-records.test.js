@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import React from 'react'
+import React, { useState } from 'react'
 import renderer from 'react-test-renderer'
-import { AdvisorDock, AdvisorRecord, AdvisorFlowRecord, decisionState } from '../src/advisor/records.js'
+import { AdvisorDock, AdvisorRecord, AdvisorFlowRecord, AdvisorToolView, decisionState } from '../src/advisor/records.js'
 import { createAdvisorController, createAdvisorJournal } from '../src/advisor/client.js'
 import { commonEn, commonZh } from '../src/locale/toolbox.js'
 import { TRIGGERS } from '../src/host/advisor-state.js'
@@ -16,31 +16,48 @@ const t = (key, params = {}) => {
 }
 const opinion = { id: 'review', turn: 2, live: true, trigger: 'decision', reason: 'Do these tests cover races?',
   provider: 'p', model: 'model/name', elapsedMs: 1347, status: 'pending', text: 'Verify the retry.\n<script>untrusted</script>' }
+function Disclosure({ title, open, expandable, onToggle, collapsedContent, headerAccessory, keepContentWhenOpen, children }) {
+  return h('div', { className: 'dct-native-disclosure', 'data-open': open || undefined },
+    h('button', { className: 'dct-native-toggle', type: 'button', disabled: !expandable,
+      'aria-expanded': expandable ? open : undefined, onClick: onToggle }, title),
+    (keepContentWhenOpen || !open) && collapsedContent, headerAccessory, open && children)
+}
+const shared = { Disclosure, icon: null }
+const openDisclosure = () => ({ expanded: true, toggle() {} })
+const closedDisclosure = () => ({ expanded: false, toggle() {} })
+function useNativeDisclosure() {
+  const [expanded, setExpanded] = useState(false)
+  return { expanded, toggle: () => setExpanded(open => !open) }
+}
 function render(element) {
   let tree
   act(() => { tree = renderer.create(element) })
   return tree
 }
 
-test('all review reasons, bilingual labels and decisions render as selectable text without guessing acceptance', () => {
+test('all review reasons, bilingual labels and decisions render inside the shared disclosure as selectable text', () => {
   assert.equal(decisionState(opinion), 'pending')
   assert.equal(decisionState({ ...opinion, live: false }), 'unassessed')
   for (const trigger of TRIGGERS) {
-    const tree = render(h(AdvisorRecord, { row: { ...opinion, trigger }, t }))
+    const tree = render(h(AdvisorRecord, { ...shared, useDisclosure: openDisclosure, row: { ...opinion, trigger }, t }))
     assert.equal(tree.root.findAllByType('script').length, 0)
+    assert.equal(tree.root.findAllByType('details').length, 0)
     const fields = tree.root.findAllByType('dd').map(field => field.children.join(''))
     assert.equal(fields[0], 'p/model/name')
     assert.ok(fields[1].includes(opinion.reason))
     assert.equal(fields[2], opinion.text)
     assert.equal(tree.root.findByProps({ className: 'dct-advice-time' }).children[0], '1.3 秒')
-    assert.equal(tree.root.findByType('details').props.open, undefined)
+    const row = tree.root.findByType(Disclosure)
+    assert.equal(row.props.expandOnRowClick, true)
+    assert.equal(row.props.keepContentWhenOpen, true)
+    assert.equal(row.props.open, true)
     act(() => tree.unmount())
   }
   for (const state of ['private', 'pending', 'accepted', 'partial', 'rejected', 'failed', 'timeout', 'unassessed', 'running']) {
     const decided = ['accepted', 'partial', 'rejected'].includes(state)
     const row = { ...opinion, status: decided || state === 'unassessed' ? 'pending' : state,
       live: state !== 'unassessed', decision: decided ? state : null, elapsedMs: 9, assessment: decided ? 'Why' : '' }
-    const tree = render(h(AdvisorRecord, { row, t }))
+    const tree = render(h(AdvisorRecord, { ...shared, useDisclosure: openDisclosure, row, t }))
     assert.equal(tree.root.findByProps({ 'data-state': state }).children[0], t('advisor.state.' + state))
     assert.equal(tree.root.findByProps({ className: 'dct-advice-time' }).children[0], '9 毫秒')
     assert.equal(tree.root.findAllByType('dt').some(node => node.children.includes(t('advisor.field.assessment'))), decided)
@@ -51,32 +68,29 @@ test('all review reasons, bilingual labels and decisions render as selectable te
 test('the collapsed summary keeps a full long model and never invents missing or invalid elapsed time', () => {
   const model = 'a'.repeat(84)
   for (const elapsedMs of [undefined, -1, NaN, 0]) {
-    const tree = render(h(AdvisorRecord, { row: { ...opinion, model, elapsedMs }, t }))
-    const header = tree.root.findByType('summary')
-    assert.deepEqual(header.findByProps({ className: 'dct-advice-model' }).children, [model])
-    assert.equal(header.findAllByProps({ className: 'dct-advice-time' }).length, elapsedMs === 0 ? 1 : 0)
+    const tree = render(h(AdvisorRecord, { ...shared, useDisclosure: closedDisclosure, row: { ...opinion, model, elapsedMs }, t }))
+    assert.deepEqual(tree.root.findByProps({ className: 'dct-advice-model' }).children, [model])
+    assert.equal(tree.root.findAllByProps({ className: 'dct-advice-time' }).length, elapsedMs === 0 ? 1 : 0)
+    assert.equal(tree.root.findAllByType('dd').length, 0)
     act(() => tree.unmount())
   }
 })
 
-test('Escape returns focus to the summary and records follow the right turn or local session only', () => {
+test('the supplied disclosure hook owns expansion and records follow the right turn or local session only', () => {
   const journal = createAdvisorJournal()
   journal.add('other', { ...opinion, id: 'other-session', text: 'other-secret' })
   journal.add('here', { ...opinion, trigger: 'manual', turn: undefined })
   let rows = []
   const useProjection = name => { assert.equal(name, 'toolboxAdvisor'); return rows }
-  const dock = () => h(AdvisorDock, { journal, sessionId: 'here', useProjection, t })
+  const dock = () => h(AdvisorDock, { ...shared, useDisclosure: useNativeDisclosure, journal, sessionId: 'here', useProjection, t })
   const tree = render(dock())
-  assert.equal(tree.root.findAllByType('details').length, 1)
+  assert.equal(tree.root.findAllByType(Disclosure).length, 1)
   assert.doesNotMatch(JSON.stringify(tree.toJSON()), /other-secret/)
-  let focused = false, stopped = false
-  const target = { open: true, querySelector: () => ({ focus() { focused = true } }) }
-  const keyDown = tree.root.findByType('details').props.onKeyDown
-  keyDown({ key: 'Tab', currentTarget: target })
-  assert.equal(target.open, true)
-  keyDown({ key: 'Escape', currentTarget: target, stopPropagation() { stopped = true }, preventDefault() {} })
-  assert.equal(target.open, false)
-  assert.ok(focused && stopped)
+  const disclosure = tree.root.findByType(Disclosure)
+  assert.equal(disclosure.props.open, false)
+  act(() => tree.root.findByProps({ className: 'dct-native-toggle' }).props.onClick())
+  assert.equal(tree.root.findByType(Disclosure).props.open, true)
+  assert.equal(tree.root.findAllByType('dd').length > 0, true)
   rows = [opinion]
   act(() => tree.update(dock()))
   assert.equal(tree.toJSON(), null)
@@ -84,11 +98,11 @@ test('Escape returns focus to the summary and records follow the right turn or l
   rows = [{ ...opinion, live: false }]
   act(() => tree.update(dock()))
   assert.equal(tree.toJSON(), null)
-  const tail = id => h(AdvisorFlowRecord, { node: { data: { id } }, sessionId: 'here', journal, useProjection, t })
+  const tail = id => h(AdvisorFlowRecord, { ...shared, node: { data: { id } }, sessionId: 'here', journal, useProjection, t })
   act(() => tree.update(tail(1)))
   assert.equal(tree.toJSON(), null)
   act(() => tree.update(tail(opinion.id)))
-  assert.equal(tree.root.findAllByType('details').length, 1)
+  assert.equal(tree.root.findAllByType(Disclosure).length, 1)
   assert.equal(tree.root.findByProps({ 'data-state': 'unassessed' }).children[0], '未评估')
   act(() => tree.unmount())
 })
@@ -99,24 +113,49 @@ test('two records with the same trigger each own their summary and scrollable bo
   }))
   const journal = createAdvisorJournal()
   const tail = pinned => h(React.Fragment, null, rows.map(row => h(AdvisorFlowRecord, {
-    node: { data: { id: row.id } }, key: row.id, journal, sessionId: 'here', useProjection: () => [...rows].reverse(), t, pinned,
+    ...shared, useDisclosure: openDisclosure, node: { data: { id: row.id } }, key: row.id,
+    journal, sessionId: 'here', useProjection: () => [...rows].reverse(), t, pinned,
   })))
   const tree = render(tail(true))
   const cards = tree.root.findAllByProps({ className: 'dct-advice-row' })
   assert.equal(cards.length, 2)
   cards.forEach((card, index) => {
-    const details = card.findByType('details')
-    const body = details.findByProps({ className: 'dct-advice-body' })
-    assert.deepEqual(details.children.map(child => child.type), ['summary', 'div'])
+    const body = card.findByProps({ className: 'dct-advice-body' })
     assert.equal(body.props.tabIndex, 0)
-    assert.ok(body.props['aria-labelledby'])
-    assert.equal(body.props['aria-labelledby'], details.findByType('summary').props.id)
+    assert.equal(body.props['aria-label'], t('advisor.title'))
     assert.ok(body.findAllByType('dd').some(field => field.children.includes(rows[index].text)))
   })
-  act(() => tree.update(tail(false)))
-  assert.equal(tree.root.findAllByProps({ className: 'dct-advice-body' }).length, 0)
-  assert.equal(tree.root.findAllByType('details').length, 2)
-  act(() => tree.unmount())
+  const closed = render(h(React.Fragment, null, rows.map(row => h(AdvisorRecord, {
+    ...shared, useDisclosure: closedDisclosure, key: row.id, row, t, pinned: false,
+  }))))
+  assert.equal(closed.root.findAllByProps({ className: 'dct-advice-body' }).length, 0)
+  assert.equal(closed.root.findAllByType(Disclosure).length, 2)
+  act(() => { closed.unmount(); tree.unmount() })
+})
+
+test('native advisor tool rows track projected assessments, preparing state and raw errors', () => {
+  const running = { args: { text: key => key === 'reason' ? 'Check the plan' : undefined } }
+  const props = { ...shared, useDisclosure: openDisclosure, callId: 'call', t, useProjection: () => [] }
+  const preparing = render(h(AdvisorToolView, { ...props, phase: 'preparing', block: running }))
+  assert.equal(preparing.root.findByType(Disclosure).props.expandable, false)
+  act(() => preparing.unmount())
+  const started = render(h(AdvisorToolView, { ...props, phase: 'start', block: running }))
+  assert.equal(started.root.findByProps({ 'data-state': 'running' }).children[0], '咨询中')
+  assert.equal(started.root.findByType(Disclosure).props.running, true)
+  assert.ok(started.root.findAllByType('dd').some(field => field.children.join('').includes('Check the plan')))
+  act(() => started.unmount())
+  const result = { ...running, kind: 'tool-result', content: [{ type: 'text', text: 'Advice' }], isError: false,
+    meta: { advisor: opinion } }
+  const assessed = render(h(AdvisorToolView, { ...props, phase: 'result', block: result,
+    useProjection: () => [{ ...opinion, callId: 'call', decision: 'accepted', assessment: 'Verified' }] }))
+  assert.equal(assessed.root.findByProps({ 'data-state': 'accepted' }).children[0], '已采纳')
+  assert.ok(assessed.root.findAllByType('dd').some(field => field.children.includes('Verified')))
+  act(() => assessed.unmount())
+  const failed = render(h(AdvisorToolView, { ...props, phase: 'result', block: { ...result, meta: undefined,
+    isError: true, error: { name: 'Error', code: 'unavailable' }, content: [{ type: 'text', text: 'Raw failure' }] } }))
+  assert.equal(failed.root.findByProps({ 'data-state': 'failed' }).children[0], '咨询失败')
+  assert.ok(failed.root.findAllByType('dd').some(field => field.children.includes('Raw failure')))
+  act(() => failed.unmount())
 })
 
 test('manual reviews can be canceled, retried after errors and dismissed without stale messages', async () => {
@@ -129,7 +168,7 @@ test('manual reviews can be canceled, retried after errors and dismissed without
     return job.promise
   } })
   const ask = (signal, envelope) => controller.matchEnter({ sessionId: 's' }, '/advisor Q', signal, envelope)
-  const tree = render(h(AdvisorDock, { sessionId: 's', journal, useProjection: () => undefined, t }))
+  const tree = render(h(AdvisorDock, { ...shared, sessionId: 's', journal, useProjection: () => undefined, t }))
   await assert.rejects(ask(undefined, { attachments: 1 }), /附件/)
   assert.equal(runs.length, 0)
   await act(async () => { await ask(); await ask() })

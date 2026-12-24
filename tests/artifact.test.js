@@ -15,7 +15,7 @@ test('browser artifact is a self-contained loader with only baseline externals',
     assert.ok(artifact.includes(`require("${name}")`), `expected external require("${name}")`)
   }
   for (const forbidden of [
-    '/api/mo-image/update',
+    '/api/mo-image/', '/api/mo-anything/', 'settings.models.footer', 'media_generate_', 'chat-toolbox-multimodal',
     '@deepseek-ai/dsh-client-ui-chat',
     '@deepseek-ai/dsh-client-ui-conversation',
     '@deepseek-ai/dsh-client-ui-workspace',
@@ -40,13 +40,14 @@ test('browser artifact is a self-contained loader with only baseline externals',
   }
   for (const slot of [
     'conversation.chat.node',
+    'tool.call.toolview',
     'conversation.chat.user.content',
     'conversation.input.dock',
     'conversation.input.right',
+    'conversation.input.left',
     'conversation.session.header.utilities',
     'shell.overlay',
     'settings.general.item',
-    'settings.models.footer',
     'settings.section',
   ]) {
     assert.ok(artifact.includes(slot), `expected slot reference: ${slot}`)
@@ -59,6 +60,7 @@ test('browser artifact is a self-contained loader with only baseline externals',
     'prompt-enhancer.button',
     'dsh-pe-spinner',
     'dsh-pe-button',
+    'chat-toolbox-media-mode',
     'dsh-mr-toast',
     'DSH_REF_',
   ]) {
@@ -99,7 +101,6 @@ test('manifest, icon, locales, and detail docs satisfy DSH bundle constraints', 
     '@deepseek-ai/dsh-client-ui-workspace',
     '@deepseek-ai/dsh-client-ui-settings',
     '@deepseek-ai/dsh-client-ui-settings-general',
-    '@deepseek-ai/dsh-client-ui-settings-models',
   ]) {
     assert.ok(manifest.dsh.client.inject.includes(dep), `missing client inject: ${dep}`)
   }

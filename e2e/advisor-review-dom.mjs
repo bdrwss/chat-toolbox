@@ -2,7 +2,6 @@
 /** Browser check: /advisor and /review slash commands mount in a live DSH Web. */
 import assert from 'node:assert/strict'
 import { evaluate, navigate, pressKey, typeInto, waitFor, withIsolatedPage } from './lib/cdp.mjs'
-import { toolSwitchDialog } from './smoke.mjs'
 
 const COMPOSER = '[data-composer-input]'
 
@@ -39,107 +38,6 @@ export async function run(address, fixture, prepareReview) {
       .some(button => !local || button.title.includes('advisor-writer')), { args: [!!fixture], label: 'ready model menu' })
     await evaluate(cdp, local => [...document.querySelectorAll('button[aria-haspopup="menu"][aria-busy][title]:not([disabled])')]
       .find(button => !local || button.title.includes('advisor-writer')).click(), !!fixture)
-    if (fixture) {
-      stage('multimodal detail, save, back and keyboard focus')
-      const entry = '[data-model-menu-pane="chat-toolbox-multimodal"]'
-      const toggle = '[data-model-menu-multimodal]'
-      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'multimodal summary' })
-      const click = s => evaluate(cdp, s => document.querySelector(s).click(), s)
-      assert.equal(await evaluate(cdp, () => document.querySelectorAll('[data-model-menu-media]').length), 0)
-      await click(entry)
-      await waitFor(cdp, s => document.querySelector(s)?.getAttribute('aria-checked') === 'false', { args: [toggle], label: 'media hidden' })
-      await waitFor(cdp, () => document.activeElement.matches('.dct-menu-back'), { label: 'detail keyboard entry' })
-      await pressKey(cdp, 'ArrowDown')
-      await waitFor(cdp, s => document.activeElement.matches(s), { args: [toggle], label: 'reach media switch with keyboard' })
-      await pressKey(cdp, 'Space')
-      await waitFor(cdp, () => document.querySelectorAll('[data-model-menu-media]:enabled').length === 3, { label: 'available media' })
-      await click('.dct-menu-back')
-      const inlineRows = () => waitFor(cdp, (entry, toggle) => {
-        const menu = document.querySelector('[data-model-menu][role="menu"]')
-        return menu && !menu.querySelector(entry + ',' + toggle + ',.dct-menu-back,.dct-menu-hint')
-          && [...menu.querySelectorAll('[data-model-menu-media]:enabled')].map(row => row.dataset.modelMenuMedia).join() === 'image,audio,video'
-      }, { args: [entry, toggle], label: 'three direct media rows replace the summary' })
-      await inlineRows()
-      await pressKey(cdp, 'ArrowUp')
-      await waitFor(cdp, () => document.activeElement.dataset.modelMenuMedia === 'video', { label: 'reach direct media rows by keyboard' })
-      const reopen = async () => {
-        await waitFor(cdp, () => !document.querySelector('[data-dsh-media-picker]')
-          && document.activeElement.matches('button[aria-haspopup="menu"][title="advisor-writer"]'), { label: 'return to main model trigger' })
-        await pressKey(cdp, 'Enter')
-        await inlineRows()
-      }
-      const listReads = () => evaluate(cdp, () => performance.getEntriesByType('resource')
-        .filter(entry => ['/api/mo-image/config', '/api/mo-anything/config', '/api/mo-image/dsh-models'].includes(new URL(entry.name).pathname)).length)
-      for (const [kind, name] of [['image', 'Fixture Edit'], ['video', 'Fixture Video'], ['audio', 'Fixture Audio']]) {
-        stage(kind + ' discovery, selection and persistence')
-        const category = '[data-model-menu-media="' + kind + '"]'
-        const picker = '[data-model-menu] [data-dsh-media-picker="' + kind + '"]'
-        const row = picker + ' [role="menuitemradio"]'
-        await click(category)
-        await waitFor(cdp, (s, n) => document.querySelectorAll(s).length === n,
-          { args: [row, kind === 'image' ? 2 : 1], label: kind + ' models from the media directory' })
-        assert.ok(await evaluate(cdp, s => {
-          const panel = document.querySelector(s)
-          return panel.querySelector('[role="searchbox"]') === document.activeElement
-            && panel.textContent.includes('Magpie Advisor Fixture')
-            && !panel.closest('dialog') && panel.scrollWidth <= panel.clientWidth + 1
-        }, picker), 'native grouped picker fits the menu and focuses search')
-        if (kind === 'image') {
-          await pressKey(cdp, 'ArrowDown')
-          await waitFor(cdp, s => document.querySelector(s + '[data-highlighted]')?.textContent === 'Fixture Edit',
-            { args: [row], label: 'keyboard highlight' })
-          await cdp.send('Input.insertText', { text: 'fixture-edit' })
-          await waitFor(cdp, s => document.querySelectorAll(s).length === 1, { args: [row], label: 'filter by model ID' })
-          await pressKey(cdp, 'Enter')
-        } else await click(row)
-        await reopen()
-        await waitFor(cdp, (s, name) => document.querySelector(s)?.title === name, { args: [category, name], label: 'saved media summary' })
-        const before = await listReads()
-        await click(category)
-        await waitFor(cdp, (s, name) => document.querySelector(s + '[aria-checked="true"]')?.textContent === name,
-          { args: [row, name], label: 'checked model on reopen' })
-        assert.equal(await listReads(), before, 'a recent model list opens without fetching it again')
-        if (kind === 'image') {
-          await click(picker + ' [data-ct-icon="refresh"]')
-          await waitFor(cdp, s => !!document.querySelector(s + ' [data-ct-icon="refresh"]:enabled')
-            && !!document.querySelector(s + ' [aria-checked="true"]') && document.activeElement.matches('[role="searchbox"]'),
-          { args: [picker], label: 'manual refresh retains selection and search focus' })
-          assert.equal(await listReads(), before + 2, 'one config read and one provider lookup on manual refresh')
-        }
-        await pressKey(cdp, 'Escape')
-        await reopen()
-      }
-      stage('restoring the nested media menu without reloading the model lists')
-      await pressKey(cdp, 'Escape')
-      const { openTools, closeTools } = toolSwitchDialog(cdp)
-      await openTools()
-      await click('[aria-controls="dct-groupModels"]')
-      const inline = '#dsh-mr-all-multimodalMenuInlineEnabled'
-      await waitFor(cdp, s => document.querySelector(s + ':enabled:checked')?.checkVisibility()
-        && !!document.querySelector('#dsh-mr-all-multimodalMenuEnabled:checked'), { args: [inline], label: 'inline mode on by default' })
-      await click(inline)
-      await waitFor(cdp, s => !!document.querySelector('.dct-switch-list[aria-busy=false] ' + s + ':not(:checked)')
-        && !!document.querySelector('#dsh-mr-all-multimodalMenuEnabled:checked'), { args: [inline], label: 'only the layout changed' })
-      await closeTools()
-      await click('button[aria-haspopup="menu"][title="advisor-writer"]')
-      await waitFor(cdp, s => !!document.querySelector(s) && !document.querySelector('[data-model-menu-media]'),
-        { args: [entry], label: 'original multimodal summary restored' })
-      await click(entry)
-      await waitFor(cdp, () => !!document.querySelector('[data-model-menu-media="image"][title="Fixture Edit"]'), { label: 'saved image in submenu' })
-      const before = await listReads()
-      await click('[data-model-menu-media="image"]')
-      await waitFor(cdp, () => !!document.querySelector('[data-dsh-media-picker="image"] [aria-checked=true]'), { label: 'saved selection in nested mode' })
-      assert.equal(await listReads(), before, 'layout changes keep the cached directory')
-      await pressKey(cdp, 'Escape')
-      await pressKey(cdp, 'Enter')
-      await waitFor(cdp, s => !!document.querySelector(s), { args: [entry], label: 'nested mode persisted' })
-      await click(entry)
-      await waitFor(cdp, s => !!document.querySelector(s), { args: [toggle], label: 'media controls' })
-      await click(toggle)
-      await waitFor(cdp, s => document.querySelector(s)?.matches('[aria-checked=false][aria-busy=false]'), { args: [toggle], label: 'media hidden again' })
-      await pressKey(cdp, 'Escape')
-      await waitFor(cdp, s => document.activeElement.matches(s), { args: [entry], label: 'Escape restores menu row focus' })
-    }
     stage('advisor model detail pane')
     await waitFor(cdp, () => !!document.querySelector('[data-model-menu-pane="advisor-model"]'), { label: 'advisor menu' })
     await evaluate(cdp, () => document.querySelector('[data-model-menu-pane="advisor-model"]').click())
@@ -198,14 +96,14 @@ export async function run(address, fixture, prepareReview) {
     stage('keyboard expansion of private answer')
     assert.equal(fixture.manual, 1)
     assert.equal(fixture.answered, 0)
-    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="manual"] summary').focus())
+    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="manual"] [data-disclosure-row]').focus())
     await pressKey(cdp, 'Enter')
     await waitFor(cdp, () => {
-      const native = document.querySelector('[data-advisor-trigger="manual"] details[open]')
+      const native = document.querySelector('[data-advisor-trigger="manual"] [data-open="true"]')
       return native?.textContent.includes('Fixture advice from the second model.')
     }, { label: 'keyboard expansion' })
-    await pressKey(cdp, 'Escape')
-    assert.equal(await evaluate(cdp, () => !!document.querySelector('[data-advisor-trigger="manual"] details[open]')), false)
+    await pressKey(cdp, 'Enter')
+    assert.equal(await evaluate(cdp, () => !!document.querySelector('[data-advisor-trigger="manual"] [data-open="true"]')), false)
     // Keep the dock card visible to compare against the completed turn below.
     stage('automatic delivery and main model response')
     await settle(cdp)
@@ -257,9 +155,9 @@ export async function run(address, fixture, prepareReview) {
       assert.ok(widths[0] > 0 && widths.every(w => Math.abs(w - widths[0]) < 1))
     }
     const positions = await evaluate(cdp, async () => {
-      const cards = [...document.querySelectorAll('.dct-advice-row details')]
-      const headers = cards.map(card => card.querySelector('summary'))
-      const bodies = cards.map(card => card.querySelector('summary + .dct-advice-body'))
+      const cards = [...document.querySelectorAll('.dct-advice-row')]
+      const headers = cards.map(card => card.querySelector('[data-disclosure-row]'))
+      const bodies = cards.map(card => card.querySelector('.dct-advice-body'))
       const transcript = cards[0].closest('[data-conversation-scroll]')
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       headers.forEach(header => header.click())
@@ -286,23 +184,22 @@ export async function run(address, fixture, prepareReview) {
     await setProcessOpen(false)
     await setProcessOpen(true)
     assert.deepEqual(await order(), expected)
-    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row [data-open="true"] .dct-advice-body')]
       .map(body => body.scrollTop)), [100, 101, 102])
     await typeInto(cdp, COMPOSER, '/advisor Fixture private question again')
     await pressKey(cdp, 'Enter')
     await waitFor(cdp, () => document.querySelectorAll('[data-placement="turn"] [data-state="private"]').length === 2,
       { label: 'second private answer in the flow' })
     assert.deepEqual(await order(), [...expected, 'manual'])
-    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row [data-open="true"] .dct-advice-body')]
       .map(body => body.scrollTop)), [100, 101, 102])
-    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="delivery"] summary').click())
+    await evaluate(cdp, () => document.querySelector('[data-advisor-trigger="delivery"] [data-disclosure-row]').click())
     const card = await evaluate(cdp, () => {
       const nodes = document.querySelectorAll('[data-placement="turn"] [data-advisor-trigger="delivery"]')
       const node = nodes[0]
-      const detail = node.querySelector('details')
-      const collapsed = !detail.open
-      detail.querySelector('summary').click()
-      const fields = [...detail.querySelectorAll('dd')].map(field => field.innerText)
+      const collapsed = !node.querySelector('[data-open="true"]')
+      node.querySelector('[data-disclosure-row]').click()
+      const fields = [...node.querySelectorAll('dd')].map(field => field.innerText)
       return [nodes.length, collapsed, !!node.querySelector('.dct-advice-time'),
         fields.includes('advisor-local/advisor-reader'),
         fields.some(field => field.startsWith('Fixture advice from the second model.')),
@@ -316,7 +213,7 @@ export async function run(address, fixture, prepareReview) {
     await waitFor(cdp, () => document.body.innerText.includes('Follow-up complete'), { label: 'follow-up reply' })
     const appended = [...expected, 'manual', 'user', 'delivery']
     assert.deepEqual(await order(), appended)
-    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row details[open] .dct-advice-body')]
+    assert.deepEqual(await evaluate(cdp, () => [...document.querySelectorAll('.dct-advice-row [data-open="true"] .dct-advice-body')]
       .slice(0, 2).map(body => body.scrollTop)), [100, 101])
     await waitFor(cdp, () => !!document.querySelector('[data-turn-process="2"]:enabled[aria-expanded]'),
       { label: 'second turn settled' })

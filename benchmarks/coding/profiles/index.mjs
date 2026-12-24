@@ -17,8 +17,7 @@ export function profile(group, reviewer) {
   if (group >= 'E') Object.assign(tools, { reviewModel: reviewer, reviewEnabled: true, reviewFindingsEnabled: true,
     reviewFeedbackEnabled: true, reviewRepairEnabled: true, reviewVerificationEnabled: true, reviewRecheckEnabled: true })
   if (group >= 'F') Object.assign(tools, { acceptanceEnabled: true, acceptanceEvidenceEnabled: true, acceptancePreflightEnabled: true, acceptancePanelEnabled: true })
-  if (group >= 'G') Object.assign(tools, { advisorTriggerPolicy: 'lean', advisorDedupEnabled: true, advisorCompactContextEnabled: true,
-    mediaToolScopeEnabled: true, mediaPromptScopeEnabled: true, mediaScopeMode: 'coding' })
+  if (group >= 'G') Object.assign(tools, { advisorTriggerPolicy: 'lean', advisorDedupEnabled: true, advisorCompactContextEnabled: true })
   if (group >= 'H') Object.assign(tools, { codingDecisionEnabled: true, codingFailuresEnabled: true, codingResumeEnabled: true, codingContinuityPanelEnabled: true })
   if (group === 'I') Object.assign(tools, { advisorTriggerPolicy: 'deep', advisorRequiredEnabled: true, advisorMaxCalls: 4 })
   return { plugin: 'candidate', tools }

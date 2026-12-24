@@ -15,6 +15,22 @@ import { en } from 'dsh-chat-toolbox/src/enhancer/client/locale.js'
 
 const removeStyles = mountStylesheet()
 
+function Disclosure({ title, open, expandable, onToggle, collapsedContent, headerAccessory, keepContentWhenOpen, children }) {
+  const h = React.createElement
+  const keyDown = event => {
+    if (!expandable || (event.key !== 'Enter' && event.key !== ' ')) return
+    event.preventDefault()
+    onToggle()
+  }
+  return h('div', { 'data-open': open || undefined },
+    h('div', { className: 'dct-fixture-disclosure-header' },
+      h('div', { className: 'dct-fixture-disclosure-row', 'data-disclosure-row': '', role: expandable ? 'button' : undefined,
+        tabIndex: expandable ? 0 : undefined, 'aria-expanded': expandable ? open : undefined,
+        onClick: expandable ? onToggle : undefined, onKeyDown: keyDown }, title, (keepContentWhenOpen || !open) && collapsedContent),
+      headerAccessory),
+    open && children)
+}
+
 const root = createRoot(document.body.appendChild(document.createElement('main')))
 const base = 'internationalizationaccessibilityandlocalizationreviewassistant'
 export const experts = [
@@ -109,9 +125,10 @@ export function conversation(zh) {
   const state = { phase: 'running', refreshCount: 0, startedAt: 0, deadline: 86400000 }
   root.render(h('div', { className: 'fixture-chat' },
     h('style', null, ADVISOR_RECORD_STYLES),
+    h('style', null, '.dct-fixture-disclosure-header{display:flex;align-items:center;min-width:0}.dct-fixture-disclosure-row{display:flex;align-items:center;flex:1 1 auto;min-width:0;cursor:pointer}.dct-fixture-disclosure-row:focus-visible{outline:2px solid Highlight}'),
     h('section', { className: 'dct-advice', 'data-placement': 'turn' },
-      h(AdvisorRecord, { t, row, pinned: true }),
-      h(AdvisorRecord, { t, row: { ...row, model: 'LongModel'.repeat(9), trigger: 'manual', status: 'running', cancel() {} } })),
+      h(AdvisorRecord, { Disclosure, t, row, pinned: true }),
+      h(AdvisorRecord, { Disclosure, t, row: { ...row, model: 'LongModel'.repeat(9), trigger: 'manual', status: 'running', cancel() {} } })),
     h(PendingSteeringDock, { t, sessionId: 'fixture', recallStore: store({}), useAccess: () => true,
       useSession: fn => fn({ subagent: null }), useProjection: () => ({ 'next-step': [
         { id: 'item', content: [{ type: 'text', text: '…'.repeat(180) }], source: { kind: 'user' } },

@@ -8,13 +8,7 @@ export async function createAdvisorProvider() {
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && new URL(req.url, 'http://localhost').pathname === '/v1/models') {
-        // Like Magpie, the ordinary chat directory omits every media model.
-        const data = req.url === '/v1/models?kind=image,video,speech' ? [
-          { id: 'fixture-draw', display_name: 'Fixture Image', kind: 'image' },
-          { id: 'fixture-edit', display_name: 'Fixture Edit', kind: 'image' },
-          { id: 'fixture-film', display_name: 'Fixture Video', kind: 'video' },
-          { id: 'fixture-read', display_name: 'Fixture Audio', kind: 'speech' },
-        ] : [{ id: 'advisor-writer' }, { id: 'advisor-reader' }]
+        const data = [{ id: 'advisor-writer' }, { id: 'advisor-reader' }]
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'list', data }))
         return
       }

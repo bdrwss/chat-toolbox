@@ -26,7 +26,6 @@ import { acceptanceReport, mountAcceptance } from './src/host/acceptance.js'
 import { createAdvisorRuntime } from './src/host/advisor-loop.js'
 import { runCodeReview, reviewFeedback } from './src/host/code-review.js'
 import { collectEnhancedText } from './src/enhancer/host/stream.js'
-import { createMediaHost } from './src/media/host.js'
 export { ConfigSchema }
 export { loadRecalledAttachments } from './src/host/recall.js'
 export { translationFailureCode } from './src/zh/host.js'
@@ -208,25 +207,7 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     this.enhancer?.init()
     this.ctx.effect(() => this.advisor.dispose, 'chat-toolbox: advisor lifetime')
     this.ctx.inject(['agents', 'sessionProjections', 'systemPrompt', 'tools'], ctx => this.advisor.mount(ctx))
-    this.ctx.inject(['webServer', 'tools'], ctx => mountAnything(ctx, this.config))
-    this.ctx.inject(['agents', 'systemPrompt', 'tools'], ctx => {
-      try {
-        const media = createMediaHost(ctx, this.config)
-        this.media = media
-        void media.ready.catch(error => ctx.logger?.warn?.('chat-toolbox: media task recovery failed: %s', error?.message ?? error))
-        ctx.systemPrompt.section({
-          name: 'chat-toolbox:media', order: 10130, interpolate: false,
-          text: ({ toolStep }) => {
-            const names = new Set(toolStep?.declarations?.map(tool => tool.name) ?? [])
-            if (!names.has('media_generate_image') && !names.has('media_generate_video')) return ''
-            return 'When the user asks to generate/edit images or video, call the media tool directly instead of printing prompts or shell commands. Current uploaded images are used automatically. Do not reuse an earlier generated image for an unrelated new scene; set use_previous=true only for an explicit follow-up edit. After a timeout or restart, call media_task with the existing task id before generating again. Do not embed local video paths as Markdown video tags; the media tool card provides playback.'
-          },
-        })
-        ctx.effect(() => () => media.dispose(), 'chat-toolbox: media runtime')
-      } catch (error) {
-        ctx.logger?.warn?.('chat-toolbox: media generation unavailable: %s', error?.message ?? error)
-      }
-    })
+    this.ctx.inject(['tools'], ctx => mountAnything(ctx, this.config))
     // Astra features stay mounted in stable child fibers. Their switches are
     // consulted on every relevant call so a toggle takes effect without a plugin
     // reload (volatile config references update in place).
@@ -250,13 +231,13 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
     this.scheduleCleanup()
     this.ctx.effect(() => async () => {
       this.stopCleanupTimer()
+      this.mediaLifetime.abort()
       // A restore can be between its workspace write and the corresponding undo save.
       const changes = this.workspaceChanges
       this.workspaceChanges = null
       if (changes?.size) await Promise.allSettled(changes)
       await Promise.all([this.snapshots.close(), this.baselines.close()])
     }, 'chat-toolbox: stop cleanup and drain state writes')
-
     // Attribute file changes to the user message whose turn is running, and record
     // the workspace baseline used to detect files created outside the file tools.
     this.ctx.on('agent/inbox/claimed', (payload) => {
@@ -435,7 +416,20 @@ export default class ChatToolboxService extends withRecall(withTranslation(Typer
   syncCodingDiagnostics() {
     diagnosticsEnabled(this)
   }
+
+  mediaModels(request, signal) {
+    return discoverMediaModels(this, request, signal)
+  }
+
+  mediaLifetime = new AbortController()
+  mediaRequests = new Set()
+
+  generateMedia(request, signal) {
+    return generateMedia(this, request, signal)
+  }
 }
 
 import { continuityRuntime } from './src/host/continuity-runtime.js'
 import { codingReport, diagnosticsEnabled } from './src/host/coding-diagnostics.js'
+import { discoverMediaModels } from './src/host/media-models.js'
+import { generateMedia } from './src/host/media-generation.js'

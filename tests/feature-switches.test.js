@@ -42,7 +42,7 @@ test('every switch is wired through schema, domains, wire protocol and locales',
 test('featureFlags reports every switch and respects live volatile refs', () => {
   const flags = featureFlags(liveConfig(ConfigSchema({})))
   for (const key of SWITCHES) {
-    const optIn = ['advisorDiffEnabled', 'advisorErrorsEnabled', 'advisorSourceEnabled', 'advisorUntrackedEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', 'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled'].includes(key)
+    const optIn = ['proactiveRead', 'advisorDiffEnabled', 'advisorErrorsEnabled', 'advisorSourceEnabled', 'advisorUntrackedEnabled', 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled'].includes(key)
     assert.equal(flags[key], !optIn, key)
     assert.equal(enabled({}, key), !optIn, key)
     assert.equal(enabled({ [key]: { get: () => optIn } }, key), optIn, key)
@@ -54,8 +54,8 @@ test('featureFlags reports every switch and respects live volatile refs', () => 
   assert.equal(enabled(view, 'versionTimelineEnabled'), true)
 })
 
-test('media tools default on and can be disabled independently', () => {
-  const keys = ['anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead']
+test('media readers default on and can be disabled independently', () => {
+  const keys = ['anythingAudioRead', 'anythingVideoRead']
   const defaults = featureFlags(liveConfig(ConfigSchema({})))
   for (const key of keys) {
     assert.equal(defaults[key], true, key)

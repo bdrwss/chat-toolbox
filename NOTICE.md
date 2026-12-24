@@ -2,7 +2,7 @@
 
 ## dsh-mo-anything
 
-`src/anything` adapts the MIT-licensed [dsh-mo-anything 0.5.1](https://github.com/CM-Silence/dsh-mo-anything/tree/eba09f1eec310b778d658a2bac2d80e500201f08) npm distribution. See `src/anything/LICENSE` and `src/anything/THIRD-PARTY-NOTICES.md`. Changes integrate the Host lifecycle, feature controls and model settings into the toolbox and omit the separate updater.
+`src/anything` adapts the MIT-licensed [dsh-mo-anything 0.5.1](https://github.com/CM-Silence/dsh-mo-anything/tree/eba09f1eec310b778d658a2bac2d80e500201f08) npm distribution. See `src/anything/LICENSE` and `src/anything/THIRD-PARTY-NOTICES.md`. Only the local audio/video reader tools and bundled reader skills remain; all media generation code and model settings were removed, along with the separate updater. Proactive reading is off by default.
 
 ## Chat toolbox
 

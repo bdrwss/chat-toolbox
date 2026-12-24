@@ -1023,7 +1023,6 @@ tests/acceptance-flow.test.js
 
 - [src/anything/lib/index.js](<C:/Users/ASUS/Documents/MOREN/dsh-chat-toolbox/src/anything/lib/index.js>)
 - [media-context.js](<C:/Users/ASUS/Documents/MOREN/dsh-chat-toolbox/src/anything/lib/media-context.js>)
-- [src/media/host.js](<C:/Users/ASUS/Documents/MOREN/dsh-chat-toolbox/src/media/host.js>)
 - [index.js](<C:/Users/ASUS/Documents/MOREN/dsh-chat-toolbox/index.js>)
 
 建议实现三种媒体工具可见策略：

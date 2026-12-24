@@ -271,8 +271,8 @@ test('plain JS Remote decoration and createHostManifest align with TYPERT_REMOTE
   const instance = Object.create(ChatToolboxService.prototype)
   // Pin this list independently of both generated Remote descriptions.
   const methods = [
-    'acceptanceReport', 'advisorReview', 'archiveChild', 'codeReview', 'codingReport', 'continuityReport', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'hubStatus',
-    'purgeResidues', 'recall', 'restoreVersion',
+    'acceptanceReport', 'advisorReview', 'archiveChild', 'codeReview', 'codingReport', 'continuityReport', 'expertsOverview', 'expertsRead', 'expertsRemove', 'expertsSave', 'finalizeArchive', 'generateMedia',
+    'hubStatus', 'mediaModels', 'purgeResidues', 'recall', 'restoreVersion',
     'reviewFeedback', 'reviewTools', 'saveSlashOverrides', 'scanSlash', 'skillsOverview', 'skillsRead', 'skillsRemove', 'skillsSave', 'translateChat',
     'translateSlash', 'uiOptions', 'undoRecall', 'versions',
   ]
@@ -1221,7 +1221,7 @@ test('saveSlashOverrides merges and persists the dictionary', async t => {
 
 test('recall removes pending next-step steering message in place without forking', async t => {
   const host = await createMockHost(t)
-  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 31), true)
+  assert.equal(host.calls.some(c => c.op === 'typert.register' && c.invocations === 33), true)
   const session = { id: 's-1', header: { id: 's-1', cwd: '/repo' } }
   host.sessionsMap.set('s-1', session)
   host.observations.set('s-1', { header: session.header, events: makeEvents([]) })

@@ -20,17 +20,13 @@ function replay(events) {
     .sort((a, b) => a.anchorSeq - b.anchorSeq)
 }
 
-test('calls keep their own position when results arrive in reverse order or history is replayed', () => {
+test('explicit consultations stay in the native tool timeline without duplicate advisor nodes', () => {
   const call = (seq, callId) => ({ seq, type: 'tool/call', data: { name: 'consult_advisor', callId } })
   const result = (seq, callId) => ({ seq, type: 'tool/result', data: {
     message: { source: { callId } }, meta: { advisor: { id: `answer-${callId}` } },
   } })
   const events = [call(10, 'a'), call(15, 'b'), result(18, 'b'), result(21, 'a')]
-  const nodes = replay(events)
-  assert.ok(nodes.every(node => node.groupTree === 'process' && node.location === location))
-  assert.deepEqual(nodes.map(node => node.data.id), ['answer-a', 'answer-b'])
-  assert.deepEqual(nodes.map(node => Math.floor(node.anchorSeq)), [10, 15])
-  assert.deepEqual(replay([...events, { type: 'turn/end', seq: 30, data: {} }]), nodes)
+  assert.deepEqual(replay(events), [])
   assert.deepEqual(replay(events.map(event => ({ ...event, surfaceOp: 'replace' }))), [])
 })
 

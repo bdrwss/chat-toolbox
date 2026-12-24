@@ -20,7 +20,6 @@ import {
   pickScanSessionId,
 } from './zh/slash/settings.js'
 import { ChatZhSection } from './zh/chat/settings.js'
-import { MediaSettingsCard, MEDIA_SETTINGS_FIELDS } from './media/client/index.js'
 
 const NS = 'chat-toolbox'
 const h = React.createElement
@@ -136,62 +135,6 @@ export function RetentionSettingsRow({ form, openPage, t }) {
         h('span', { className: 'dsh-mr-settings-title' }, t('settingsRow'))),
       h(SettingHint, { text: t('settingsRowDescription') + ' ' + value }),
       h('span', { className: 'dsh-mr-settings-value' }, h(ChevronIcon))))
-}
-
-function LegacyMediaSettings({ form, t }) {
-  const snapshot = useConfig(form)
-  const writable = snapshot.writable !== false && snapshot.value !== undefined
-  const [mediaDraft, setMediaDraft] = useState(null)
-  const [mediaBusy, setMediaBusy] = useState(false)
-  const [resetKey, setResetKey] = useState(0)
-  const [mediaStatus, setMediaStatus] = useState(undefined)
-  const [mediaError, setMediaError] = useState(undefined)
-  const mediaValues = Object.fromEntries(MEDIA_SETTINGS_FIELDS.map(key => [key, snapshot.value?.[key]]))
-  const mediaDraftValue = mediaDraft ? { ...mediaValues, ...mediaDraft } : mediaValues
-  const saveMedia = async patch => {
-    if (mediaBusy || !writable) return
-    setMediaBusy(true)
-    setMediaError(undefined)
-    setMediaStatus(undefined)
-    try {
-      const values = Object.fromEntries(MEDIA_SETTINGS_FIELDS.filter(key => patch[key] !== undefined).map(key => [key, patch[key]]))
-      if (!await form.mutate(Object.entries(values).map(([key, value]) => ({ op: 'set', path: [key], value })))) {
-        throw new Error('config rejected')
-      }
-      for (const kind of ['image', 'video']) {
-        const apiKey = patch[`${kind}ApiKey`]
-        if (typeof apiKey === 'string' && apiKey.trim()) {
-          const response = await fetch('api/chat-toolbox/credentials', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind, apiKey: apiKey.trim() }),
-          })
-          if (!response.ok || (await response.json()).ok !== true) throw new Error('credential save failed')
-        }
-      }
-      setMediaDraft(null)
-      setResetKey(key => key + 1)
-      setMediaStatus(t('media.settings.saved'))
-    } catch {
-      setMediaError(t('media.settings.error'))
-    } finally {
-      setMediaBusy(false)
-    }
-  }
-  return h('div', { className: 'dsh-media-legacy' },
-    h('style', null, SETTINGS_STYLES),
-    h(Details, { summary: t('media.settings.title'), hint: t('media.settings.hint') },
-      snapshot.value === undefined
-        ? h('p', null, t(snapshot.status === 'error' ? 'unavailable' : 'loading'))
-        : h(MediaSettingsCard, {
-          t, value: mediaDraftValue, disabled: !writable, saving: mediaBusy,
-          status: mediaStatus, error: mediaError, resetKey,
-          onChange: patch => {
-            setMediaDraft(current => ({ ...current, ...patch }))
-            setMediaStatus(undefined)
-            setMediaError(undefined)
-          },
-          onSave: saveMedia,
-        })))
 }
 
 const TABS = Object.freeze([
@@ -499,7 +442,6 @@ export function RetentionSettingsPage({ form, t, slashTools, modelDirectories, s
               }, [1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, format(t('advisorMaxCallsOption'), { count })))),
             }) : null,
             tools.advisorEnabled && (tools.advisorSmartEnabled || tools.advisorRequiredEnabled) ? modeRow('advisorTriggerPolicy', ['legacy', 'lean', 'deep']) : null,
-            tools.mediaToolScopeEnabled || tools.mediaPromptScopeEnabled ? modeRow('mediaScopeMode', ['coding', 'media']) : null,
             tools.codingDiagnosticsEnabled ? h(CodingStats, { t, remote, sessions, uiWorkspace }) : null,
             tools.reviewEnabled ? h(SettingsRow, {
               key: 'reviewModel',
@@ -609,9 +551,6 @@ export function registerRetentionSettings(ctx, form) {
     // lookup returns undefined when the service is absent.
     inject: () => ({ form, remote: ctx.remote?.chatToolbox, slashTools: makeSlashTools(ctx), modelDirectories: ctx.get?.('modelDirectories'), sessions: ctx.sessions, uiWorkspace: ctx.uiWorkspace }),
   }, RetentionSettingsPage)))
-  guarded('settings.models.footer', () => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
-    name: 'settings.models.footer', id: 'chat-toolbox-legacy-media', order: 100, locale: NS, inject: () => ({ form }),
-  }, LegacyMediaSettings)))
   guarded('settings.section.icon', () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
     name: 'settings.section.icon', id: SETTINGS_SECTION_ID, order: 26, locale: NS,
   }, ToolboxSectionIcon)))

@@ -1,4 +1,3 @@
-import { mountAnything } from './anything/lib/client.js'
 import { manualAnchor } from './advisor/flow.js'
 import TYPERT_REMOTE from '../remote.js'
 import { createRecallController } from './recall/client-workflow.js'
@@ -9,8 +8,8 @@ import { registerRetentionSettings, settingsEn, settingsZh } from './settings-pa
 import { mountJsonImport } from './connectors/action.js'
 import { mountEffortSlider } from './effort-slider.js'
 import { mountModelMenu } from './model-menu.js'
+import { mountMediaMode } from './media-mode.js'
 import { mountAdvisorModel } from './advisor-model.js'
-import { mountMultimodalModelMenu } from './multimodal-model.js'
 import { createAdvisorController, createAdvisorJournal, registerAdvisorCommand } from './advisor/client.js'
 import { mountAdvisorRecords } from './advisor/records.js'
 import { CodingTools } from './coding-tools.js'
@@ -78,7 +77,6 @@ import {
   chatZhSettingsEn,
   chatZhSettingsZh,
 } from './zh/chat/settings.js'
-import { mountMediaToolViews, mediaClientZh, mediaClientEn } from './media/client/index.js'
 
 const NS = 'chat-toolbox'
 const UI_OPTIONS_POLL_MS = 15000
@@ -499,8 +497,8 @@ function mountSidebar(child, { workspaceEnabled = true, pinsEnabled = true } = {
 
 function mountToolbox(child) {
   child.effect(() => child.locale.register(NS, {
-    zh: { ...zh, ...recallZh, ...settingsZh, ...hubZh, ...mediaClientZh },
-    en: { ...en, ...recallEn, ...settingsEn, ...hubEn, ...mediaClientEn },
+    zh: { ...zh, ...recallZh, ...settingsZh, ...hubZh },
+    en: { ...en, ...recallEn, ...settingsEn, ...hubEn },
   }), 'chat-toolbox: dictionaries')
   const scopes = createFeatureScopes(child)
   child.effect(() => scopes.dispose, 'chat-toolbox: feature scopes')
@@ -527,7 +525,6 @@ function mountToolbox(child) {
     setSlashLive(value.slashMenuZh, mergeSlashDict(value.slashZhOverrides))
     // Composite scope keys make a sub-switch flip remount just that scope, so a
     // feature gated inside a parent always sees its newest value on the next render.
-    if (known) mountAnything(scopes, value)
     const timelineOn = value.versionTimelineEnabled !== false
     const reviewOn = value.reviewDiagnosticsEnabled !== false
     const expertsOn = value.expertsEnabled !== false
@@ -541,36 +538,6 @@ function mountToolbox(child) {
     const rewriteOn = value.rewriteEnabled !== false
     scopes.set('enhancer', value.enhancerEnabled ? `enhancer:${rewriteOn}` : false, ['remote.promptEnhancer'],
       ctx => mountEnhancerSurfaces(ctx, ctx.remote.promptEnhancer, { rewriteEnabled: rewriteOn }))
-    // Historical media cards stay registered even after both creation switches
-    // are turned off; the Host simply withholds new generation tools.
-    scopes.set('media', `media:${value.imageEnabled}:${value.videoEnabled}`, undefined, ctx => {
-      const sessionId = () => {
-        try {
-          const selection = ctx.uiWorkspace?.selection?.getSnapshot?.()
-          return typeof selection?.sessionId === 'string' ? selection.sessionId : ''
-        } catch { return '' }
-      }
-      ctx.effect(() => mountMediaToolViews(ctx, {
-        locale: ctx.locale.getSnapshot?.().active,
-        sessionId,
-        mediaUrl: (taskId, index) => {
-          const params = new URLSearchParams({ task: taskId, index: String(index) })
-          const session = sessionId()
-          if (session) params.set('session', session)
-          return `api/chat-toolbox/media?${params}`
-        },
-        fetchTask: async taskId => {
-          const params = new URLSearchParams({ id: taskId })
-          const session = sessionId()
-          if (session) params.set('session', session)
-          const response = await fetch(`api/chat-toolbox/tasks?${params}`, { headers: { accept: 'application/json' } })
-          if (!response.ok) throw new Error(`Task query failed (${response.status})`)
-          const payload = await response.json()
-          if (!payload?.task) throw new Error('Task not found')
-          return payload.task
-        },
-      }), 'chat-toolbox: media tool views')
-    })
     scopes.set('hub', value.hubEnabled ? `hub:${expertsOn}:${skillsOn}` : false, ['remote.chatToolbox'], ctx => {
       ctx.effect(() => registerHub(ctx, ctx.remote.chatToolbox, {
         expertsEnabled: () => expertsOn,
@@ -604,12 +571,9 @@ function mountToolbox(child) {
       undefined, ctx => mountModelMenu(ctx, { labelEnabled: true, teamEnabled: false }))
     scopes.set('agentTeam', value.modelMenuEnabled !== false && value.agentTeamEnabled !== false,
       ['remote.agentTeams'], ctx => mountModelMenu(ctx, { labelEnabled: false, teamEnabled: true }))
-    // The registered pane closes over the enabled categories, just like the picker.
-    const mediaMenuSections = ['image', 'audio', 'video'].filter((kind) =>
-      value[`anything${kind[0].toUpperCase()}${kind.slice(1)}`] !== false)
-    scopes.set('multimodalModelMenu', value.modelMenuEnabled !== false && mediaMenuSections.length &&
-      [value.anythingDshProviders !== false, value.composerMediaModeEnabled === true, ...mediaMenuSections].join(','),
-      ['configForms'], ctx => mountMultimodalModelMenu(ctx, { sections: mediaMenuSections }))
+    const mediaSections = ['image', 'video'].filter(kind => value[`${kind}GenerationEnabled`] !== false)
+    scopes.set('mediaMode', mediaSections.length ? mediaSections.join(':') : false,
+      ['modelDirectories', 'sessions', 'conversation', 'remote.chatToolbox'], ctx => mountMediaMode(ctx, { sections: mediaSections }))
     // The advisor model picker is its own model-menu feature: a summary row opens
     // a detail pane that writes only the independent advisorModel config field.
     // It never calls directory.select, so the session model stays untouched.

@@ -7,7 +7,6 @@ import { readLive as readConfigValue } from '../config/retention-settings.js'
 import { normalizeChatZhTarget } from './chat/target.js'
 import { protectChatText } from './chat/classify.js'
 import { advisorMaxCalls, featureFlags } from '../config/domains.js'
-import { readMediaConfig } from '../media/config.js'
 
 /** One translation batch stays small so a burst never becomes a long request. */
 const CHAT_ZH_MAX_BATCH = 20
@@ -114,7 +113,6 @@ export const withTranslation = Base => class TranslationHost extends Base {
       chatZhTranslator: flags.zhEnabled ? hasTranslator(this.translator()) : false,
       translatorMode: readConfigValue(this.config?.translatorMode) === 'dictionary' ? 'dictionary' : 'host',
       chatZhDict: flags.zhEnabled ? this.readChatZhDict() : {},
-      ...readMediaConfig(this.config),
       advisorMaxCalls: advisorMaxCalls(this.config),
       advisorModel: this.readConfigString(this.config?.advisorModel, '', undefined),
       reviewModel: this.readConfigString(this.config?.reviewModel, '', undefined),

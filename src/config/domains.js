@@ -7,17 +7,14 @@ export const DOMAIN_KEYS = Object.freeze({
   tools: Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar', 'panelPins',
     'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
     'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-    'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled',
+    'modelLabelEnabled', 'agentTeamEnabled', 'imageGenerationEnabled', 'videoGenerationEnabled',
     'persistentStatusEnabled', 'workspaceSwitcherEnabled',
     'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
-    'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
+    'anythingAudioRead', 'anythingVideoRead', 'proactiveRead',
     'advisorEnabled', 'advisorModelMenuEnabled', 'advisorManualEnabled', 'advisorContextEnabled', ...evidenceSwitches,
     'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled',
     'advisorManualFeedbackEnabled',
-    'mediaScopeMode', 'advisorTriggerPolicy', 'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', 'reviewModel',
-    'imageEnabled', 'videoEnabled', 'imageProvider', 'imageModel', 'imageBaseUrl',
-    'imageSize', 'imageCount', 'videoProvider', 'videoModel', 'videoBaseUrl',
-    'videoResolution', 'videoRatio', 'videoDuration', 'mediaOutputDir']),
+    'advisorTriggerPolicy', 'advisorMaxCalls', 'advisorModel', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', 'reviewModel']),
   zh: Object.freeze(['zhEnabled', 'slashMenuZh', 'chatZh', 'chatZhMode', 'chatZhTarget', 'translatorMode']),
   retention: Object.freeze(Object.keys(RETENTION_DEFAULTS)),
   enhancer: Object.freeze(['activeProfile', 'profiles', 'referenceContext', 'referenceImages', 'referenceFiles',
@@ -29,16 +26,14 @@ const owners = new Map(Object.entries(DOMAIN_KEYS).flatMap(([domain, keys]) => k
 export const SWITCHES = Object.freeze(['recallEnabled', 'versionTimelineEnabled', 'sidebarActivityBar',
   'zhEnabled', 'enhancerEnabled', 'hubEnabled', 'expertsEnabled', 'skillsEnabled', 'reviewDiagnosticsEnabled',
   'astraEffortsEnabled', 'astraPersistentEnabled', 'modelMenuEnabled', 'effortSliderEnabled',
-  'modelLabelEnabled', 'agentTeamEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled',
+  'modelLabelEnabled', 'agentTeamEnabled', 'imageGenerationEnabled', 'videoGenerationEnabled',
   'persistentStatusEnabled', 'workspaceSwitcherEnabled',
   'panelPinsEnabled', 'rewriteEnabled', 'connectorImportEnabled',
-  'anythingDshProviders', 'anythingImage', 'anythingAudio', 'anythingVideo', 'anythingAudioRead', 'anythingVideoRead',
+  'anythingAudioRead', 'anythingVideoRead', 'proactiveRead',
   'advisorEnabled', 'advisorModelMenuEnabled',
   'advisorManualEnabled', 'advisorContextEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled',
-  'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled',
-  'imageEnabled', 'videoEnabled'])
-const optIn = new Set(['reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'mediaToolScopeEnabled', 'mediaPromptScopeEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled',
-  'imageEnabled', 'videoEnabled', 'multimodalMenuEnabled', 'multimodalMenuInlineEnabled', 'composerMediaModeEnabled'])
+  'advisorRecordsEnabled', 'advisorPinnedHeadersEnabled', 'advisorManualFeedbackEnabled', 'reviewEnabled', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled'])
+const optIn = new Set(['proactiveRead', 'reviewFindingsEnabled', 'reviewFeedbackEnabled', 'reviewRepairEnabled', 'reviewVerificationEnabled', 'reviewRecheckEnabled', 'acceptanceEnabled', 'acceptanceEvidenceEnabled', 'acceptancePreflightEnabled', 'acceptancePanelEnabled', 'advisorDedupEnabled', 'advisorCompactContextEnabled', 'codingDiagnosticsEnabled', 'codingDecisionEnabled', 'codingFailuresEnabled', 'codingResumeEnabled', 'codingContinuityPanelEnabled', ...evidenceSwitches, 'advisorSmartEnabled', 'advisorRequiredEnabled', 'advisorManualFeedbackEnabled'])
 export function enabled(config, key) {
   const value = readLive(config?.[key], key.startsWith('advisor') ? false : undefined)
   return optIn.has(key) ? value === true : value !== false

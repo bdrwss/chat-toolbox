@@ -298,16 +298,16 @@ await withIsolatedPage(320, 800, async (cdp, resize) => {
       await viewport(width, scale)
       const bad = await evaluate(cdp, () => {
         const failed = []
-        for (const node of document.querySelectorAll('.dct-advice-model,.dct-advice-row,.dct-advice-row summary,.dsh-mr-dock-panel,.dsh-pt-status')) {
+        for (const node of document.querySelectorAll('.dct-advice-model,.dct-advice-row,.dct-advice-row [data-disclosure-row],.dsh-mr-dock-panel,.dsh-pt-status')) {
           if (node.scrollWidth > node.clientWidth + 1 || node.getBoundingClientRect().right > innerWidth + 1) {
             failed.push(node.className || node.tagName)
           }
         }
         for (const row of document.querySelectorAll('.dct-advice-row')) {
-          const fields = [...row.querySelectorAll('summary span,button')]
+          const fields = [...row.querySelectorAll('.dct-advice-summary span,.dct-advice-action')]
           if (fields.length < 4 || fields.some(n => !n.checkVisibility() || !n.textContent || !n.clientHeight)) failed.push('missing fields')
-          const summary = row.querySelector('summary').getBoundingClientRect()
-          if (row.querySelector('button')?.getBoundingClientRect().left < summary.right - 1) failed.push('cancel overlap')
+          const summary = row.querySelector('[data-disclosure-row]').getBoundingClientRect()
+          if (row.querySelector('.dct-advice-action')?.getBoundingClientRect().left < summary.right - 1) failed.push('cancel overlap')
         }
         return failed
       })

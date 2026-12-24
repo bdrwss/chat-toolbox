@@ -176,6 +176,7 @@ export async function loadBrowserModule(cdp, entry, globalName) {
   const { outputFiles } = await build({
     entryPoints: [entryPoint], alias: { 'dsh-chat-toolbox': process.cwd() },
     bundle: true, format: 'iife', globalName, platform: 'browser', write: false,
+    external: ['@deepseek-ai/dsh-client-ui-primitives'],
   })
   const { exceptionDetails } = await cdp.send('Runtime.evaluate', { expression: outputFiles[0].text })
   if (exceptionDetails) throw new Error(`Failed to load ${entry}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)

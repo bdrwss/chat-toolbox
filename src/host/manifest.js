@@ -94,7 +94,7 @@ function serviceTypes(order) {
 
 const toolboxTypes = serviceTypes(`
   RecallRequest RecallResult ArchiveSessionRequest ArchiveSessionResult UndoRecallRequest
-  UndoRecallResult PurgeResiduesRequest PurgeResiduesResult UiOptionsResult VersionsRequest VersionsResult RestoreVersionRequest RestoreVersionResult
+  UndoRecallResult PurgeResiduesRequest PurgeResiduesResult UiOptionsResult MediaModelsRequest MediaModelsResult GenerateMediaRequest GenerateMediaResult VersionsRequest VersionsResult RestoreVersionRequest RestoreVersionResult
   ScanSlashRequest SlashRow ScanSlashResult TranslateSlashRequest SlashTranslation
   TranslateSlashResult SaveSlashOverridesRequest SaveSlashOverridesResult TranslateChatRequest
   ChatTranslation TranslateChatResult
